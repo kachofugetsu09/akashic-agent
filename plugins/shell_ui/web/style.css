@@ -3,13 +3,13 @@
 
   /* 滚动条与 chat 保持一致:细轨、透明轨道、墨色 thumb。 */
   * {
-    scrollbar-color: color-mix(in oklab, var(--ak-ink-primary) 22%, transparent) transparent;
+    scrollbar-color: var(--ak-scrollbar-thumb) transparent;
     scrollbar-width: thin;
   }
   *::-webkit-scrollbar { width: 8px; height: 8px; }
   *::-webkit-scrollbar-track { background: transparent; }
-  *::-webkit-scrollbar-thumb { border-radius: var(--ak-radius-xs); background: color-mix(in oklab, var(--ak-ink-primary) 22%, transparent); }
-  *::-webkit-scrollbar-thumb:hover { background: color-mix(in oklab, var(--ak-ink-primary) 34%, transparent); }
+  *::-webkit-scrollbar-thumb { border-radius: var(--ak-radius-xs); background: var(--ak-scrollbar-thumb); }
+  *::-webkit-scrollbar-thumb:hover { background: var(--ak-scrollbar-thumb-hover); }
 
   /* 纵向一列：可选的撤回提示与顶栏按内容占高，页面栈吃掉其余高度。
      无顶栏时 iframe 内拿不到 safe-area，由外框让出顶部刘海区。 */

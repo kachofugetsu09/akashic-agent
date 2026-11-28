@@ -104,6 +104,9 @@ export interface AttachmentCardProps {
   style?: CSSProperties;
 }
 
+// <video loading> 是新属性（Chromium 150+），React 类型还没有；不认识它的浏览器忽略，行为同现在。
+const LAZY_VIDEO = { loading: "lazy" } as Record<string, string>;
+
 export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预览", onRemove, onEdit, onSurfaceKeyDown, style }: AttachmentCardProps) {
   // 浏览器解不了的图（HEIC、损坏文件）按文件卡显示，写"无法预览"，不露破图。
   const [broken, setBroken] = useState(false);
@@ -140,12 +143,12 @@ export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预�
 function AttachmentThumb({ data, onBroken }: { data: AttachmentCardData; onBroken: () => void }) {
   if (data.kind === "video") {
     return <>
-      <video className="ak-attachment__image" src={data.url} muted playsInline preload="metadata" onError={onBroken} />
+      <video className="ak-attachment__image" src={data.url} muted playsInline preload="metadata" {...LAZY_VIDEO} onError={onBroken} />
       <span className="ak-attachment__play" aria-hidden="true"><Play size={10} fill="currentColor" /></span>
     </>;
   }
   // 加载完成后 200ms 淡入（Desktop 同款），先露底色而不是半张图逐行刷出来。
-  return <img className="ak-attachment__image" src={data.url} alt="" draggable={false} decoding="async"
+  return <img className="ak-attachment__image" src={data.url} alt="" draggable={false} decoding="async" loading="lazy"
     onLoad={(event) => event.currentTarget.setAttribute("data-loaded", "")} onError={onBroken} />;
 }
 

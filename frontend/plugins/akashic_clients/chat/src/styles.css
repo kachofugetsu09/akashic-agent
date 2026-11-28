@@ -11,13 +11,13 @@
 /* 滚动条统一收细:轨道透明不抢纸面,thumb 取墨色低透明度,悬停加深一档。
    全局只在这一处声明,阅读列与 composer 同步变化,不破坏两侧对齐基准。 */
 * {
-  scrollbar-color: color-mix(in oklab, var(--ak-ink-primary) 22%, transparent) transparent;
+  scrollbar-color: var(--ak-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
 *::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
-*::-webkit-scrollbar-thumb { border-radius: var(--ak-radius-xs); background: color-mix(in oklab, var(--ak-ink-primary) 22%, transparent); }
-*::-webkit-scrollbar-thumb:hover { background: color-mix(in oklab, var(--ak-ink-primary) 34%, transparent); }
+*::-webkit-scrollbar-thumb { border-radius: var(--ak-radius-xs); background: var(--ak-scrollbar-thumb); }
+*::-webkit-scrollbar-thumb:hover { background: var(--ak-scrollbar-thumb-hover); }
 
 .akashic-chat {
   width: 100%;

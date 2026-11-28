@@ -1366,7 +1366,7 @@ function registerModels(ctx, mount, catalogResource) {
           renderRows();
         };
         $("[data-manual-add]").addEventListener("click", addManual);
-        manualInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); addManual(); } });
+        manualInput.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); addManual(); } });
 
         // 打开详情即读一次服务目录；只读不占请求锁，读不到时仍可管理已保存的模型。
         const discover = () => {
