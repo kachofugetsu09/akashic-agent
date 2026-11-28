@@ -1,4 +1,5 @@
 import { Copy, Download, ImageIcon, Pencil, Play, X } from "lucide-react";
+import { openMediaPopup } from "./media-popup";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
@@ -92,7 +93,7 @@ export interface AttachmentCardProps {
   data: AttachmentCardData;
   /** 已发送但还在上传：整卡骨架闪烁，不可点。 */
   pending?: boolean;
-  /** 点开：媒体在新标签页打开原图（浏览器自带查看器），文件交给调用方的预览。 */
+  /** 点开：媒体在页内弹窗里看大图，文件交给调用方的预览。 */
   onOpen?: () => void;
   /** 读屏名里点开动作的动词：预览文本、下载其它文件。 */
   openVerb?: string;
@@ -114,7 +115,7 @@ export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预�
     <button type="button" className="ak-attachment__surface" disabled={pending} title={data.name}
       aria-label={`${media ? "查看 " : onOpen ? `${openVerb} ` : ""}${label}${description ? `（${description}）` : ""}`}
       data-static={!media && !onOpen ? "" : undefined}
-      onClick={media ? () => window.open(data.url, "_blank", "noopener") : onOpen} onKeyDown={onSurfaceKeyDown}>
+      onClick={media ? () => openMediaPopup({ url: data.url ?? "", kind: data.kind === "video" ? "video" : "image", label }) : onOpen} onKeyDown={onSurfaceKeyDown}>
       {media ? <AttachmentThumb data={data} onBroken={() => setBroken(true)} /> : <>
         <span className="ak-attachment__tile" aria-hidden="true">
           {data.kind === "paste" && data.previewText ? <span className="ak-attachment__paste">{data.previewText}</span>

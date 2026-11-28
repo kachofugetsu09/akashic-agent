@@ -15,6 +15,7 @@ import { DesktopComposer, type ComposerApi } from "./desktop-composer";
 import { onWorkbenchQuote } from "./shell-workbench";
 import { DesktopConversationMessages, DesktopTimelineMessages, messageDayKey, withoutLeadingOrphanResults } from "./desktop-conversation";
 import { ReplyActivityView } from "./message-view";
+import { useReplyImagePopup } from "./media-popup";
 import { MessageSquarePlus, PanelLeftOpen } from "lucide-react";
 import { ThreadFind, useThreadFind } from "./thread-find";
 import { MessageSelectionLayer } from "./message-selection";
@@ -43,6 +44,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const composerApi = useRef<ComposerApi | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const rail = useSidebarRail(shellRef);
+  useReplyImagePopup();
   // 改一改再问：原文接在已有草稿之后，不覆盖用户正在写的内容。
   const editInput = useCallback((text: string) => composerApi.current?.insertDraft(text, { append: true }), []);
   // 工具区的“引用到对话”：宿主已核对过会话，这里再核对一次，切走后迟到的引用不写进别的会话草稿。

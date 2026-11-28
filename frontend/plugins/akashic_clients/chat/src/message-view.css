@@ -3215,3 +3215,39 @@ button.tool-step-summary:active {
   opacity: 1;
 }
 
+/* 页内看图：原生 dialog 铺满视口，媒体等比居中，点任意处关闭。压暗层在深浅主题都是暗的，和所有看图器一样不随主题翻转。 */
+.media-popup {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: transparent;
+  cursor: zoom-out;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.media-popup[open] {
+  display: grid;
+  place-items: center;
+}
+
+.media-popup::backdrop {
+  background: rgb(var(--ak-color-shadow-rgb) / 0.88);
+}
+
+.media-popup__media {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--ak-radius-md);
+}
+
+/* 回复正文里的图片可点开看大图（useReplyImagePopup 委托点击）。 */
+:is(.agent-content, .process-markdown) img:not(:is(a, button) img) {
+  cursor: zoom-in;
+}
