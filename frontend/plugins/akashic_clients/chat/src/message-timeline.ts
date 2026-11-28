@@ -11,11 +11,8 @@ export interface TimelineAttachment {
   sha256: string;
 }
 
-export type TimelineSessionReference = { session_id: string; title: string };
-
 export type TimelinePart =
   | { kind: "text" | "artifact_ref" | "reply_ref"; value: string }
-  | { kind: "session.reference"; value: { sessions: TimelineSessionReference[] } }
   | { kind: "tool_call"; binding_id: string; name: string; owner?: string; icon?: ToolIconSpec; label?: string; arguments: Record<string, unknown> }
   | { kind: "context.notice"; value: { text: string } }
   | { kind: "history.provenance" | "history.transcript" | "history.record" | "history.turn_input"; archive: unknown }
@@ -288,14 +285,6 @@ function validPart(value: unknown): boolean {
   switch (part.kind) {
     case "text": return typeof part.value === "string";
     case "artifact_ref": case "reply_ref": return nonempty(part.value);
-    case "session.reference": {
-      const value = object(part.value);
-      const sessions = value?.sessions;
-      return Array.isArray(sessions) && sessions.length > 0 && sessions.every((item) => {
-        const row = object(item);
-        return row !== null && nonempty(row.session_id) && typeof row.title === "string";
-      });
-    }
     case "tool_call": return nonempty(part.binding_id) && nonempty(part.name) && object(part.arguments) !== null
       && (part.owner === undefined || nonempty(part.owner));
     case "context.notice": return nonempty(object(part.value)?.text);
@@ -306,7 +295,7 @@ function validPart(value: unknown): boolean {
   }
 }
 
-const HOST_PARTS = new Set(["text", "artifact_ref", "reply_ref", "tool_call", "session.reference", "context.notice"]);
+const HOST_PARTS = new Set(["text", "artifact_ref", "reply_ref", "tool_call", "context.notice"]);
 
 // owner 公开的部件统一标成 display: "part"，宿主按这一类交给 message.part 插槽，不再逐个认识 kind。
 function ownerPart(value: unknown): unknown {

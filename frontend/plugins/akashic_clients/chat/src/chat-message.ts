@@ -51,8 +51,8 @@ export interface ChatMessage {
   /** 本地发送中的消息：sending 等待服务端确认，retrying 正在换连接重发；确认后移除。 */
   delivery?: "sending" | "retrying";
   controlTurnId?: string;
-  /** 本地乐观消息带着的会话引用摘要；服务端时间线回来后以 part 为准。 */
-  references?: readonly { sessionId: string; title: string }[];
+  /** 本地乐观消息随附的输入部件（插件经输入卡附带，例如会话引用）；确认前经 message.part 插槽显示，服务端时间线回来后以 part 为准。 */
+  parts?: readonly { kind: string; value: unknown }[];
   reply?: {
     messageId: string;
     role: ChatRole;

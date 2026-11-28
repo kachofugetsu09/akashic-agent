@@ -17,7 +17,7 @@ import {
   ReasoningTrigger,
   useReasoning,
 } from "@/components/ai-elements/reasoning";
-import { AlertCircle, Bot, Brain, Check, ChevronDown, Copy, Download, Gauge, MessagesSquare, Minimize2, Wrench } from "lucide-react";
+import { AlertCircle, Bot, Brain, Check, ChevronDown, Copy, Download, Gauge, Minimize2, Wrench } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
   Fragment,
@@ -244,17 +244,12 @@ export function ChatMessageView({
       : null;
   if (message.role === "user") {
     // 附件在气泡上方、气泡外（Desktop 同款）：气泡只包文字，只发附件时不留一个空气泡。
-    // 会话引用同理：只发引用时也要有一行说明，否则等待服务端确认期间是空气泡。
-    const references = message.references?.length
-      ? <div className="message-session-reference" aria-label="引用了会话">
-          <MessagesSquare size={15} aria-hidden="true" />
-          <span>引用 {message.references.length} 个会话：{message.references.map((item) => item.title || item.sessionId).join("、")}</span>
-        </div>
-      : null;
+    // 随附的输入部件（例如会话引用）同理：只发引用时也要有一行说明，否则等待服务端确认期间是空气泡。
+    const parts = message.parts?.map((part, index) => <OwnerPartView key={index} part={{ ...part, display: "part" }} silent />);
     return (
       <Message from="user" className="message-row user-row" data-akashic-private="container">
         {attachments}
-        {references}
+        {parts}
         {leadingContent || message.content ? <MessageContent className="user-bubble" data-akashic-private="container">
           {leadingContent}
           {message.content ? (
@@ -369,14 +364,16 @@ function flowRank(part: TimelinePart): number {
 }
 
 // owner 部件交给认领该 kind 的 message.part 插槽；插件还在加载时先留空，确实没人认领才写“无法展示”。
-function OwnerPartView({ part, origin, standalone = false }: {
+function OwnerPartView({ part, origin, standalone = false, silent = false }: {
   part: OwnerPart;
   origin?: TimelineMessage;
   standalone?: boolean;
+  /** 发送中消息随附的部件多数只给模型看（模型选择等），没人认领时不占行。 */
+  silent?: boolean;
 }) {
   const block = useMemo(() => ({ kind: part.kind, value: part.value, standalone }), [part, standalone]);
   return <PluginUiSlot name="message.part" quiet sessionId={origin?.session_id ?? ""} messageId={origin?.id ?? ""} block={block}
-    fallback={slotFallbackDeferred("message.part") ? null : <p className="timeline-state">无法展示此内容</p>} />;
+    fallback={silent || slotFallbackDeferred("message.part") ? null : <p className="timeline-state">无法展示此内容</p>} />;
 }
 
 /** 上下文提示是本轮请求的诊断，与思考行同级：收起时一行摘要，展开看全文；压缩完成提示复用分隔条视觉。 */
@@ -1096,13 +1093,6 @@ function TimelinePartView({ part, origin, toolResult = false, userInput = false,
       return <MessageReplyReference author={source?.author ?? "原消息"}
         preview={source ? timelineReply(source).preview : ""} unavailable={!source} canLoad={canLoadReferences}
         onNavigate={() => onNavigate(part.value)} />;
-    }
-    case "session.reference": {
-      const sessions = part.value.sessions;
-      return <div className="message-session-reference" aria-label="引用了会话">
-        <MessagesSquare size={15} aria-hidden="true" />
-        <span>引用 {sessions.length} 个会话：{sessions.map((item) => item.title || item.session_id).join("、")}</span>
-      </div>;
     }
     case "tool_call": return <TimelineToolCallRow name={part.name} arguments={part.arguments} />;
   }
