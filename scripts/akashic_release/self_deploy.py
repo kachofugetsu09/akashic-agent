@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from scripts.akashic_release.activate import DEFAULT_ORIGIN
 from scripts.akashic_release.doctor import read_environment
 from scripts.akashic_release.manifest import read_json, write_json, release_lock
 from typing import Any
@@ -56,7 +57,10 @@ def submit(args: argparse.Namespace) -> dict[str, object]:
 
     if re.fullmatch(r"[0-9a-f]{40}", args.commit) is None:
         raise ValueError("--commit 必须是完整 40 位 SHA")
-    context = json.loads(os.environ.get("AKASHIC_CALL_CONTEXT", "{}"))
+    # 自部署要知道是哪一轮对话发起的（停机排空、完成后回报），只有助手的 Shell 调用才带这份上下文。
+    if "AKASHIC_CALL_CONTEXT" not in os.environ:
+        raise RuntimeError("submit 只能由 Akashic 在对话里调用；自己升级请重新运行安装命令")
+    context = json.loads(os.environ["AKASHIC_CALL_CONTEXT"])
     identity = hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest()[
         :32
     ]
@@ -286,7 +290,7 @@ def _exec_target(path: Path, request: dict[str, Any]) -> None:
     """准备目标产物后用其解释器替换当前 worker，保持同一 job 和 writer。"""
     source = path.with_suffix(".source")
     root = Path(request["root"])
-    origin = "https://github.com/kachofugetsu09/akashic-agent.git"
+    origin = read_environment(Path(request["runtimeEnv"])).get("AKASHIC_RELEASE_ORIGIN", DEFAULT_ORIGIN)
     source.mkdir()
     subprocess.run(["git", "init", "--quiet", str(source)], check=True)
     subprocess.run(["git", "remote", "add", "origin", origin], cwd=source, check=True)
@@ -319,6 +323,8 @@ def _exec_target(path: Path, request: dict[str, Any]) -> None:
             str(source),
             "--commit",
             request["targetCommit"],
+            "--origin",
+            origin,
             "--root",
             str(root),
             "--runtime-env",
@@ -369,7 +375,7 @@ def worker(args: argparse.Namespace) -> dict[str, object]:
         ready = read_json(Path(current["AKASHIC_WORKSPACE"]) / ".runtime-ready.json")
         if ready["bootId"] != request["stop"]["boot_id"]:
             raise RuntimeError("原 boot 已被替换，不停止新实例")
-        origin = "https://github.com/kachofugetsu09/akashic-agent.git"
+        origin = current.get("AKASHIC_RELEASE_ORIGIN", DEFAULT_ORIGIN)
         if not args.prepared:
             _exec_target(path, request)
         record["phase"] = "preparing"

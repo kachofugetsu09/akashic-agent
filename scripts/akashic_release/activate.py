@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 import secrets
+import socket
 import subprocess
 import time
 import sys
@@ -191,9 +192,8 @@ def release_environment(
             "AKASHIC_WEB_BIND_ADDRESS": values.get(
                 "AKASHIC_WEB_BIND_ADDRESS", "127.0.0.1"
             ),
-            "AKASHIC_PUBLISHED_WEB_PORT": values.get(
-                "AKASHIC_PUBLISHED_WEB_PORT", "2236"
-            ),
+            # AKASHIC_PORT 由安装命令显式给出时优先，用来首装避开占用或之后换端口。
+            "AKASHIC_PUBLISHED_WEB_PORT": os.environ.get("AKASHIC_PORT") or values.get("AKASHIC_PUBLISHED_WEB_PORT", "2236"),
             "AKASHIC_SERVICES_NETWORK": values.get(
                 "AKASHIC_SERVICES_NETWORK", "akashic-services"
             ),
@@ -203,16 +203,27 @@ def release_environment(
             "AKASHIC_UID": values.get("AKASHIC_UID", str(os.getuid())),
             "AKASHIC_GID": values.get("AKASHIC_GID", str(os.getgid())),
             "AKASHIC_DOCKER_GID": str(docker_socket_gid()),
-            "AKASHIC_ENVIRONMENT": values.get("AKASHIC_ENVIRONMENT", "hua-home"),
+            "AKASHIC_ENVIRONMENT": values.get("AKASHIC_ENVIRONMENT", "default"),
             "AKASHIC_LOG_LEVEL": values.get("AKASHIC_LOG_LEVEL", "INFO"),
+            "TZ": values.get("TZ") or host_timezone(),
+            # 自部署从安装时的同一个源码仓库取目标提交（fork、镜像仓库也能自部署）。
+            "AKASHIC_RELEASE_ORIGIN": str(manifest.get("origin") or values.get("AKASHIC_RELEASE_ORIGIN") or DEFAULT_ORIGIN),
         }
     )
-    if not values.get("OPENCODE_GO_API_KEY"):
-        inherited = os.environ.get("OPENCODE_GO_API_KEY")
-        if not inherited:
-            raise RuntimeError("首次安装必须通过环境提供 OPENCODE_GO_API_KEY")
-        values["OPENCODE_GO_API_KEY"] = inherited
+    # 可选的预置模型密钥：环境里有才写，没有就留给网页引导连接模型。
+    if not values.get("OPENCODE_GO_API_KEY") and os.environ.get("OPENCODE_GO_API_KEY"):
+        values["OPENCODE_GO_API_KEY"] = os.environ["OPENCODE_GO_API_KEY"]
     return values
+
+
+DEFAULT_ORIGIN = "https://github.com/kachofugetsu09/akashic-agent.git"
+
+
+# 宿主 /etc/localtime 通常链接到 zoneinfo 下的 IANA 名；取不到时用 UTC。
+def host_timezone() -> str:
+    target = os.path.realpath("/etc/localtime")
+    marker = "/zoneinfo/"
+    return target.split(marker, 1)[1] if marker in target else "UTC"
 
 
 def render_environment(values: Mapping[str, str]) -> str:
@@ -238,10 +249,16 @@ def _run_streaming(command: list[str], run: Run, progress: Callable[[dict[str, o
     return subprocess.CompletedProcess(command, returncode, "".join(lines), "".join(lines))
 
 
+# 一次性容器与服务容器同一身份运行：state 归运行用户所有且多为 0600，镜像内置的默认用户不一定是它。
+def _runtime_user(candidate: Mapping[str, str]) -> tuple[str, str]:
+    return ("--user", f"{candidate['AKASHIC_UID']}:{candidate['AKASHIC_GID']}")
+
+
 # 首次激活：用目标镜像的 ensure 入口，把已取好的输入离线装进 state（无网络），提交选择；服务随后启动不再联网。
 def _ensure_first_install(*, paths: ReleasePaths, candidate: Mapping[str, str], inputs: Path, run: Run, install_extra: tuple[str, ...],
                           bundle: str = "base", progress: Callable[[dict[str, object]], None] | None = None) -> None:
-    command = ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,mode=1777,size=4g",
+    command = ["docker", "run", "--rm", "--network", "none", "--read-only", *_runtime_user(candidate),
+               "--tmpfs", "/tmp:rw,mode=1777,size=4g",
                "--mount", f"type=bind,src={paths.state},dst={paths.state}",
                "--mount", f"type=bind,src={inputs},dst=/opt/akashic/deploy-inputs,readonly"]
     for key in ("AKASHIC_CONFIG", "AKASHIC_WORKSPACE", "AKASHIC_PLUGIN_HOME", "AKASHIC_RUNTIME_COMMIT", "AKASHIC_RUNTIME_TREE"):
@@ -267,7 +284,7 @@ def _publish(
     # 1. 在线准备只写可重建的依赖环境，不创建代码或配置归档。
     if hashlib.sha256(plan.read_bytes()).hexdigest() != digest:
         raise RuntimeError("部署清单在预检后改变")
-    command = ["docker", "run", "--rm", "--network", "none", "--read-only",
+    command = ["docker", "run", "--rm", "--network", "none", "--read-only", *_runtime_user(candidate),
                "--tmpfs", "/tmp:rw,mode=1777,size=4g",
                "--mount", f"type=bind,src={paths.state},dst={paths.state}" + (",readonly" if preflight else ""),
                "--mount", f"type=bind,src={plan},dst=/opt/akashic/deploy-plan.json,readonly",
@@ -329,7 +346,7 @@ def _read_selection(*, paths: ReleasePaths, candidate: Mapping[str, str], run: R
         "print(json.dumps({'root_ref':r,'components':list(s.components(r)) if r else []}))"
     )
     result = run([
-        "docker", "run", "--rm", "--network", "none", "--read-only",
+        "docker", "run", "--rm", "--network", "none", "--read-only", *_runtime_user(candidate),
         "--mount", f"type=bind,src={paths.state},dst={paths.state},readonly",
         "--workdir", "/opt/akashic/source",
         "--entrypoint", "/opt/venv/bin/python", candidate["AKASHIC_IMAGE"],
@@ -372,6 +389,9 @@ def _start_and_record(
     write_json(attempt_path, attempt)
     checkout = paths.source(str(attempt["targetCommit"]))
     backup_root = paths.backups if attempt["backupDir"] is not None else None
+    # 首次安装还没有环境文件，先写出来单元预检才能通过；升级仍在单元装好后才切换环境文件。
+    if not environment_file.exists():
+        atomic_write(environment_file, render_environment(candidate))
     install_units(checkout=checkout, backup_root=backup_root, run=run,
                   unit_root=unit_root, runtime_env=environment_file)
     install_operator_entrypoint(checkout=checkout, backup_root=backup_root, target=cli_path)
@@ -461,8 +481,11 @@ def activate_release(
     target = str(manifest["sourceCommit"])
     current = read_environment(environment_file) if environment_file.exists() else {}
     previous = current.get("AKASHIC_RUNTIME_COMMIT")
-    _verify_state_ready(paths)
     candidate = release_environment(paths=paths, manifest=manifest, current=current, mise=mise)
+    if previous is None:
+        _require_free_port(candidate)
+        _initialize_state(paths=paths, candidate=candidate, run=run)
+    _verify_state_ready(paths)
     selection_path = paths.state / "workspace/runtime/plugin-stable.json"
     selected = (_read_selection(paths=paths, candidate=candidate, run=run)
                 if selection_path.exists() or previous is not None else None)
@@ -589,6 +612,12 @@ def activate_release(
                           attempt_path=attempt_path, attempt=attempt, run=run, unit_root=unit_root, cli_path=cli_path)
     except BaseException as error:
         _record_failure(paths=paths, attempt_path=attempt_path, attempt=attempt, error=error, run=run)
+        # 首次安装没成功过：停掉半启动的服务、撤掉刚写的环境文件，重跑仍按首次安装处理而不是回退。
+        if previous is None and environment_file.exists():
+            try:
+                stop_runtime(run=run)
+            finally:
+                environment_file.unlink()
         if not can_roll_back:
             raise RuntimeError(f"部署未完成，保留现场: {attempt_path}; 原因: {error}") from error
         _recover_previous(paths=paths, environment_file=environment_file, previous=current, snapshot=selection_snapshot,
@@ -747,6 +776,33 @@ def resume_release(
         _record_failure(paths=paths, attempt_path=attempt_path, attempt=attempt, error=error, run=run)
         raise RuntimeError(f"恢复启动失败，保留现场: {attempt_path}; 原因: {error}") from error
     return "activated"
+
+
+# 首次安装在动任何东西之前确认网页端口空闲；被占时 compose 只会反复重启，报错也难懂。
+def _require_free_port(candidate: Mapping[str, str]) -> None:
+    address, port = candidate["AKASHIC_WEB_BIND_ADDRESS"], int(candidate["AKASHIC_PUBLISHED_WEB_PORT"])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((address, port))
+        except OSError:
+            raise RuntimeError(f"端口 {port} 已被占用；换一个端口重新运行安装命令，例如在命令前加 AKASHIC_PORT={port + 1}") from None
+
+
+# 全新机器首次安装：state 还不存在时用目标镜像离线建出配置与 workspace；已有任何运行数据都不碰，交给下面的检查。
+def _initialize_state(*, paths: ReleasePaths, candidate: Mapping[str, str], run: Run) -> None:
+    config = paths.state / "config.toml"
+    workspace = paths.state / "workspace"
+    if config.exists() or workspace.exists():
+        return
+    command = ["docker", "run", "--rm", "--network", "none", "--read-only",
+               *_runtime_user(candidate), "--tmpfs", "/tmp:rw,mode=1777", "--env", "HOME=/tmp",
+               "--mount", f"type=bind,src={paths.state},dst={paths.state}",
+               "--entrypoint", "/opt/venv/bin/python", candidate["AKASHIC_IMAGE"],
+               "/opt/akashic/source/main.py", "init", "--config", str(config), "--workspace", str(workspace)]
+    completed = run(command, check=False, capture_output=True, text=True)
+    if completed.returncode != 0:
+        raise RuntimeError(f"初始化 state 失败（exit={completed.returncode}）: {completed.stderr.strip()[-800:]}")
+    (paths.state / "plugin-home").mkdir(exist_ok=True)
 
 
 def _verify_state_ready(paths: ReleasePaths) -> None:

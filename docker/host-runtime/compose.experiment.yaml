@@ -30,9 +30,9 @@ services:
       AKASHIC_WEB_HOST: "0.0.0.0"
       AKASHIC_WEB_ALLOW_NON_LOOPBACK: "1"
       AKASHIC_WEB_PORT: "2236"
-      OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:?OPENCODE_GO_API_KEY is required}"
+      OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
       HOME: /home/huashen
-      TZ: "${TZ:-Asia/Shanghai}"
+      TZ: "${TZ:-UTC}"
       PYTHONUNBUFFERED: "1"
       # glibc 默认每个线程各有 arena，释放后不归还系统；后台线程轮流做大块临时分配会把 RSS
       # 撑到约 线程数 × 峰值（#1455）。限为 2 个 arena，Python 线程本就受 GIL 串行，争用可忽略。
@@ -62,7 +62,7 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
       - /run:rw,nosuid,nodev,noexec,size=32m,mode=755
-      - /home/huashen:rw,nosuid,nodev,exec,size=128m,mode=700,uid=1000,gid=1000
+      - /home/huashen:rw,nosuid,nodev,exec,size=128m,mode=700,uid=${AKASHIC_UID:-1000},gid=${AKASHIC_GID:-1000}
     ports:
       - "${AKASHIC_WEB_BIND_ADDRESS:-127.0.0.1}:${AKASHIC_PUBLISHED_WEB_PORT:-2236}:2236"
     healthcheck:

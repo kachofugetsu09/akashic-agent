@@ -46,5 +46,17 @@ git -C "$temporary" remote add origin "$origin"
 git -C "$temporary" fetch --quiet --depth=1 origin "$requested_commit"
 git -C "$temporary" checkout --quiet --detach FETCH_HEAD
 
+# 默认发行根在 /srv/data 下；普通用户第一次装时用 sudo 建好并交给自己，之后的安装与自部署都不再需要 root 写它。
+root="${AKASHIC_RELEASE_ROOT:-/srv/data/services/akashic}"
+if [ ! -d "$root" ]; then
+    sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$root"
+fi
+
+# curl | sh 时标准输入是脚本本身；确认与选包的提问改从终端读。
+if [ ! -t 0 ] && [ -r /dev/tty ]; then
+    python3 "$temporary/scripts/akashic_release/cli.py" install \
+        --source-checkout "$temporary" --origin "$origin" --root "$root" "$@" < /dev/tty
+    exit $?
+fi
 python3 "$temporary/scripts/akashic_release/cli.py" install \
-    --source-checkout "$temporary" --origin "$origin" "$@"
+    --source-checkout "$temporary" --origin "$origin" --root "$root" "$@"

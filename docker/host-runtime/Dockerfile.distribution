@@ -13,13 +13,14 @@ ENV HOME=/home/huashen \
     AKASHIC_DISTRIBUTION=/opt/akashic/distribution \
     PLAYWRIGHT_BROWSERS_PATH=/opt/akashic/browsers
 
+# 慢网下 archive.archlinux.org 的签名文件常常几十秒才开始传；关掉 pacman 的 10 秒无数据超时，本机构建兜底不至于中途放弃。
 RUN printf '%s\n' \
         'CacheServer = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch' \
         'CacheServer = https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch' \
         "Server = https://archive.archlinux.org/repos/${AKASHIC_ARCH_SNAPSHOT}/\$repo/os/\$arch" \
         > /etc/pacman.d/mirrorlist \
-    && pacman -Syyu --noconfirm \
-    && pacman -S --noconfirm --needed \
+    && pacman -Syyu --noconfirm --disable-download-timeout \
+    && pacman -S --noconfirm --needed --disable-download-timeout \
         ca-certificates \
         alsa-lib \
         at-spi2-core \

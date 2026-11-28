@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 import subprocess
 import grp
@@ -37,6 +38,9 @@ def require_unit_install(
                 command = ["sudo", "-n", "install", "-m", "0644", str(staged), str(target)]
             if run(command, check=False, capture_output=True, text=True).returncode != 0:
                 denied.append(name)
+    # 2. 有终端时（首次安装、手动升级）在停机前输一次密码；无终端的自部署 worker 只能靠首装写好的 sudoers。
+    if denied and sys.stdin.isatty() and run(["sudo", "-v"], check=False).returncode == 0:
+        denied = []
     if denied:
         raise RuntimeError(f"目标版本更新了 systemd 单元 {', '.join(denied)}，当前用户不能免密写入；请用 root 部署，生产未停机")
 
@@ -57,6 +61,7 @@ def install_units(
     if not changed:
         if unit_root == _SYSTEM_UNIT_ROOT:
             run(["sudo", "systemctl", "enable", *_UNITS], check=True)
+            ensure_self_deploy_access(service_user=_unit_changes_user(rendered_units), run=run)
         return False
 
     backup = None
@@ -80,7 +85,50 @@ def install_units(
     if unit_root == _SYSTEM_UNIT_ROOT:
         run(["sudo", "systemctl", "daemon-reload"], check=True)
         run(["sudo", "systemctl", "enable", *_UNITS], check=True)
+        ensure_self_deploy_access(service_user=_unit_changes_user(rendered_units), run=run)
     return True
+
+
+_SUDOERS = Path("/etc/sudoers.d/akashic-release")
+
+
+def _unit_changes_user(rendered: Mapping[str, bytes]) -> str:
+    for line in rendered[_UNITS[0]].decode("utf-8").splitlines():
+        if line.startswith("User="):
+            return line.split("=", 1)[1].strip()
+    raise RuntimeError("单元缺少 User=")
+
+
+# 自部署在无终端的 worker 里停起服务、换单元，只能用免密 sudo；首次装单元时（此刻有终端可输密码）
+# 写一份只放行这些固定命令的 sudoers，并开 linger 让 systemd-run --user 的 worker 常驻。已放行的机器不动。
+def ensure_self_deploy_access(*, service_user: str, run: Run) -> None:
+    systemctl = shutil.which("systemctl") or "/usr/bin/systemctl"
+    install = shutil.which("install") or "/usr/bin/install"
+    # -k：忽略刚输过密码留下的凭据缓存，只认 NOPASSWD 规则。
+    probe = ["sudo", "-k", "-n", "-l", systemctl, "stop", *_UNITS[::-1]]
+    if run(probe, check=False, capture_output=True, text=True).returncode != 0:
+        rules = [f"{systemctl} stop {' '.join(_UNITS[::-1])}", *(f"{systemctl} start {unit}" for unit in _UNITS),
+                 f"{systemctl} enable {' '.join(_UNITS)}", f"{systemctl} daemon-reload"]
+        # sudo 1.9.10 起参数可写正则；更早的版本不放行单元替换，自部署遇到单元变化时会在停机前拒绝。
+        if _sudo_supports_regex(run):
+            rules += [f"{install} ^-m 0644 /tmp/akashic-units-[A-Za-z0-9_-]+/{unit.replace('.', '[.]')} "
+                      f"/etc/systemd/system/{unit.replace('.', '[.]')}$" for unit in _UNITS]
+        text = "".join(f"{service_user} ALL=(root) NOPASSWD: {rule}\n" for rule in rules)
+        with tempfile.TemporaryDirectory(prefix="akashic-sudoers-") as temporary:
+            staged = Path(temporary) / "akashic-release"
+            staged.write_text(text, encoding="utf-8")
+            run(["sudo", "visudo", "-cf", str(staged)], check=True, capture_output=True, text=True)
+            run(["sudo", "install", "-m", "0440", "-o", "root", "-g", "root", str(staged), str(_SUDOERS)], check=True)
+    linger = run(["loginctl", "show-user", service_user, "-p", "Linger", "--value"], check=False, capture_output=True, text=True)
+    if linger.stdout.strip() != "yes":
+        run(["sudo", "loginctl", "enable-linger", service_user], check=True)
+
+
+def _sudo_supports_regex(run: Run) -> bool:
+    output = run(["sudo", "-V"], check=False, capture_output=True, text=True).stdout
+    first = output.splitlines()[0] if output else ""
+    numbers = [int(part) for part in first.rsplit(" ", 1)[-1].split("p")[0].split(".") if part.isdigit()]
+    return tuple(numbers) >= (1, 9, 10)
 
 
 # 按服务账号渲染发行版单元，返回与已安装内容不同的部分。
@@ -267,7 +315,10 @@ def install_operator_entrypoint(
     return True
 
 
+# 全新机器首次安装时单元还没装，没有可停的服务；否则两个一起停（命令形状与 sudoers 放行的一致）。
 def stop_runtime(*, run: Run) -> None:
+    if not any((_SYSTEM_UNIT_ROOT / unit).exists() for unit in _UNITS):
+        return
     run(["sudo", "systemctl", "stop", *_UNITS[::-1]], check=True)
 
 
