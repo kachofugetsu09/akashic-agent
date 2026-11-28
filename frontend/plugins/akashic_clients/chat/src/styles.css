@@ -119,7 +119,7 @@ input {
   --chat-rail-width: clamp(16.5rem, 22vw, 19.5rem);
   --chat-type-control: 0.875rem;
   --chat-type-caption: 0.75rem;
-  --chat-type-body: 0.9375rem;
+  --chat-type-body: 1rem;
   --chat-type-section: 0.8125rem;
   --chat-type-micro: 0.6875rem;
 }
@@ -1488,22 +1488,22 @@ input {
 }
 
 .chat-main {
-  --chat-concept-columns: minmax(5.6rem, 0.38fr) minmax(0, 1fr);
   /* 聊天排版不随视口变化；断点只负责布局和触控尺寸。 */
-  --chat-reading-font: var(--ak-type-ui);
-  --chat-response-leading: 1.6;
+  --chat-reading-font: "Inter", var(--ak-type-ui);
+  --chat-response-leading: 1.5;
   --chat-user-leading: 1.5;
-  --chat-paragraph-gap: 0.9333em;
-  --chat-list-gap: 0.8em;
-  --chat-list-indent: 1.1333em;
+  --chat-paragraph-gap: 1em;
+  --chat-list-gap: 0.075em;
+  --chat-list-indent: 3ch;
   position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
   background: transparent;
-  /* 阅读列与输入卡的共同几何，唯一 owner 在这里；packages/akashic-theme/design.md §布局与对齐。 */
-  --chat-column: 52rem;
+  /* 阅读列与输入卡的共同几何，唯一 owner 在这里；packages/akashic-theme/design.md §布局与对齐。
+     700px 正文版心 + 两侧各 2rem (32px) --chat-dock-inset = 47.75rem (764px)。 */
+  --chat-column: 47.75rem;
   /* 宽屏 2rem：侧栏展开后 820–1180px 这一段阅读列贴满主区，12px 时正文和输入卡几乎顶到边。 */
   --chat-dock-inset: 2rem;
   --chat-bubble-max: 34rem;
@@ -2981,7 +2981,6 @@ form.composer:focus-within [data-slot="input-group"] {
 :where([data-chat-width~="36rem"]) {
   .chat-main {
     --chat-dock-inset: 16px;
-    --chat-concept-columns: minmax(0, 1fr);
     --composer-dock-end: max(8px, env(safe-area-inset-bottom, 0px));
     /* 边框 1 + 3 + 按钮 44 + 3 + 边框 1 */
     --composer-compact-h: 52px;

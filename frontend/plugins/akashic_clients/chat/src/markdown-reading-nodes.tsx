@@ -1,9 +1,9 @@
 import { getOrCreateWorkerPoolSingleton, type WorkerPoolManager } from "@pierre/diffs/worker";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { CodeBlockNode, FootnoteNode as FootnoteRenderer, InlineCodeNode, LinkNode as LinkRenderer, ListNode, ParagraphNode as ParagraphRenderer, PreCodeNode, languageMap, normalizeLanguageIdentifier, resolveLanguageId, type CodeBlockOptions, type NodeComponentProps } from "markstream-react";
-import type { CodeBlockNode as CodeData, FootnoteAnchorNode as FootnoteAnchorData, FootnoteNode as FootnoteData, FootnoteReferenceNode as FootnoteReferenceData, LinkNode as LinkData, ListNode as ListData, ParagraphNode, ParsedNode, TableNode as TableData } from "stream-markdown-parser";
-import { copiedCodeLineLabel, copyReadingCode, highlightCopiedBlock, isConceptLabel, isNumericColumn, isPlainTextLanguage, stripConceptSeparator, watchOverflowEdges, readOverflowEdges, applyOverflowEdges, scheduleOverflowJob, cancelOverflowJob, type OverflowJob, type OverflowEdges } from "./markdown-reading";
+import { CodeBlockNode, FootnoteNode as FootnoteRenderer, InlineCodeNode, LinkNode as LinkRenderer, PreCodeNode, languageMap, normalizeLanguageIdentifier, resolveLanguageId, type CodeBlockOptions, type NodeComponentProps } from "markstream-react";
+import type { CodeBlockNode as CodeData, FootnoteAnchorNode as FootnoteAnchorData, FootnoteNode as FootnoteData, FootnoteReferenceNode as FootnoteReferenceData, LinkNode as LinkData, ParsedNode, TableNode as TableData } from "stream-markdown-parser";
+import { copiedCodeLineLabel, copyReadingCode, highlightCopiedBlock, isNumericColumn, isPlainTextLanguage, watchOverflowEdges, readOverflowEdges, applyOverflowEdges, scheduleOverflowJob, cancelOverflowJob, type OverflowJob, type OverflowEdges } from "./markdown-reading";
 import { renderStaticMarkdown } from "./static-markdown";
 import { loadKatex } from "./reading-math";
 import { DiffLines } from "./tool-result-view";
@@ -74,19 +74,6 @@ function nodeText(node: ParsedNode): string {
   return "";
 }
 
-function isParagraph(node: ParsedNode): node is ParagraphNode {
-  return node.type === "paragraph";
-}
-
-/** 独立的全加粗段落强调主题，普通段落保持原排版。 */
-export function ReadingParagraph(props: NodeComponentProps<ParagraphNode>) {
-  const { node, ctx, renderNode, indexKey } = props;
-  const content = node.children.filter((child) => child.type !== "text" || nodeText(child).trim());
-  if (content.length !== 1 || content[0].type !== "strong" || !ctx || !renderNode) return <ParagraphRenderer {...props} />;
-  const className = nodeText(content[0]).length < 65 ? "reading-topic" : "reading-emphasis";
-  return <p className={className} dir="auto">{node.children.map((child, index) => renderNode(child, `${String(indexKey)}-${index}`, ctx))}</p>;
-}
-
 // 链接里的行内代码不做成文件按钮：<a> 里不能嵌交互控件。
 const InsideLink = createContext(false);
 
@@ -135,43 +122,6 @@ export function ReadingFootnoteReference({ node }: NodeComponentProps<FootnoteRe
 /** 脚注末尾的返回箭头：读屏名与静态路径同说"返回引用 1"，不念箭头字符。 */
 export function ReadingFootnoteAnchor({ node }: NodeComponentProps<FootnoteAnchorData>) {
   return <a className="footnote-anchor" href={`#fnref-${node.id}`} aria-label={`返回引用 ${node.id}`}>↩</a>;
-}
-
-/** 短加粗标签组成的无序列表分栏，其余列表沿用现有 renderer。 */
-export function ReadingList(props: NodeComponentProps<ListData>) {
-  const { node, ctx, renderNode, indexKey } = props;
-  const paragraphs = node.items.map((item) => item.children[0]);
-  const concepts = !node.ordered && node.items.length >= 2 && paragraphs.every((paragraph, index) => {
-    if (!paragraph || !isParagraph(paragraph)) return false;
-    const first = paragraph.children[0];
-    return first?.type === "strong" && isConceptLabel(
-      nodeText(first),
-      paragraph.children.slice(1).map(nodeText).join("") + node.items[index].children.slice(1).map(nodeText).join(""),
-    );
-  });
-  if (!concepts || !ctx || !renderNode) return <ListNode {...props} />;
-  return <ul className="reading-concepts" role="list">{node.items.map((item, index) => {
-    const paragraph = item.children[0];
-    // 上面的结构判断保证每项都是以 strong 开头的 paragraph。
-    if (!isParagraph(paragraph)) throw new Error("Concept item must start with a paragraph");
-    const key = `${String(indexKey)}-${index}`;
-    const description = conceptDescription(paragraph.children.slice(1));
-    return <li key={key} dir="auto">
-      <span className="reading-concept-label">{renderNode(paragraph.children[0], `${key}-label`, ctx)}</span>
-      <div className="reading-concept-description">
-        {description.length ? renderNode({ ...paragraph, children: description }, `${key}-description`, ctx) : null}
-        {item.children.slice(1).map((child, childIndex) => renderNode(child, `${key}-child-${childIndex}`, ctx))}
-      </div>
-    </li>;
-  })}</ul>;
-}
-
-/** 去掉说明开头的冒号；只剩冒号时说明为空，由后续嵌套内容接上。 */
-function conceptDescription(children: ParsedNode[]): ParsedNode[] {
-  const [first, ...rest] = children;
-  if (first?.type !== "text" || typeof first.content !== "string") return children;
-  const content = stripConceptSeparator(first.content);
-  return content ? [{ ...first, content, raw: content }, ...rest] : rest;
 }
 
 /** 显式对齐优先，整列数值用等宽字体；表格保留行列与 loading 语义。 */

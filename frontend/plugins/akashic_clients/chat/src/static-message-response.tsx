@@ -6,9 +6,9 @@ import { closeStreamingInline, renderStaticMarkdown, splitStreamingMarkdown } fr
 
 // 流式正文的一段：文字没变就不重新解析，也不替换已有 DOM。
 // 首段和末段用属性标出，样式不在中间层用 :first-child（见 message-view.css 的 #1586 说明）。
-const StaticBlock = memo(function StaticBlock({ markdown, edge }: { markdown: string; edge: string | undefined }) {
+const StaticBlock = memo(function StaticBlock({ markdown, edge, blockKind }: { markdown: string; edge: string | undefined; blockKind: "heading" | "block" }) {
   const html = useMemo(() => renderStaticMarkdown(markdown), [markdown]);
-  return <div className="static-block" data-edge={edge} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="static-block" data-edge={edge} data-block-kind={blockKind} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
 export const StaticMessageResponse = memo(function StaticMessageResponse({
@@ -114,6 +114,7 @@ export const StaticMessageResponse = memo(function StaticMessageResponse({
       onClick={(event) => { copyCode(event); openFile(event); }}
       onClickCapture={jumpToFootnote}
       {...(blocks ? { children: blocks.map((block, index) => <StaticBlock key={index} markdown={block}
+        blockKind={/^\s{0,3}#{1,6}(?:\s|$)/u.test(block) ? "heading" : "block"}
         edge={[index === 0 && "first", index === blocks.length - 1 && "last"].filter(Boolean).join(" ") || undefined} />) }
         : { dangerouslySetInnerHTML: { __html: html } })}
     />

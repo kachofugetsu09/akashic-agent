@@ -13,8 +13,8 @@
   padding: 8px 12px;
   color: var(--chat-ink, var(--ak-ink-primary));
   background: var(--chat-chip, var(--ak-paper-sheet));
-  font-size: 0.9375rem;
-  line-height: var(--chat-user-leading, calc(20 / 15));
+  font-size: var(--chat-type-body, 1rem);
+  line-height: var(--chat-user-leading, 1.5);
   overflow-wrap: break-word;
   text-autospace: normal;
   text-wrap: pretty;
@@ -92,12 +92,15 @@
 
 .agent-content {
   /* 阅读列宽度由宿主的 --chat-column 拥有；缺省值供未定义它的宿主。 */
-  width: min(100%, var(--chat-column, 52rem));
+  width: min(100%, var(--chat-column, 47.75rem));
   color: var(--ak-ink-primary);
   /* 正文与展开的思考共用宿主的阅读字体，宽窄屏保持一致。 */
   font-family: var(--chat-reading-font, var(--ak-type-reading));
-  font-size: var(--chat-type-body, 0.9375rem);
-  line-height: var(--chat-response-leading, 1.55);
+  font-size: var(--chat-type-body, 1rem);
+  line-height: var(--chat-response-leading, 1.5);
+  text-rendering: optimizeLegibility;
+  font-kerning: auto;
+  -webkit-font-smoothing: auto;
   overflow-wrap: break-word;
   text-autospace: normal;
   text-wrap: pretty;
@@ -105,18 +108,32 @@
   user-select: text;
 }
 
-.agent-content :where(h1, h2, h3, h4) {
-  margin-block: 1.4em 0.45em;
+.agent-content .markdown-reading :where(h1, h2, h3, h4, h5, h6) {
+  margin-block: var(--chat-paragraph-gap, 1em) 0;
   color: var(--ak-ink-primary);
-  font-weight: 700;
-  line-height: 1.36;
   text-wrap: balance;
 }
 
-.agent-content h1 { font-size: 1.4em; }
-.agent-content h2 { font-size: 1.22em; }
-.agent-content h3 { font-size: 1.1333em; color: var(--ak-color-action-primary); }
-.agent-content h4 { font-size: 1.04em; }
+.agent-content .markdown-reading h1 { font-size: 1.618em; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+.agent-content .markdown-reading h2 { font-size: 1.462em; font-weight: 680; line-height: 1.2; letter-spacing: -0.011em; }
+.agent-content .markdown-reading h3 { font-size: 1.318em; font-weight: 660; line-height: 1.3; letter-spacing: -0.008em; }
+.agent-content .markdown-reading h4 { font-size: 1.188em; font-weight: 640; line-height: 1.4; letter-spacing: -0.005em; }
+.agent-content .markdown-reading h5 { font-size: 1.076em; font-weight: 620; line-height: 1.5; letter-spacing: -0.002em; }
+.agent-content .markdown-reading h6 { font-size: 1em; font-weight: 600; line-height: 1.5; letter-spacing: 0; }
+
+.agent-content .markdown-reading h1 :where(strong, b) { font-weight: 900; }
+.agent-content .markdown-reading h2 :where(strong, b) { font-weight: 880; }
+.agent-content .markdown-reading h3 :where(strong, b) { font-weight: 860; }
+.agent-content .markdown-reading h4 :where(strong, b) { font-weight: 840; }
+.agent-content .markdown-reading h5 :where(strong, b) { font-weight: 820; }
+.agent-content .markdown-reading h6 :where(strong, b) { font-weight: 800; }
+
+/* 邻近律：前一个块不是标题时，标题上方拉出 2.5× 段距（40px），下方 0px 由后继块撑出 16px，把标题视觉绑定给下方内容。 */
+.agent-content .markdown-reading .node-slot:not([data-node-type="heading"]) + .node-slot[data-node-type="heading"] :is(h1, h2, h3, h4, h5, h6),
+.agent-content .static-message-response > :not(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6),
+.agent-content .static-message-response > .static-block:not([data-block-kind="heading"]) + .static-block[data-block-kind="heading"] > :is(h1, h2, h3, h4, h5, h6) {
+  margin-block-start: calc(var(--chat-type-body, 1rem) * 2.5);
+}
 
 .agent-content p,
 .process-text p {
@@ -125,51 +142,54 @@
 
 .agent-content :where(p, li) :where(strong, b) {
   font-weight: 600;
-  color: var(--ak-ink-primary);
+  color: inherit;
 }
 
 .agent-content p {
-  margin-block: 0 var(--chat-paragraph-gap, 0.85em);
+  margin-block: var(--chat-paragraph-gap, 1em);
   line-height: inherit;
+  unicode-bidi: plaintext;
 }
 
-.agent-content :where(ul, ol) + p,
-.agent-content .markstream-react [data-node-type="list"] + [data-node-type="paragraph"] p {
-  margin-block-start: 1.35em;
+:is(.agent-content, .user-bubble) .markdown-reading :is(ul, ol) {
+  margin-block: var(--chat-paragraph-gap, 1em);
+  padding-inline-start: 0;
 }
 
-.agent-content .markdown-reading :is(ul, ol) {
-  margin-block: 0 var(--chat-paragraph-gap, 0.85em);
-  padding-inline-start: var(--chat-list-indent, 1.35em);
-}
-
-.agent-content ul {
+:is(.agent-content, .user-bubble) ul {
   list-style: disc;
 }
 
-.agent-content ol {
+:is(.agent-content, .user-bubble) ol {
   list-style: decimal;
 }
 
-.agent-content :where(ul, ol) :where(ul, ol) {
-  margin-block: 0.35em 0;
-  padding-inline-start: 1.2em;
-}
-
-.agent-content .markdown-reading li {
+:is(.agent-content, .user-bubble) :where(ul, ol) :where(ul, ol) {
   margin-block: 0;
-  padding-inline-start: 0.125em;
+  padding-inline-start: 0;
 }
 
-.agent-content .markdown-reading li + li {
-  margin-block-start: var(--chat-list-gap, 0.45em);
+:is(.agent-content, .user-bubble) .markdown-reading li {
+  margin-block: 0;
+  margin-inline-start: var(--chat-list-indent, 3ch);
+  padding-block: var(--chat-list-gap, 0.075em);
+  padding-inline-start: 0;
 }
 
-.agent-content li::marker {
-  color: var(--ak-color-text-secondary);
+:is(.agent-content, .user-bubble) .markdown-reading :where(ul, ol) :where(ul, ol) > li {
+  margin-inline-start: 2.25em;
 }
 
-.agent-content li > p {
+:is(.agent-content, .user-bubble) .markdown-reading li + li {
+  margin-block-start: 0;
+}
+
+:is(.agent-content, .user-bubble) li::marker {
+  color: var(--ak-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.agent-content, .user-bubble) li > p {
   margin-block: 0;
 }
 
@@ -186,7 +206,7 @@
   overflow-x: auto;
 }
 
-/* Booktabs 式表格：只留横线，贴合纸面排版；宽表在 markstream 包装器内横滚。 */
+/* 表格：克制的 1px 淡框网格，无斑马纹、无底色，行高收紧到 1.3 控住纵向体积；宽表在 wrapper 内横滚。 */
 .agent-content .table-node-wrapper,
 .process-markdown .table-node-wrapper {
   max-width: 100%;
@@ -197,35 +217,30 @@
 .process-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin-block: 0.5rem;
-  font-size: 0.9375em;
-  line-height: 1.55;
+  margin-block: 0;
+  font-size: 1em;
+  line-height: 1.3;
 }
 
 .agent-content th,
 .agent-content td,
 .process-markdown th,
 .process-markdown td {
-  padding: 0.375rem 1rem 0.375rem 0;
-  border-block-end: 1px solid color-mix(in oklab, var(--md-sys-color-on-surface) 10%, transparent);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--ak-rule-subtle);
   text-align: start;
   vertical-align: top;
+  background: transparent;
   min-width: 5rem;
   max-width: min(30vw, 20rem);
 }
 
 .agent-content thead th,
 .process-markdown thead th {
-  border-block-end-color: color-mix(in oklab, var(--md-sys-color-on-surface) 24%, transparent);
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 0.875em;
-  font-weight: 560;
+  color: var(--ak-ink-primary);
+  font-size: 1em;
+  font-weight: 600;
   white-space: nowrap;
-}
-
-.agent-content tbody tr:last-child td,
-.process-markdown tbody tr:last-child td {
-  border-block-end: 0;
 }
 
 /* 正文与附件图片统一走 1px 内描边（--ak-color-image-outline，与 .media-preview__media 同一 token），高光贴边也不融入纸底。 */
@@ -253,12 +268,12 @@
 .process-markdown :not(pre) > code {
   border: 0;
   border-radius: var(--ak-radius-xs);
-  padding: 0.0625rem 0.3rem;
+  padding: 0.15em 0.3em;
   color: var(--ak-ink-primary);
   background: color-mix(in oklab, var(--ak-ink-primary) 5.5%, transparent);
   font-family: var(--ak-type-technical, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 0.85em;
-  font-weight: 460;
+  font-size: 0.875em;
+  font-weight: 400;
   overflow-wrap: break-word;
 }
 
@@ -268,12 +283,12 @@
 .process-markdown .markstream-react .inline-code {
   border: 0;
   border-radius: var(--ak-radius-xs);
-  padding: 0.0625rem 0.3rem;
+  padding: 0.15em 0.3em;
   color: inherit;
   background: color-mix(in oklab, var(--ak-ink-primary) 5.5%, transparent);
   font-family: var(--ak-type-technical);
-  font-size: 0.85em;
-  font-weight: 460;
+  font-size: 0.875em;
+  font-weight: 400;
   overflow-wrap: break-word;
 }
 
@@ -453,14 +468,18 @@
   accent-color: var(--ak-color-action-primary);
 }
 
-/* 引用块与分割线：纸面细线，不留卡片感。 */
+/* 引用块与分割线：2px 强调竖线，保留正文全对比度与正体，不用灰字斜体；分割线留出两倍段距停顿。 */
 .agent-content blockquote,
 .process-markdown blockquote {
-  margin-block: 0.75rem;
-  padding-block: 0.15rem;
-  padding-inline: 0.95rem 0;
-  border-inline-start: 2px solid var(--ak-rule-default);
-  color: var(--ak-ink-secondary);
+  margin-block: var(--chat-paragraph-gap, 1em);
+  margin-inline: 0;
+  padding-block: 0;
+  padding-inline: 1.5rem 0;
+  border-inline-start: 2px solid color-mix(in oklab, var(--ak-color-action-primary) 75%, transparent);
+  background: transparent;
+  color: var(--ak-ink-primary);
+  font-style: normal;
+  font-weight: inherit;
 }
 
 .agent-content blockquote > :first-child,
@@ -475,9 +494,9 @@
 
 .agent-content hr,
 .process-markdown hr {
-  margin-block: 1.25rem;
+  margin-block: calc(var(--chat-type-body, 1rem) * 2);
   border: 0;
-  border-block-start: 1px solid color-mix(in oklab, var(--md-sys-color-on-surface) 12%, transparent);
+  border-block-start: 2px solid var(--ak-rule-subtle);
 }
 
 /* 语言代码块保留现有高亮与复制，控件只占一行。外边距与流式 <pre> 同为 1rem；
@@ -763,109 +782,8 @@
   margin-block-end: 0 !important;
 }
 
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-emphasis:not(li p) {
-  padding-inline-start: 0.85rem;
-  border-inline-start: 2px solid var(--ak-rule-default);
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-topic:not(li p) {
-  margin-block: 1.4em 0.45em;
-  color: var(--ak-ink-primary);
-  font-size: 1.1333em;
-  line-height: 1.36;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-topic:not(li p) > strong {
-  font-weight: 700;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concepts {
-  margin-block: 0.85rem;
-  padding: 0;
-  border: 1px solid var(--ak-rule-subtle);
-  border-radius: var(--ak-radius-sm);
-  overflow: hidden;
-  list-style: none;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concepts > li {
-  display: grid;
-  grid-template-columns: var(--chat-concept-columns, repeat(auto-fit, minmax(min(100%, 12rem), 1fr)));
-  gap: 0.25rem 1rem;
-  margin: 0;
-  padding: 0.65rem 1rem;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concepts > li + li {
-  border-block-start: 1px solid var(--ak-rule-subtle);
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .reading-concept-description .text-node {
-  white-space: normal;
-}
-
-.reading-concept-label,
-.reading-concept-description {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.reading-concept-label,
-.reading-concept-label > strong {
-  color: var(--ak-color-action-primary);
-  font-weight: 600;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concept-description > p {
-  margin-block: 0 0.25rem;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concept-description > p:empty {
-  display: none;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading .reading-concept-description > :last-child {
-  margin-block-end: 0;
-}
-
-/* 用原生 list-item counter 保留 start/value、嵌套与辅助阅读的序号。
-   序号画在 ::before 上：左缘贴阅读边线（::marker 靠右排，左缘无法对齐）；序号是阅读字体的次级墨色，条目之间只有行距。 */
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(ol):not(li ol) {
-  margin-block: 0.75rem 1rem;
-  padding-inline-start: 1.75rem;
-  list-style: none;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(ol):not(li ol) > li {
-  position: relative;
-  margin: 0;
-  padding: 0;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(ol):not(li ol) > li::before {
-  content: counter(list-item) ".";
-  position: absolute;
-  inset-inline-start: -1.75rem;
-  color: var(--ak-ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(ol):not(li ol) > li + li {
-  padding-block-start: var(--chat-list-gap, 0.25em);
-}
-
-/* 嵌套列表仍用 ::marker：与顶层 ::before 同为阅读字体的次级墨色，不换等宽小字，同一份清单里两级序号不像两种文档。 */
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading ol > li::marker {
-  color: var(--ak-ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading li > p + p {
-  margin-block-start: 0.2rem;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading li :where(ul, ol) {
-  border-inline-start: 1px solid var(--ak-rule-subtle);
+  margin-block-start: 0.25rem;
 }
 
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading li:has(> input[type="checkbox"]) {
@@ -877,11 +795,15 @@
 }
 
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading blockquote {
-  padding: 0.15rem 0 0.15rem 0.95rem;
-  margin-block: 0.85rem;
-  border-inline-start: 2px solid var(--ak-rule-default);
+  padding-block: 0;
+  padding-inline: 1.5rem 0;
+  margin-block: var(--chat-paragraph-gap, 1em);
+  margin-inline: 0;
+  border-inline-start: 2px solid color-mix(in oklab, var(--ak-color-action-primary) 75%, transparent);
   background: transparent;
-  color: var(--ak-ink-secondary);
+  color: var(--ak-ink-primary);
+  font-style: normal;
+  font-weight: inherit;
 }
 
 .reading-table {
@@ -889,7 +811,7 @@
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  margin-block: 1rem;
+  margin-block: var(--chat-paragraph-gap, 1em);
 }
 
 /* 放不下时可 Tab 到这里用方向键横滚：聚焦时去掉渐隐；回复正文左右贴边会裁掉外扩的框，框画在里面。 */
@@ -912,13 +834,15 @@
 
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading table {
   margin-block: 0;
-  font-size: 0.9375em;
+  font-size: 1em;
+  line-height: 1.3;
 }
 
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(th, td) {
-  padding: 0.55rem 0.6rem;
+  padding: 0.25rem 0.5rem;
   max-width: 20rem;
-  border-block-end: 1px solid var(--ak-rule-subtle);
+  border: 1px solid var(--ak-rule-subtle);
+  background: transparent;
 }
 
 /* 正文的 break-word（继承的与 markstream 文本节点自带的 break-words）会让表格自动布局把列压得比单词还窄
@@ -930,9 +854,6 @@
   word-break: normal;
 }
 
-/* 表格没有外框，只有行线：首列文字贴正文左缘，不比段落缩进一格。 */
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading :where(th, td):first-child { padding-inline-start: 0; }
-
 /* 紧凑外壳（触屏为主）列多时宁可横滚，也不把每列挤成三四个字一行；宽屏鼠标横滚别扭，仍以折行为主。 */
 /* 条件与 COMPACT_SHELL 一致：含横屏触屏的矮视口。 */
 :where([data-chat-width~="820"], [data-chat-short]) {
@@ -943,7 +864,8 @@
 }
 
 :is(.agent-content, .process-markdown, .user-bubble) .markdown-reading th {
-  color: var(--ak-ink-secondary);
+  color: var(--ak-ink-primary);
+  font-size: 1em;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -965,10 +887,6 @@
   font-family: var(--ak-type-technical);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-:is(.agent-content, .process-markdown, .user-bubble) .markdown-reading thead :where(th, td) {
-  border-block-end-color: var(--ak-rule-default);
 }
 
 /* 脚注区是正文的附注：发丝线隔开，次级墨色小一号，不像正文里又起了一个列表。 */
@@ -1507,10 +1425,14 @@
   white-space: pre-wrap;
 }
 
-.process-markdown :where(h1, h2, h3, h4) {
+.agent-content .process-markdown .markdown-reading :is(h1, h2, h3, h4, h5, h6),
+.agent-content .process-markdown :is(h1, h2, h3, h4, h5, h6),
+.process-markdown :is(h1, h2, h3, h4, h5, h6) {
   margin-block: 0.8em 0.4em;
   font-size: 1em;
+  font-weight: 600;
   line-height: 1.4;
+  letter-spacing: 0;
 }
 
 .process-markdown :where(p, ul, ol, blockquote, pre, table) {

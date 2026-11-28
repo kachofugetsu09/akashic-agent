@@ -2,7 +2,7 @@ import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { micromark } from "micromark";
 import { cjkFriendlyExtension as cjkFriendly } from "micromark-extension-cjk-friendly";
 import { kaomojiLiteralExtension } from "./kaomoji-markdown";
-import { isConceptLabel, isNumericColumn, isPlainTextLanguage, stripConceptSeparator } from "./markdown-reading";
+import { isNumericColumn, isPlainTextLanguage } from "./markdown-reading";
 
 // 引用式链接、脚注定义（含引用块里的）和 HTML 块会跨空行影响前后文，出现时整篇一起渲染。
 const crossBlockSyntax = /^[ \t>]*\[[^\]]+\]:|^\s{0,3}<[a-zA-Z!/?]/m;
@@ -79,47 +79,7 @@ export function renderStaticMarkdown(markdown: string) {
     if (/^(?:https?:\/\/|www\.)\S+$/u.test(link.textContent ?? "")) link.classList.add("reading-url");
   }
 
-  for (const paragraph of root.querySelectorAll("p")) {
-    const content = Array.from(paragraph.childNodes).filter((child) => child.nodeType !== Node.TEXT_NODE || child.textContent?.trim());
-    if (content.length !== 1 || !(content[0] instanceof HTMLElement) || content[0].tagName !== "STRONG") continue;
-    paragraph.classList.add((content[0].textContent?.length ?? 0) < 65 ? "reading-topic" : "reading-emphasis");
-  }
-
-  // 2. 保留列表语义和每个文字节点，只给标签与说明添加排版容器。
-  for (const list of root.querySelectorAll("ul")) {
-    const items = Array.from(list.children);
-    const labels = items.map((item) => {
-      const paragraph = item.firstElementChild?.tagName === "P" ? item.firstElementChild : item;
-      // 只跳过空白文字；图片、勾选框等没有 textContent 的元素仍占据原文位置。
-      const first = Array.from(paragraph.childNodes).find((child) => child.nodeType !== Node.TEXT_NODE || child.textContent?.trim());
-      if (!(first instanceof HTMLElement) || first.tagName !== "STRONG") return null;
-      const description = item.cloneNode(true) as Element;
-      description.querySelector("strong")!.remove();
-      return isConceptLabel(first.textContent ?? "", description.textContent ?? "") ? first : null;
-    });
-    if (items.length < 2 || labels.some((label) => label === null)) continue;
-    list.classList.add("reading-concepts");
-    list.setAttribute("role", "list");
-    items.forEach((item, index) => {
-      const label = labels[index]!;
-      const labelColumn = document.createElement("span");
-      labelColumn.className = "reading-concept-label";
-      labelColumn.append(label);
-      const description = document.createElement("div");
-      description.className = "reading-concept-description";
-      description.append(...item.childNodes);
-      // 松散列表的说明包在首个 <p> 里；冒号去掉后若段落已空，就让嵌套内容直接接上。
-      let lead = description.firstChild;
-      while (lead?.nodeType === Node.TEXT_NODE && !lead.textContent?.trim()) lead = lead.nextSibling;
-      const paragraph = lead instanceof HTMLParagraphElement ? lead : null;
-      const text = paragraph ? paragraph.firstChild : lead;
-      if (text?.nodeType === Node.TEXT_NODE) text.textContent = stripConceptSeparator(text.textContent ?? "");
-      if (paragraph && !paragraph.textContent?.trim() && !paragraph.children.length) paragraph.remove();
-      item.append(labelColumn, description);
-    });
-  }
-
-  // 3. 宽表只在自己的容器内滚动，显式 Markdown 对齐优先。
+  // 2. 宽表只在自己的容器内滚动，显式 Markdown 对齐优先。
   for (const table of root.querySelectorAll("table")) {
     const headers = Array.from(table.querySelectorAll("thead th"));
     const rows = Array.from(table.querySelectorAll("tbody tr"));
