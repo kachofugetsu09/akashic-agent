@@ -296,7 +296,7 @@ export AKASHIC_PLUGIN_HOME="$S/plugin-home" AKASHIC_EXTRA_REPO="file://$HOME/.ca
 python main.py pkg list --remote --config "$S/config.toml" --workspace "$S/workspace"
 ```
 
-数据放 `~/.cache`，不放 `/tmp`。`start.py` 默认用源码树 `plugins/` 当内置来源、没有发行版回执，所以它能验"在线装/升/卸/换代"；涉及发行版归属、`distribution_adoption`、停机发布的 PR（C2、B4 的 adoption 部分）要用本地构建的发行版目录（`scripts/build_plugin_distribution.py` 输出 + `scripts/install_plugin_distribution.py`）或 `scripts/standalone_compose_smoke.py`（推断可用，未实测）。
+数据放 `~/.cache`，不放 `/tmp`。`start.py` 默认用源码树 `plugins/` 当内置来源、没有发行版回执，所以它能验"在线装/升/卸/换代"；涉及发行版归属、`distribution_adoption`、停机发布的 PR（C2、B4 的 adoption 部分）要用本地构建的发行版目录（`scripts/build_plugin_distribution.py` 输出 + `scripts/install_plugin_distribution.py`）或在隔离用户下跑一遍 `scripts/install-akashic.sh`。
 
 ### 并行与依赖
 

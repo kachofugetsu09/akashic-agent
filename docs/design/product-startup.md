@@ -20,7 +20,7 @@ Status: implementation; local acceptance is recorded in the pull request.
 └───────────────────────────────────────┘
 ```
 
-Preparation status is process-local terminal output. The launcher waits for `chatReady` and a successful Web bootstrap before opening the browser. `--no-browser` keeps URL output for headless machines and Agents. Failures return a nonzero exit code with the log path; fix the cause and run the same command again. Ctrl+C or SIGTERM stops the child process group before releasing the state lock. The launcher remains attached while Supervisor runs. Compose shows the same progress in its foreground output or Docker Desktop logs; it never tries to open a browser inside the container.
+Preparation status is process-local terminal output. The launcher waits for `chatReady` and a successful Web bootstrap before opening the browser. `--no-browser` keeps URL output for headless machines and Agents. Failures return a nonzero exit code with the log path; fix the cause and run the same command again. Ctrl+C or SIGTERM stops the child process group before releasing the state lock. The launcher remains attached while Supervisor runs.
 
 ## State and versions
 
@@ -31,11 +31,9 @@ Preparation status is process-local terminal output. The launcher waits for `cha
 - Native build cache is scoped to the checkout and committed revision. Failed staging directories and logs remain for inspection; completed environments are not moved because virtual environments contain absolute paths.
 - Source builds reject tracked local edits. They do not silently build an older HEAD while claiming to run those edits.
 
-The standalone Compose image builds a fetched Git commit in a builder stage. It contains the Core archive and independent plugin bundles, with no business plugin source in Core. Default tools run inside the container; the Docker socket and host filesystem are not exposed. Plugins needing external Workload infrastructure require that infrastructure to be explicitly configured; the default profile does not start Computer.
+面向用户的安装只有一条路：`scripts/install-akashic.sh` → `scripts/akashic_release`，与维护者的生产部署同一个发布器、同一个镜像和 Host Bridge 形态（见 [operator deployment](operator-deployment.md)）。镜像由 `.github/workflows/release-image.yml` 为 main 的每个提交构建并推到 `ghcr.io/<owner>/akashic-core:<commit>`；安装器按提交拉取并核对镜像内 `runtime-info.json` 的 commit 与 tree，拉不到时在本机构建。首次推送 GHCR 包后，包 owner 需要在 package settings 里把它设为 Public，否则普通用户只能走本机构建。
 
-仓库 Compose 构建明确指定的完整源码提交。Release 附件是独立 Compose，不包含 build context 或额外环境文件；镜像固定到已发布的多平台 manifest digest。两者复用同一份端口、healthcheck 和数据卷配置。发行工作流分别构建并实际启动 AMD64、ARM64 镜像，验证首次安装和保留数据卷重建后，组合这两个已验证镜像。匿名下载和发行附件启动验收通过后才发布 release。程序和发行制品归 root 所有，运行用户只读；运行数据写入 data 卷。发行不会部署 hua-home 或修改已有实例。
-
-首次推送 GHCR 包后，包 owner 需要在 GitHub 的 package settings 中将该发行包设为 Public。工作流使用空 Docker config 验证匿名拉取；若公开访问未就绪，保留构建与验收证据，不创建面向使用者的 release。
+不再提供"工具只在容器里执行"的独立 Compose 镜像。`AKASHIC_EXECUTION_MODE=local` 仍保留给源码开发、CI 和基准环境。
 
 ## Development entry
 
@@ -56,33 +54,3 @@ The full build/install API is `scripts/build_plugin_distribution.py --help` and 
 ## Acceptance
 
 Use isolated HOME, state, plugin home, cache, browser profile and Compose project. Verify the distribution commit, default profile, formal install receipt, selected runtime and actual Web bootstrap modules. Exercise cold start, warm start, failed preparation and rerun, port collision, stop/restart, and persistence. An HTTP 200 or a running container alone does not prove that the plugins loaded. Without model credentials, the browser must show onboarding and allow opening conversation and settings. Runtime UID must be nonzero; Core, dependencies and distribution sources must not be runtime-writable. Retained-volume recreation must preserve configuration, the install receipt and plugin selection.
-
-维护者可用 Python 标准库运行 `python3 scripts/standalone_compose_smoke.py --image <本地镜像> --revision <完整 commit>`。它创建独立 project 和空数据卷，验证普通用户读取制品、网页与插件模块、重建容器后的配置和选择保留；不连接模型。日志留在输出目录，结束后只删除本次 project 的测试卷。
-
-## Building Compose from source
-
-需要 Git、Docker 和 Compose 2.20+。仓库中的 `compose.yaml` 构建明确指定的已推送完整提交，未提交改动不会进入镜像；不要把提交设为浮动的 `main`，它可能复用旧构建层。
-
-Linux、macOS 或 WSL2：
-
-```bash
-git clone --branch v0.2.0 https://github.com/kachofugetsu09/akashic-agent.git
-cd akashic-agent
-printf 'AKASHIC_REVISION=%s\n' "$(git rev-parse HEAD)" > .env
-docker compose up -d --build --wait
-```
-
-Windows PowerShell：
-
-```powershell
-git clone --branch v0.2.0 https://github.com/kachofugetsu09/akashic-agent.git
-cd akashic-agent
-"AKASHIC_REVISION=$(git rev-parse HEAD)" | Set-Content .env
-docker compose up -d --build --wait
-```
-
-`.env` 保存源码提交，之后在新终端也能停止和重启；端口、日志和数据卷管理与发行版相同。
-
-## Updating standalone Compose
-
-源码构建先取得并切换目标已推送提交，将 `AKASHIC_REVISION` 重新设为 `git rev-parse HEAD`，再运行 `docker compose up -d --build --wait`。发行版使用者先停止服务并备份实例数据卷，在同一目录替换新发行版的 Compose，运行 `docker compose up -d --wait`。保持 project 和数据卷不变。旧镜像只恢复代码；已经发生的数据迁移需要升级前的匹配数据备份。不要使用 `down -v` 升级。
