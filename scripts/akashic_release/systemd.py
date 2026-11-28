@@ -24,9 +24,13 @@ def require_unit_install(
 ) -> None:
     """停机前确认能写入变化的系统单元；sudo 要密码时停机后才失败会让生产停在 inactive。"""
 
-    if unit_root != _SYSTEM_UNIT_ROOT or os.geteuid() == 0:
+    if unit_root != _SYSTEM_UNIT_ROOT:
         return
     changed, rendered = _unit_changes(checkout=checkout, unit_root=unit_root, runtime_env=runtime_env)
+    # root 安装本身能写单元，但服务账号之后的自部署仍要免密规则与 linger。
+    if os.geteuid() == 0:
+        ensure_self_deploy_access(service_user=_unit_changes_user(rendered), run=run)
+        return
     denied: list[str] = []
     with tempfile.TemporaryDirectory(prefix="akashic-units-", dir=_UNIT_STAGING_ROOT) as temporary_root:
         for name, _, target in changed:
@@ -102,11 +106,11 @@ def _unit_changes_user(rendered: Mapping[str, bytes]) -> str:
 # 自部署在无终端的 worker 里停起服务、换单元，只能用免密 sudo；首次装单元时（此刻有终端可输密码）
 # 写一份只放行这些固定命令的 sudoers，并开 linger 让 systemd-run --user 的 worker 常驻。已放行的机器不动。
 def ensure_self_deploy_access(*, service_user: str, run: Run) -> None:
-    systemctl = shutil.which("systemctl") or "/usr/bin/systemctl"
-    install = shutil.which("install") or "/usr/bin/install"
+    systemctl = _sudo_command_path("systemctl")
+    install = _sudo_command_path("install")
     rules = [f"{systemctl} stop {' '.join(_UNITS[::-1])}", *(f"{systemctl} start {unit}" for unit in _UNITS),
              f"{systemctl} enable {' '.join(_UNITS)}", f"{systemctl} daemon-reload"]
-    if not _nopasswd_covers(rules, run=run):
+    if not _nopasswd_covers(rules, service_user=service_user, run=run):
         # sudo 1.9.10 起参数可写正则；更早的版本不放行单元替换，自部署遇到单元变化时会在停机前拒绝。
         if _sudo_supports_regex(run):
             rules += [f"{install} ^-m 0644 /tmp/akashic-units-[A-Za-z0-9_-]+/{unit.replace('.', '[.]')} "
@@ -124,8 +128,10 @@ def ensure_self_deploy_access(*, service_user: str, run: Run) -> None:
 
 # 列出当前用户的 sudo 规则，逐条确认停启命令都标了 NOPASSWD。只看 `sudo -l <命令>` 的退出码不够：
 # 要密码的 ALL 规则也会让它成功，-k 只能排除凭据缓存。换单元的 install 规则写法各机器不同，不在此核对。
-def _nopasswd_covers(rules: list[str], *, run: Run) -> bool:
-    listing = run(["sudo", "-k", "-n", "-l"], check=False, capture_output=True, text=True)
+def _nopasswd_covers(rules: list[str], *, service_user: str, run: Run) -> bool:
+    # root 安装时列的是服务账号的规则，而不是 root 自己的。
+    target = ["-U", service_user] if os.geteuid() == 0 and service_user != "root" else []
+    listing = run(["sudo", "-k", "-n", *target, "-l"], check=False, capture_output=True, text=True)
     if listing.returncode != 0:
         return False
     allowed: set[str] = set()
@@ -133,6 +139,19 @@ def _nopasswd_covers(rules: list[str], *, run: Run) -> bool:
         if "NOPASSWD:" in line:
             allowed.update(part.strip() for part in line.split("NOPASSWD:", 1)[1].split(", "))
     return all(rule in allowed for rule in rules)
+
+
+# 规则里的命令路径不取调用者 PATH（/bin 可能排在前面）：优先 /usr/bin，与 hua-home 既有规则逐字一致；
+# usr 合并的发行版上 /bin、/usr/sbin 指向同一文件，sudo 按文件本身匹配，sudo 实际从 secure_path 找到哪条都能命中。
+_SECURE_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin")
+
+
+def _sudo_command_path(name: str) -> str:
+    for directory in _SECURE_PATH:
+        candidate = Path(directory) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return f"/usr/bin/{name}"
 
 
 def _sudo_supports_regex(run: Run) -> bool:

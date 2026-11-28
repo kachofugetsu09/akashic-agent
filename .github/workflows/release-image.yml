@@ -18,8 +18,11 @@ jobs:
       packages: write
     env:
       SOURCE_REVISION: ${{ github.sha }}
-      IMAGE: ghcr.io/${{ github.repository_owner }}/akashic-core
+      OWNER: ${{ github.repository_owner }}
     steps:
+      # 镜像名必须小写；fork 的用户名可能带大写。
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${OWNER,,}/akashic-core" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SOURCE_REVISION }}

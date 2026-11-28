@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +30,26 @@ from scripts.akashic_release.warm import StateCacheWarmer
 _DEFAULT_ORIGIN = "https://github.com/kachofugetsu09/akashic-agent.git"
 _DEFAULT_ROOT = Path("/srv/data/services/akashic")
 _DEFAULT_ENV = Path.home() / ".config/akashic-container/runtime.env"
-_DEFAULT_MISE = Path.home() / ".local/bin/mise"
+_FALLBACK_MISE = Path.home() / ".local/bin/mise"
+
+
+# PATH 里的 mise 优先（pacman/apt/brew 装在 /usr/bin），没有再用官方安装脚本的位置。
+def _default_mise() -> Path:
+    found = shutil.which("mise")
+    return Path(found) if found else _FALLBACK_MISE
+
+
+# 自部署沿用已安装版本记录的 mise（runtime.env 的 AKASHIC_MISE）；没有记录时同 _default_mise。
+def _resolve_mise(args: argparse.Namespace) -> None:
+    if getattr(args, "mise", True) is not None:
+        return
+    environment = getattr(args, "runtime_env", None)
+    if args.command == "submit" and environment is not None and environment.exists():
+        recorded = read_environment(environment).get("AKASHIC_MISE")
+        if recorded:
+            args.mise = Path(recorded)
+            return
+    args.mise = _default_mise()
 
 
 _run = subprocess.run
@@ -134,7 +154,7 @@ def login_link(runtime_env: Path) -> str:
 # 包管理转发到运行中的 Core 容器，自动带上这台机器的 config 与 workspace；退出码原样返回。
 def pkg(args: argparse.Namespace) -> dict[str, object]:
     values = read_environment(args.runtime_env)
-    command = ["docker", "exec", *(["-it"] if sys.stdin.isatty() else []), values.get("AKASHIC_CONTAINER_NAME", "akashic-core"),
+    command = ["docker", "exec", *(["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []), values.get("AKASHIC_CONTAINER_NAME", "akashic-core"),
                "/opt/venv/bin/python", "/opt/akashic/source/main.py", "pkg", *args.pkg_args,
                "--config", values["AKASHIC_CONFIG"], "--workspace", values["AKASHIC_WORKSPACE"]]
     raise SystemExit(subprocess.run(command, check=False).returncode)
@@ -199,7 +219,7 @@ def _parser() -> argparse.ArgumentParser:
     install_parser.add_argument("--origin", default=_DEFAULT_ORIGIN)
     install_parser.add_argument("--root", type=Path, default=_DEFAULT_ROOT)
     install_parser.add_argument("--runtime-env", type=Path, default=_DEFAULT_ENV)
-    install_parser.add_argument("--mise", type=Path, default=_DEFAULT_MISE)
+    install_parser.add_argument("--mise", type=Path, default=None)
     install_parser.add_argument(
         "--unit-root", type=Path, default=Path("/etc/systemd/system")
     )
@@ -238,7 +258,7 @@ def _parser() -> argparse.ArgumentParser:
     resume_parser = subparsers.add_parser("resume", help="只重试已发布版本的启动和验收")
     resume_parser.add_argument("--root", type=Path, default=_DEFAULT_ROOT)
     resume_parser.add_argument("--runtime-env", type=Path, default=_DEFAULT_ENV)
-    resume_parser.add_argument("--mise", type=Path, default=_DEFAULT_MISE)
+    resume_parser.add_argument("--mise", type=Path, default=None)
     resume_parser.add_argument("--attempt", type=Path, required=True)
     resume_parser.add_argument("--unit-root", type=Path, default=Path("/etc/systemd/system"))
     resume_parser.add_argument("--cli-path", type=Path, default=Path.home() / ".local/bin/akashic-release")
@@ -259,7 +279,7 @@ def _parser() -> argparse.ArgumentParser:
     submit_parser.add_argument("--commit", required=True)
     submit_parser.add_argument("--root", type=Path, default=_DEFAULT_ROOT)
     submit_parser.add_argument("--runtime-env", type=Path, default=_DEFAULT_ENV)
-    submit_parser.add_argument("--mise", type=Path, default=_DEFAULT_MISE)
+    submit_parser.add_argument("--mise", type=Path, default=None)
     submit_parser.add_argument("--timeout", type=int, default=600)
     submit_parser.add_argument("--backup", action="store_true")
     submit_parser.add_argument("--session", help="部署失败时注入并唤醒的会话；默认是发起调用的会话")
@@ -279,20 +299,26 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+_FAILURE_LABELS = {"install": "安装失败", "resume": "恢复启动失败", "submit": "提交自部署失败",
+                   "login": "获取登录链接失败", "pkg": "包管理失败", "doctor": "检查失败", "status": "查询部署状态失败"}
+
+
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
     # 与 start 同一条规则：离线输入已经决定了要装的包，不能再给 --profile/--groups。
     if getattr(args, "extra_inputs", None) and (getattr(args, "profile", None) or getattr(args, "groups", "")):
         parser.error("--extra-inputs 是预先下载好的输入目录，已经决定了要装的包，不能同时给 --profile/--groups")
-    # 已知失败只打一行原因；完整调用栈留给 AKASHIC_DEBUG=1。
+    _resolve_mise(args)
+    # 已知失败只打一行原因（按子命令说是哪一步失败）；完整调用栈留给 AKASHIC_DEBUG=1。
     try:
         result = args.handler(args)
-    except (RuntimeError, ValueError, FileExistsError, subprocess.CalledProcessError) as error:
+    except (RuntimeError, ValueError, FileExistsError, FileNotFoundError, subprocess.CalledProcessError) as error:
         if os.environ.get("AKASHIC_DEBUG") == "1":
             raise
         detail = error.stderr.strip()[-600:] if isinstance(error, subprocess.CalledProcessError) and error.stderr else ""
-        print(f"安装失败：{error}" + (f"\n{detail}" if detail else ""), file=sys.stderr)
+        label = _FAILURE_LABELS.get(args.command, f"{args.command} 失败")
+        print(f"{label}：{error}" + (f"\n{detail}" if detail else ""), file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0

@@ -12,7 +12,7 @@ parse_args() {
                 requested_commit="$2"
                 shift 2
                 ;;
-            --plan|--inputs)
+            --plan|--inputs|--mise)
                 [ "$#" -ge 2 ] || { echo "$1 requires a value" >&2; exit 2; }
                 shift 2
                 ;;
