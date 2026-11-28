@@ -37,17 +37,8 @@ export function ComposerActionButton({
       data-mode={mode}
       aria-label={label}
     >
-      {/* 生成中外圈一道慢转的进度弧，正在停止时转快（pathLength=1 无缝追逐）。 */}
-      <svg className="composer-action-button__chase" viewBox="0 0 32 32" aria-hidden="true">
-        <circle
-          cx="16"
-          cy="16"
-          r="15.1"
-          pathLength={1}
-          strokeDasharray="0.24 0.76"
-          strokeLinecap="round"
-        />
-      </svg>
+      {/* 生成中沿按钮外缘一道慢转的进度弧，正在停止时转快；环形跟随按钮自身的圆角（圆或圆角方形）。 */}
+      <span className="composer-action-button__chase" aria-hidden="true" />
       {/* 发送与停止叠在同一个格子里换挡：按钮尺寸与热区不变，只有图形换手。 */}
       <IconSwap
         state={mode === "stop"}
