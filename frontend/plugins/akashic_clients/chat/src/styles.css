@@ -2360,6 +2360,7 @@ form.composer:focus-within [data-slot="input-group"] {
 /* 按钮与卡片同心：18 − 5 − 1 = 12。 */
 .composer .composer-tool,
 .composer .composer-action-button {
+  --composer-action-radius: var(--ak-radius-md);
   border-radius: var(--ak-radius-md);
 }
 

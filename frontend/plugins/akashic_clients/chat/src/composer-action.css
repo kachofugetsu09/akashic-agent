@@ -12,7 +12,9 @@
   place-items: center;
   overflow: hidden;
   border: 0;
-  border-radius: var(--ak-radius-full);
+  /* 画出来的形状的圆角：细环与追逐弧都按它描边。宿主改按钮形状只改这个变量，外框带透明边框时另算 border-radius。 */
+  --composer-action-radius: var(--ak-radius-full);
+  border-radius: var(--composer-action-radius);
   padding: 0;
   /* 发送是一枚墨色实心圆：纸面上唯一的实色，眼睛落点在这里。 */
   color: var(--ak-paper-editing);
@@ -30,7 +32,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: inherit;
+  border-radius: var(--composer-action-radius);
   box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--ak-ink-primary) 16%, transparent);
   opacity: 0;
   pointer-events: none;
@@ -91,30 +93,43 @@
   background: transparent;
 }
 
-/* 生成中：细环上一道慢转的圆头弧线；正在停止时转快一档，表示请求已送达、等本轮收尾。
-   弧线绕圆心匀速走，等价于整枚外层 svg（HTML 盒子）旋转：transform 在合成线程播放，生成期间主线程再忙也不卡。
+/* 生成中：细环上一道慢转的弧线；正在停止时转快一档，表示请求已送达、等本轮收尾。
+   环形由静态遮罩按按钮的实际圆角裁出（圆或圆角方形都贴边），里面一块圆锥渐变整体旋转：
+   动画只有 transform，在合成线程播放，生成期间主线程再忙也不卡。
    生成以外不撤掉动画、只暂停：回到发送时弧线停在原地淡出，不跳回起点。 */
 .composer-action-button__chase {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
+  overflow: hidden;
+  padding: 1.5px;
+  border-radius: var(--composer-action-radius);
+  color: currentColor;
   opacity: 0;
   pointer-events: none;
-  transform-origin: 50% 50%;
-  animation: composer-action-stopping 2.4s linear infinite paused;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   transition: opacity var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
+}
+
+/* 弧长约占一圈的四分之一，两端渐隐代替圆头；放大到能盖住整个按钮再绕中心转。 */
+.composer-action-button__chase::before {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: conic-gradient(transparent 0deg, currentColor 8deg 78deg, transparent 86deg);
+  animation: composer-action-stopping 2.4s linear infinite paused;
 }
 
 .composer-action-button[data-mode="stop"] .composer-action-button__chase {
   opacity: 0.7;
+}
+
+.composer-action-button[data-mode="stop"] .composer-action-button__chase::before {
   animation-play-state: running;
 }
 
-.composer-action-button[data-mode="stop"][aria-disabled="true"] .composer-action-button__chase {
+.composer-action-button[data-mode="stop"][aria-disabled="true"] .composer-action-button__chase::before {
   animation-duration: 1.1s;
 }
 
@@ -125,6 +140,6 @@
 @media (prefers-reduced-motion: reduce) {
   .composer-action-button:active:not(:disabled, [aria-disabled="true"]) { scale: 1; }
   .composer-action-button[data-mode="stop"] .composer-action-button__chase { opacity: 0.45; }
-  .composer-action-button__chase { animation: none; }
-  .composer-action-button[data-mode="stop"] .composer-action-button__chase circle { stroke-dasharray: 1 0; }
+  /* 不转，画成完整的一圈细环。 */
+  .composer-action-button__chase::before { animation: none; background: currentColor; }
 }
