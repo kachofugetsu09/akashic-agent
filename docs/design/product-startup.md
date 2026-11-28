@@ -33,6 +33,11 @@ Preparation status is process-local terminal output. The launcher waits for `cha
 
 面向用户的安装只有一条路：`scripts/install-akashic.sh` → `scripts/akashic_release`，与维护者的生产部署同一个发布器、同一个镜像和 Host Bridge 形态（见 [operator deployment](operator-deployment.md)）。镜像由 `.github/workflows/release-image.yml` 为 main 的每个提交构建并推到 `ghcr.io/<owner>/akashic-core:<commit>`；安装器按提交拉取并核对镜像内 `runtime-info.json` 的 commit 与 tree，拉不到时在本机构建。首次推送 GHCR 包后，包 owner 需要在 package settings 里把它设为 Public，否则普通用户只能走本机构建。
 
+已知限制（评审后保留）：
+
+- 自部署的 sudoers 放行把 `/tmp/akashic-units-*/` 下的单元文件装进 `/etc/systemd/system`，内容不受限，所以服务用户实际能以 root 执行任意单元。规则与维护者生产机一致；安装要求的 docker 组本身已等价 root，这条规则没有扩大实际权限。
+- 预构建镜像只核对镜像内 `runtime-info.json` 自报的 commit 与 tree，不验证构建证明。能替换 ghcr 镜像的人同样能改源码仓库；需要更强保证时设 `AKASHIC_IMAGE_REPOSITORY=` 只在本机构建。
+
 不再提供"工具只在容器里执行"的独立 Compose 镜像。`AKASHIC_EXECUTION_MODE=local` 仍保留给源码开发、CI 和基准环境。
 
 ## Development entry
