@@ -464,7 +464,7 @@ function Done({catalog, statuses, chosen}: {catalog: Catalog; statuses: Statuses
   const missing = catalog.groups.some(group => group.required && !groupReady(catalog, statuses, group.key));
   return <>
     <Heading title={missing ? "还差一步才能对话" : "说第一句话吧"}
-      lead={missing ? "还没有可用的对话模型。可以随时在功能设置里连接。" : "这些设置都可以在功能设置里随时修改，也可以直接跟它说，比如「帮我把值班配好」。"} />
+      lead={missing ? "还没有可用的对话模型。可以随时在功能设置里连接。" : "这些设置都可以在功能设置里随时修改，也可以直接跟它说，比如「帮我装一个看网页的插件」。"} />
     <ul className="onboarding-summary">
       {catalog.groups.filter(group => !group.installs).map(group => {
         const on = groupReady(catalog, statuses, group.key);

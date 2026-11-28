@@ -243,7 +243,7 @@
   white-space: nowrap;
 }
 
-/* 正文与附件图片统一走 1px 内描边（--ak-color-image-outline，与 .media-preview__media 同一 token），高光贴边也不融入纸底。 */
+/* 正文与附件图片统一走 1px 内描边（--ak-color-image-outline），高光贴边也不融入纸底。 */
 .agent-content img,
 .process-markdown img {
   display: block;
@@ -254,11 +254,6 @@
   margin-block: 0.35rem;
   border-radius: var(--ak-radius-md);
   object-fit: contain;
-  outline: 1px solid var(--ak-color-image-outline);
-  outline-offset: -1px;
-}
-
-.media-preview__media:not(.is-video) {
   outline: 1px solid var(--ak-color-image-outline);
   outline-offset: -1px;
 }
@@ -1832,141 +1827,6 @@ button.tool-step-summary:active {
 
 .tool-step.active .tool-step-icon {
   color: var(--ak-color-status-trace);
-}
-
-/* 图片/视频查看器：整屏压暗，点媒体外的空白处关闭。压暗层在深浅主题都是暗的，顶栏用固定的浅色前景，
-   和所有看图器一样不随主题翻转；背后的标题文字再糊一层，不透出来和顶栏抢。 */
-.media-preview-overlay {
-  background: rgb(var(--ak-color-shadow-rgb) / 0.92);
-  backdrop-filter: blur(6px);
-}
-
-/* 查看器铺满视口：顶栏固定在顶部、媒体在其下居中。翻到尺寸不同的下一张时翻页钮不跟着图片挪位置，
-   切原始像素也不会让顶栏从屏幕中间跳到顶端。媒体四周的空白就是查看器本身，点它关闭。 */
-.media-preview {
-  display: grid;
-  width: 100vw;
-  height: 100dvh;
-  max-width: none;
-  max-height: none;
-  grid-template-rows: auto minmax(0, 1fr);
-  place-items: center;
-  gap: 0;
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  padding: max(4px, env(safe-area-inset-top)) max(8px, 3vw, env(safe-area-inset-right))
-    max(2dvh, env(safe-area-inset-bottom)) max(8px, 3vw, env(safe-area-inset-left));
-  background: transparent;
-  box-shadow: none;
-  color: rgb(255 255 255 / 0.92);
-}
-
-.media-preview__bar {
-  display: flex;
-  min-width: 0;
-  justify-self: stretch;
-  padding-block-end: 4px;
-  align-items: center;
-  gap: 4px;
-}
-
-.media-preview__title {
-  flex: 1;
-  min-width: 0;
-  color: inherit;
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.4;
-  text-wrap: balance;
-}
-
-.media-preview__bar :is(a, button) {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
-  place-items: center;
-  border-radius: var(--ak-radius-md);
-  color: inherit;
-  opacity: 0.82;
-}
-
-.media-preview__bar :is(a, button):hover {
-  opacity: 1;
-  background: rgb(255 255 255 / 0.12);
-}
-
-.media-preview__bar :is(a, button):focus-visible {
-  opacity: 1;
-  outline: 2px solid rgb(255 255 255 / 0.9);
-  outline-offset: 1px;
-}
-
-/* 媒体只用顶栏之下、四侧安全区以内的那块区域（grid 第二行），长图不压顶栏、横屏不进刘海。 */
-.media-preview__media {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  border-radius: var(--ak-radius-md);
-  object-fit: contain;
-}
-
-/* 同一条消息里有多张媒体时，顶栏中间是"‹ 2 / 5 ›"：计数用等宽数字，翻页钮与其它顶栏钮同尺寸，到头时退为禁用。 */
-.media-preview__pager {
-  display: flex;
-  align-items: center;
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
-}
-.media-preview__pager > span {
-  min-width: 3.5em;
-  text-align: center;
-  opacity: 0.82;
-}
-.media-preview__bar button:disabled {
-  opacity: 0.32;
-  background: none;
-  cursor: default;
-}
-
-/* 图片画框固定占满媒体区，也是原始像素下的滚动容器：两种状态框不动，点击放大时所点细节留在指针下；
-   画框尺寸确定，没有固有宽高的 SVG 也量得出大小。图片用 auto 外边距居中，放大后超出的部分从左上角起可滚到。
-   画框里图片以外的空白同样点了关闭。 */
-.media-preview__frame {
-  display: grid;
-  width: 100%;
-  height: 100%;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  overflow: hidden;
-  border-radius: var(--ak-radius-md);
-}
-.media-preview__frame > .media-preview__media { margin: auto; }
-/* 横滑交给页面脚本切换上一个/下一个；原始像素画框本身是滚动容器，
-   touch-action 只沿祖先链算到最近的滚动容器，横向平移仍归浏览器。 */
-.media-preview { touch-action: pan-y pinch-zoom; }
-.media-preview__frame.is-actual {
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.media-preview__media.is-scaled { cursor: zoom-in; }
-.media-preview__media.is-actual {
-  max-width: none;
-  max-height: none;
-  border-radius: 0;
-  cursor: zoom-out;
-}
-
-/* 回复正文里的图片可点开看大图（MediaGalleryViewer 委托点击）。 */
-:is(.agent-content, .process-markdown) img:not(:is(a, button) img) {
-  cursor: zoom-in;
-}
-
-/* 视频按视口放大：320px 的录屏也铺到 56rem 宽，等比、不裁切。 */
-.media-preview__media.is-video {
-  width: min(100%, 56rem);
-  height: auto;
-  background: #000;
 }
 
 .composer-reply {

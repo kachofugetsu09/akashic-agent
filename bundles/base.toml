@@ -82,6 +82,9 @@ plugin = "gemini@release"
 [rows."content"]
 plugin = "content@release"
 
+[rows."content_view"]
+plugin = "content_view@release"
+
 [rows."context"]
 plugin = "context@release"
 config = { "prompt_sources" = { "default_prompt" = "prompt@release", "markdown_memory" = "markdown_memory@release", "skills" = "skills@release" }, "summary_source" = ["compaction", "compaction@release"] }

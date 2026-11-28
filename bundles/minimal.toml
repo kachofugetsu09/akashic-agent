@@ -105,6 +105,10 @@ disabled = true
 plugin = "content@release"
 disabled = true
 
+[rows."content_view"]
+plugin = "content_view@release"
+disabled = true
+
 [rows."context"]
 plugin = "context@release"
 disabled = true

@@ -56,11 +56,6 @@
       "reason": "HTTP 健康检查探针",
       "decision": ""
     },
-    "http:akashic_clients:GET /api/chat/navigation": {
-      "kind": "view_only",
-      "reason": "常量 {dashboard_path: \"/\"}，只告诉页面控制台链接指向哪里；无领域事实，前端源码已无调用",
-      "decision": ""
-    },
     "http:akashic_clients:GET /api/chat/plugin-ui/asset": {
       "kind": "view_only",
       "reason": "Plugin UI 静态 JS/CSS 资产",

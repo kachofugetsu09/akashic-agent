@@ -265,14 +265,9 @@ export interface DesktopSidebarProps {
   onPrefetchSession?: (sessionId: string) => void;
   onNewChat: () => void;
   /** 会话软删：行内两步确认后调用；Promise 拒绝时行保持原位。 */
-  onDeleteSession?: (sessionId: string, title: string) => Promise<void>;
+  onDeleteSession?: (sessionId: string) => Promise<void>;
   /** 会话重命名：双击或菜单进入行内编辑；Promise 拒绝时编辑态保留。 */
   onRenameSession?: (sessionId: string, title: string) => Promise<void>;
-  /** 最近一次删除的撤销窗口；null 时不在导航区展示提示行。 */
-  deletedNotice?: { key: string; title: string } | null;
-  restorePending?: boolean;
-  onRestoreSession?: (sessionId: string) => void;
-  onDismissDeletedNotice?: () => void;
   /** 宽屏侧栏的宽度控制；抽屉（compact）不带此 prop，因此不渲染拖拽柄。 */
   rail?: SidebarRailControl;
   /** 手机抽屉里打开插件面板：抽屉先关，关完再弹底部抽屉；常驻侧栏不带此 prop，面板锚在启动器下方。 */
@@ -302,10 +297,6 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   onNewChat,
   onDeleteSession,
   onRenameSession,
-  deletedNotice,
-  restorePending = false,
-  onRestoreSession,
-  onDismissDeletedNotice,
   onOpenPanels,
   onRailAction,
   rail,
@@ -540,7 +531,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
     pendingSessionId={pendingSessionId} onActivate={onSelectSession} onPrefetch={onPrefetchSession}
     actions={[{ ...pinAction({ kind: "session", id: item.id }, Boolean(item.pinned))[0],
       label: item.pinned ? `取消${label}内置顶` : `在${label}内置顶` }, ...destinationActions(item)]}
-    onDelete={onDeleteSession ? (session) => onDeleteSession(session.id, session.title) : undefined}
+    onDelete={onDeleteSession ? (session) => onDeleteSession(session.id) : undefined}
     onRename={onRenameSession ? (session, title) => onRenameSession(session.id, title) : undefined} />;
   // 日分组标签一次投影成 Map：时间戳解析与"今天/昨天"判定只在目录或排序键变化时算一遍，
   // 行渲染只查表。否则每次侧栏渲染（含搜索逐键）都是每行一次 Date.parse + new Date()，
@@ -557,7 +548,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   }, [sessionSort, sessionById]);
   const sessionDayGroupOf = useCallback((session: ConversationSession) =>
     dayGroupLabels?.get(session.id), [dayGroupLabels]);
-  const deleteHandler = useCallback((session: ConversationSession) => onDeleteSession?.(session.id, session.title) ?? Promise.resolve(),
+  const deleteHandler = useCallback((session: ConversationSession) => onDeleteSession?.(session.id) ?? Promise.resolve(),
     [onDeleteSession]);
   const renameHandler = useCallback(
     (session: ConversationSession, title: string) => onRenameSession?.(session.id, title) ?? Promise.resolve(),
@@ -654,13 +645,6 @@ export const DesktopSidebar = memo(function DesktopSidebar({
         <span>{navigationPins.error}</span>
         <button type="button" disabled={navigationPins.pending} onClick={() => { void navigationPins.reload(); }}>刷新置顶列表</button>
       </div> : null}
-      {deletedNotice ? <SessionDeleteNotice
-        key={deletedNotice.key}
-        notice={deletedNotice}
-        restorePending={restorePending}
-        onRestore={() => onRestoreSession?.(deletedNotice.key)}
-        onDismiss={onDismissDeletedNotice}
-      /> : null}
       {navigationPins.pins.length && (!searching || visiblePins.length) ? <section className="pinned-navigation" aria-label="置顶">
         <header className="navigation-section__header"><span>置顶</span></header>
         {/* 行按全量置顶渲染、用 hidden 收窄；visiblePins 只决定搜索时整个分区是否保留。 */}
@@ -783,73 +767,6 @@ function SessionSortMenu({ sort, onSort }: { sort: SessionSortId; onSort: (sort:
       </DropdownMenuRadioGroup>
     </DropdownMenuContent>
   </DropdownMenu>;
-}
-
-const DELETED_NOTICE_MS = 10_000;
-
-/** 软删撤销条：外框 SVG pathLength=1 沿圆角边缘平滑倒计时；鼠标悬停或键盘聚焦内侧时暂停自动消失。 */
-function SessionDeleteNotice({
-  notice,
-  restorePending,
-  onRestore,
-  onDismiss,
-}: {
-  notice: { key: string; title: string };
-  restorePending: boolean;
-  onRestore: () => void;
-  onDismiss?: () => void;
-}) {
-  const [paused, setPaused] = useState(false);
-  const remainingRef = useRef(DELETED_NOTICE_MS);
-  const startedAtRef = useRef(0);
-  const onDismissRef = useRef(onDismiss);
-  useEffect(() => { onDismissRef.current = onDismiss; });
-
-  useEffect(() => {
-    if (paused || restorePending) return;
-    startedAtRef.current = performance.now();
-    const timer = window.setTimeout(() => {
-      remainingRef.current = 0;
-      onDismissRef.current?.();
-    }, Math.max(0, remainingRef.current));
-    return () => {
-      window.clearTimeout(timer);
-      const elapsed = performance.now() - startedAtRef.current;
-      remainingRef.current = Math.max(0, remainingRef.current - elapsed);
-    };
-  }, [paused, restorePending]);
-
-  return (
-    <div
-      className="session-delete-notice"
-      role="status"
-      data-paused={(paused || restorePending) || undefined}
-      onPointerEnter={() => setPaused(true)}
-      onPointerLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false);
-      }}
-    >
-      <svg className="session-delete-notice__ring" aria-hidden="true">
-        <rect
-          className="session-delete-notice__ring-bar"
-          x="0.5"
-          y="0.5"
-          rx="7.5"
-          ry="7.5"
-          pathLength={1}
-        />
-      </svg>
-      <span title={notice.title}>已删除「{notice.title}」</span>
-      <button type="button" disabled={restorePending} onClick={onRestore}>
-        {restorePending ? "正在恢复…" : "撤销"}
-      </button>
-      <button type="button" className="session-delete-notice__dismiss" aria-label="关闭提示" onClick={onDismiss}>
-        <X size={14} aria-hidden="true" />
-      </button>
-    </div>
-  );
 }
 
 /** 侧栏右缘拖拽柄：只写 --chat-rail-width；双击复位，方向键以 0.5rem 步进。 */

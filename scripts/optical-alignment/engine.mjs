@@ -83,7 +83,7 @@ export function collectOpticalTargetsInFrame(frameId) {
         const r = el.getBoundingClientRect();
         if (r.width < 6 || r.height < 6 || r.width > 96 || r.height > 96) continue;
         // 忽略追逐圆环（composer-action-button__chase）这类外圈描边动画覆盖层
-        if (el.classList.contains("composer-action-button__chase") || el.classList.contains("session-delete-notice__ring")) continue;
+        if (el.classList.contains("composer-action-button__chase")) continue;
         icons.push({ el, kind: "svg", rect: r });
       } else if (el.tagName.toLowerCase() === "img") {
         const r = el.getBoundingClientRect();
@@ -194,7 +194,7 @@ export function collectOpticalTargetsInFrame(frameId) {
   for (const svg of document.querySelectorAll("svg")) {
     if (!isVisible(svg) || svg.parentElement?.closest("svg")) continue;
     if (svg.closest("[data-oa-id]")) continue;
-    if (svg.classList.contains("composer-action-button__chase") || svg.classList.contains("session-delete-notice__ring")) continue;
+    if (svg.classList.contains("composer-action-button__chase")) continue;
     const r = svg.getBoundingClientRect();
     if (r.width < 10 || r.height < 10 || r.width > 64 || r.height > 64) continue;
     if (!onTop(svg)) continue;
@@ -268,7 +268,7 @@ export function enableInkIsolationInFrame() {
     // 若容器本身就是 icon-self（<svg>），或者内部有 svg / img / mask
     const svgs = root.tagName.toLowerCase() === "svg" ? [root] : [...root.querySelectorAll("svg")];
     for (const svg of svgs) {
-      if (svg.classList.contains("composer-action-button__chase") || svg.classList.contains("session-delete-notice__ring")) {
+      if (svg.classList.contains("composer-action-button__chase")) {
         saveStyle(svg, "opacity", "0");
         continue;
       }

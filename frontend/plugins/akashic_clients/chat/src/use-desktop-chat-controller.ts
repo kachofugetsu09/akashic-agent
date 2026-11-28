@@ -64,8 +64,6 @@ function seedTailCache(): Map<string, SessionTail> {
   } catch { return new Map(); }
 }
 const RECONNECT_MAX_DELAY_MS = 30_000;
-// 软删后的恢复入口：窗口关闭后 UI 不再提供恢复路径（无回收站视图）。
-const DELETED_NOTICE_MS = 10_000;
 // 新鲜快照激活时不再重复拉尾页；超过窗口或实时跟随断档仍回到权威分页。
 const SESSION_TAIL_FRESH_MS = 30_000;
 // 弱网下连接可能半开：socket.send 成功也不代表服务端收到。心跳发现死连接，发送以服务端确认为准，
@@ -245,9 +243,7 @@ export function useDesktopChatController() {
   const [historyBeforeSeq, setHistoryBeforeSeq] = useState<number | null>(null);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [activeSessionDeleted, setActiveSessionDeleted] = useState(false);
-  const [deletedNotice, setDeletedNotice] = useState<{ key: string; title: string } | null>(null);
   const [restoringSessionIds, setRestoringSessionIds] = useState<ReadonlySet<string>>(() => new Set());
-  const deletedNoticeTimerRef = useRef(0);
   const [historyLoadingOlder, setHistoryLoadingOlder] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   // 历史没读到的会话：对话区写明原因并给重试，不退回新会话的空白页（那会让人以为这段对话是空的，接着发也看不到上文）。
@@ -940,7 +936,6 @@ export function useDesktopChatController() {
       sendRequestRef.current?.abort();
       stopRequestRef.current?.abort();
       tailRequestsRef.current.forEach((request) => request.controller.abort());
-      window.clearTimeout(deletedNoticeTimerRef.current);
       window.clearTimeout(sessionsRefreshTimerRef.current ?? undefined);
   }, []);
 
@@ -1303,8 +1298,8 @@ export function useDesktopChatController() {
     activateSession(requestedSessionId);
   }, [activateSession, chatReady, requestedSessionId]);
 
-  /** 软删只移除目录呈现；撤销窗口内可经 undelete 恢复，超窗后 UI 不再提供恢复入口。 */
-  const deleteSession = useCallback(async (sessionId: string, title: string) => {
+  /** 软删只移除目录呈现；行内两步确认即生效，直接打开已删除的会话时仍可恢复。 */
+  const deleteSession = useCallback(async (sessionId: string) => {
     try {
       await setChatSessionDeleted(sessionId, true);
     } catch (error) {
@@ -1312,10 +1307,6 @@ export function useDesktopChatController() {
       throw error;
     }
     setSessions((current) => current.filter((session) => session.key !== sessionId));
-    window.clearTimeout(deletedNoticeTimerRef.current);
-    setDeletedNotice({ key: sessionId, title });
-    // SessionDeleteNotice 在侧栏挂载时支持悬停/聚焦暂停倒计时；这里的兜底定时器留作未打开侧栏时的回收上限。
-    deletedNoticeTimerRef.current = window.setTimeout(() => setDeletedNotice(null), DELETED_NOTICE_MS * 3);
     void loadSessionsSafely();
     void navigationPins.reload();
     // 删除当前会话等于离开它：回到新会话草稿；消息仍在服务端只读保留。
@@ -1337,19 +1328,10 @@ export function useDesktopChatController() {
         return remaining;
       });
     }
-    setDeletedNotice((notice) => {
-      if (notice?.key === sessionId) window.clearTimeout(deletedNoticeTimerRef.current);
-      return notice?.key === sessionId ? null : notice;
-    });
     void loadSessionsSafely();
     void navigationPins.reload();
     if (activeSessionRef.current === sessionId) setActiveSessionDeleted(false);
   }, [loadSessionsSafely, navigationPins, reportError, restoringSessionIds]);
-
-  const dismissDeletedNotice = useCallback(() => {
-    window.clearTimeout(deletedNoticeTimerRef.current);
-    setDeletedNotice(null);
-  }, []);
 
   /** 标题覆盖：成功后本地行即时更新，再对齐目录与置顶解析；拒绝时向调用者抛出以便行内保留编辑态。 */
   const renameSession = useCallback(async (sessionId: string, title: string) => {
@@ -1444,7 +1426,7 @@ export function useDesktopChatController() {
     canSend, sendProblem, draftKey: activeSessionId || `new:${newChatGroup ? groupKey(newChatGroup) : ""}`,
     historyHasMore, historyLoading, historyLoadingOlder, loadOlderMessages, historyWindow, sessionRequested: requestedSessionId !== "",
     historyFailure: activeSessionId !== "" && historyFailure?.sessionId === activeSessionId ? historyFailure.reason : null, retryHistory,
-    activeSessionDeleted, deletedNotice, restoringSessionIds, deleteSession, restoreSession, dismissDeletedNotice, renameSession,
+    activeSessionDeleted, restoringSessionIds, deleteSession, restoreSession, renameSession,
     // 自动重连是会自己恢复的临时状态，单独给视图一个安静的状态行；重连失败等才走错误行。
     reconnecting: !error && connectionError === RECONNECTING_NOTICE,
     connectionLost: connectionError !== "", pageOutdated, updatedCommit, backendUpdatedCommit,
