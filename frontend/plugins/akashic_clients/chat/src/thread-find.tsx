@@ -468,7 +468,7 @@ export function ThreadFind({ session, snapshot, openFind, host, revision }: Thre
         <input value={draft} placeholder="在对话中查找…" aria-label="在对话中查找" enterKeyHint="search"
           autoComplete="off" spellCheck={false} onChange={(event) => session.setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); session.advance(event.shiftKey ? -1 : 1); }
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); session.advance(event.shiftKey ? -1 : 1); }
             else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
           }} />
       </div>

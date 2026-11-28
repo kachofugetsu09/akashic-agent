@@ -332,6 +332,8 @@ export function ModelPickerBody({ runtimes, selectedId, follow, onChoose }: Mode
   function onNavKey(event: React.KeyboardEvent<HTMLElement>) {
     const fromSearch = event.target === searchRef.current;
     if (!fromSearch && event.target !== listRef.current) return;
+    // 输入法选词的回车（含 Safari 已复位 isComposing 的那一下）不是选中。
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const current = view.options.find((option) => option.key === active);
     const next = view.options.length ? nextActiveKey(view.options, active, event.key, !fromSearch || !query) : null;
     if (next !== null) {

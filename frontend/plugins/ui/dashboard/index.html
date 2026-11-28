@@ -44,6 +44,14 @@
   <link rel="modulepreload" href="/assets/chat-app.js" />
   <link rel="modulepreload" href="/assets/chat-app-mount.js" />
   <link rel="preload" as="style" href="/assets/chat-app.css">
+  <!-- Host SDK 同样在解析 head 时就开始下载，不等入口脚本执行到 startWebHost（运行时那份 preloadHostModules 留作兜底，
+       浏览器按 URL 去重）。地址与上面的 import map 一字不差：构建期 version-sdk-imports 对两处加同一个内容版本。 -->
+  <link rel="modulepreload" href="/dashboard/assets/sdk/react.js" />
+  <link rel="modulepreload" href="/dashboard/assets/sdk/jsx-runtime.js" />
+  <link rel="modulepreload" href="/dashboard/assets/sdk/react-dom.js" />
+  <link rel="modulepreload" href="/dashboard/assets/sdk/react-dom-client.js" />
+  <link rel="modulepreload" href="/dashboard/assets/sdk/web-ui-v1.js" />
+  <link rel="modulepreload" href="/dashboard/assets/sdk/chat-ui-v1.js" />
 </head>
 <body>
   <!-- splash 样式与主题预解析由构建期插件注入 head(vite-splash-plugin.ts,镜像

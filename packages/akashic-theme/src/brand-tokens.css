@@ -27,6 +27,9 @@
   --ak-rule-focus: var(--ak-color-action-primary);
   /* 柔光环向纸面混色而不是向固定深色混色，暗色主题下不再偏黑。 */
   --ak-rule-focus-soft: color-mix(in oklab, var(--ak-rule-focus) 55%, var(--ak-paper-canvas));
+  /* 滚动条拇指与纸面至少 3:1（WCAG 1.4.11）：22% 时 12 套主题只有 1.5–1.8:1，55% 时最低 3.05:1。 */
+  --ak-scrollbar-thumb: color-mix(in oklab, var(--ak-ink-primary) 55%, transparent);
+  --ak-scrollbar-thumb-hover: color-mix(in oklab, var(--ak-ink-primary) 70%, transparent);
 
   /* Shape: five radius steps chosen by element size and role; nested shapes
      derive from their container (inner = outer - gap), see design.md §2.1. */
@@ -68,6 +71,7 @@
   :root {
     --ak-rule-subtle: var(--ak-rule-default);
     --ak-rule-default: var(--ak-rule-strong);
+    --ak-scrollbar-thumb: color-mix(in oklab, var(--ak-ink-primary) 80%, transparent);
   }
 }
 

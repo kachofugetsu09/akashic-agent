@@ -952,7 +952,8 @@ function warmModuleCache(modules: WebModulePayload[]): void {
     const connection = (navigator as { connection?: { saveData?: boolean } }).connection;
     if (connection?.saveData) return;
     for (const module of modules) {
-      void fetch(moduleUrl(module.pluginId, module.moduleSha256))
+      // 预热只为下次打开，低优先级，不和当前页面的请求抢连接。
+      void fetch(moduleUrl(module.pluginId, module.moduleSha256), { priority: "low" })
         .then((response) => response.blob())
         .catch(() => undefined);
     }

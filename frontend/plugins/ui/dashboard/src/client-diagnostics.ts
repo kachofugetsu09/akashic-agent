@@ -157,7 +157,8 @@ class DiagnosticsQueue {
       const batch = records.slice(index, index + BATCH_LIMIT).map((record) => ({ ...record, page_release: record.page_release ?? this.release }));
       const body = JSON.stringify({ records: batch });
       if (leaving && navigator.sendBeacon?.(ENDPOINT, new Blob([body], { type: "application/json" }))) continue;
-      void fetch(ENDPOINT, { method: "POST", body, keepalive: body.length < 60_000, headers: { "Content-Type": "application/json" } }).catch(() => undefined);
+      // 打点不影响当前界面，低优先级发送。
+      void fetch(ENDPOINT, { method: "POST", body, keepalive: body.length < 60_000, priority: "low", headers: { "Content-Type": "application/json" } }).catch(() => undefined);
     }
   }
 }
@@ -245,7 +246,7 @@ export function startClientDiagnostics(): void {
   window.addEventListener("pagehide", () => queue.flush(true));
   watchInteractions(queue);
   window.setTimeout(() => {
-    void fetch(ENDPOINT, { headers: { Accept: "application/json" } })
+    void fetch(ENDPOINT, { priority: "low", headers: { Accept: "application/json" } })
       .then((response) => response.ok ? response.json() as Promise<{ release?: string }> : null)
       .then((info) => { queue.release = info?.release || undefined; })
       .catch(() => undefined);
