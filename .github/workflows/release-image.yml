@@ -1,0 +1,58 @@
+name: Core release image
+# main 上每个提交构建一次 Core 发行镜像，推到 ghcr.io/<owner>/akashic-core:<commit>。
+# 安装器与自部署按提交拉取它并核对 runtime-info 的源码身份；没有对应镜像时才在用户机器上本机构建。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-image-${{ github.sha }}
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      # 镜像名必须小写；fork 的用户名可能带大写。
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${OWNER,,}/akashic-core" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.1"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+      - name: Build the distribution image
+        run: |
+          python3 scripts/build_host_runtime_release.py --repository . --commit "$SOURCE_REVISION" \
+            --image-tag "$IMAGE:$SOURCE_REVISION" --output-manifest "$RUNNER_TEMP/release.json" > /dev/null
+      - name: Check the image starts its own first install offline
+        run: |
+          state="$RUNNER_TEMP/state"
+          mkdir -p "$state" && chmod 0777 "$state"
+          docker run --rm --network none --user 1000:1000 --tmpfs /tmp:rw,mode=1777 --env HOME=/tmp \
+            --mount "type=bind,src=$state,dst=$state" --entrypoint /opt/venv/bin/python "$IMAGE:$SOURCE_REVISION" \
+            /opt/akashic/source/main.py init --config "$state/config.toml" --workspace "$state/workspace"
+          test -s "$state/config.toml"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish
+        run: docker push "$IMAGE:$SOURCE_REVISION"

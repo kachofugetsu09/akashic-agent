@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -13,7 +14,8 @@ from scripts.akashic_release.manifest import atomic_write
 from utils.timing import measure
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
-_PYPI_INDEX_URL = "https://mirrors.aliyun.com/pypi/simple"
+# 默认官方索引；需要镜像时用 AKASHIC_PYPI_INDEX_URL 覆盖。只影响下载来源，依赖仍按锁文件哈希校验。
+_PYPI_INDEX_URL = os.environ.get("AKASHIC_PYPI_INDEX_URL", "https://pypi.org/simple")
 
 
 def prepare_runtime_checkout(
