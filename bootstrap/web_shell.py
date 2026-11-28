@@ -224,7 +224,7 @@ _WEB_CONTENT_SECURITY_POLICY = "; ".join((
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    # 页面只给同源嵌入（外壳里的聊天、插件页面都是同源 iframe），防点击劫持。
+    # 页面只给同源嵌入（设计、文件阅读器等插件页面是外壳里的同源 iframe），防点击劫持。
     "frame-ancestors 'self'",
 ))
 
