@@ -53,7 +53,8 @@ if [ ! -d "$root" ]; then
 fi
 
 # curl | sh 时标准输入是脚本本身；确认与选包的提问改从终端读。
-if [ ! -t 0 ] && [ -r /dev/tty ]; then
+# 节点可读不代表有控制终端（无 PTY 的 ssh、cron）；真能打开才改从终端读，否则保留 --yes 的非交互入口。
+if [ ! -t 0 ] && (: < /dev/tty) 2>/dev/null; then
     python3 "$temporary/scripts/akashic_release/cli.py" install \
         --source-checkout "$temporary" --origin "$origin" --root "$root" "$@" < /dev/tty
     exit $?

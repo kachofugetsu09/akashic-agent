@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import time
@@ -792,6 +793,7 @@ def _require_free_port(candidate: Mapping[str, str]) -> None:
 def _initialize_state(*, paths: ReleasePaths, candidate: Mapping[str, str], run: Run) -> None:
     config = paths.state / "config.toml"
     workspace = paths.state / "workspace"
+    (paths.state / "plugin-home").mkdir(parents=True, exist_ok=True)
     if config.exists() or workspace.exists():
         return
     command = ["docker", "run", "--rm", "--network", "none", "--read-only",
@@ -801,8 +803,10 @@ def _initialize_state(*, paths: ReleasePaths, candidate: Mapping[str, str], run:
                "/opt/akashic/source/main.py", "init", "--config", str(config), "--workspace", str(workspace)]
     completed = run(command, check=False, capture_output=True, text=True)
     if completed.returncode != 0:
+        # 进到这里时两者都不存在，失败留下的只可能是这次 init 的半成品；清掉后重跑仍会完整初始化。
+        config.unlink(missing_ok=True)
+        shutil.rmtree(workspace, ignore_errors=True)
         raise RuntimeError(f"初始化 state 失败（exit={completed.returncode}）: {completed.stderr.strip()[-800:]}")
-    (paths.state / "plugin-home").mkdir(exist_ok=True)
 
 
 def _verify_state_ready(paths: ReleasePaths) -> None:

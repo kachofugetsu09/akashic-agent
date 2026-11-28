@@ -26,7 +26,7 @@ def require_unit_install(
 
     if unit_root != _SYSTEM_UNIT_ROOT or os.geteuid() == 0:
         return
-    changed, _ = _unit_changes(checkout=checkout, unit_root=unit_root, runtime_env=runtime_env)
+    changed, rendered = _unit_changes(checkout=checkout, unit_root=unit_root, runtime_env=runtime_env)
     denied: list[str] = []
     with tempfile.TemporaryDirectory(prefix="akashic-units-", dir=_UNIT_STAGING_ROOT) as temporary_root:
         for name, _, target in changed:
@@ -43,6 +43,8 @@ def require_unit_install(
         denied = []
     if denied:
         raise RuntimeError(f"目标版本更新了 systemd 单元 {', '.join(denied)}，当前用户不能免密写入；请用 root 部署，生产未停机")
+    # 3. 自部署授权也在停机前补齐：缺权就在这里失败，安装与回退路径不再做机器配置。
+    ensure_self_deploy_access(service_user=_unit_changes_user(rendered), run=run)
 
 
 def install_units(
@@ -61,7 +63,6 @@ def install_units(
     if not changed:
         if unit_root == _SYSTEM_UNIT_ROOT:
             run(["sudo", "systemctl", "enable", *_UNITS], check=True)
-            ensure_self_deploy_access(service_user=_unit_changes_user(rendered_units), run=run)
         return False
 
     backup = None
@@ -85,7 +86,6 @@ def install_units(
     if unit_root == _SYSTEM_UNIT_ROOT:
         run(["sudo", "systemctl", "daemon-reload"], check=True)
         run(["sudo", "systemctl", "enable", *_UNITS], check=True)
-        ensure_self_deploy_access(service_user=_unit_changes_user(rendered_units), run=run)
     return True
 
 
@@ -104,11 +104,9 @@ def _unit_changes_user(rendered: Mapping[str, bytes]) -> str:
 def ensure_self_deploy_access(*, service_user: str, run: Run) -> None:
     systemctl = shutil.which("systemctl") or "/usr/bin/systemctl"
     install = shutil.which("install") or "/usr/bin/install"
-    # -k：忽略刚输过密码留下的凭据缓存，只认 NOPASSWD 规则。
-    probe = ["sudo", "-k", "-n", "-l", systemctl, "stop", *_UNITS[::-1]]
-    if run(probe, check=False, capture_output=True, text=True).returncode != 0:
-        rules = [f"{systemctl} stop {' '.join(_UNITS[::-1])}", *(f"{systemctl} start {unit}" for unit in _UNITS),
-                 f"{systemctl} enable {' '.join(_UNITS)}", f"{systemctl} daemon-reload"]
+    rules = [f"{systemctl} stop {' '.join(_UNITS[::-1])}", *(f"{systemctl} start {unit}" for unit in _UNITS),
+             f"{systemctl} enable {' '.join(_UNITS)}", f"{systemctl} daemon-reload"]
+    if not _nopasswd_covers(rules, run=run):
         # sudo 1.9.10 起参数可写正则；更早的版本不放行单元替换，自部署遇到单元变化时会在停机前拒绝。
         if _sudo_supports_regex(run):
             rules += [f"{install} ^-m 0644 /tmp/akashic-units-[A-Za-z0-9_-]+/{unit.replace('.', '[.]')} "
@@ -122,6 +120,19 @@ def ensure_self_deploy_access(*, service_user: str, run: Run) -> None:
     linger = run(["loginctl", "show-user", service_user, "-p", "Linger", "--value"], check=False, capture_output=True, text=True)
     if linger.stdout.strip() != "yes":
         run(["sudo", "loginctl", "enable-linger", service_user], check=True)
+
+
+# 列出当前用户的 sudo 规则，逐条确认停启命令都标了 NOPASSWD。只看 `sudo -l <命令>` 的退出码不够：
+# 要密码的 ALL 规则也会让它成功，-k 只能排除凭据缓存。换单元的 install 规则写法各机器不同，不在此核对。
+def _nopasswd_covers(rules: list[str], *, run: Run) -> bool:
+    listing = run(["sudo", "-k", "-n", "-l"], check=False, capture_output=True, text=True)
+    if listing.returncode != 0:
+        return False
+    allowed: set[str] = set()
+    for line in listing.stdout.splitlines():
+        if "NOPASSWD:" in line:
+            allowed.update(part.strip() for part in line.split("NOPASSWD:", 1)[1].split(", "))
+    return all(rule in allowed for rule in rules)
 
 
 def _sudo_supports_regex(run: Run) -> bool:
