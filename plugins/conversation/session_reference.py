@@ -35,7 +35,7 @@ from plugins.ledger.contract import (
     with_truncated_head,
 )
 from plugins.tools.contract import TOOLS, CallSource, ProviderBoundTool, Result
-from plugins.ui.contract import part_display_key
+from plugins.ui.contract import UI_SLOTS, PluginUiDefinition, PluginUiRpcInvalidRequest, part_display_key
 
 DESCRIPTION = "把别的会话作为活引用交给当前会话，由模型按需回读"
 
@@ -255,6 +255,19 @@ async def provide_session_reference(ctx: Context) -> None:
         return {"sessions": [{"session_id": r.session_id, "title": r.title} for r in refs.sessions]}
 
     _ = await ctx.provide(part_display_key(PART_KIND), placeholder)
+
+    # 聊天里那一行 chip 由本插件经 message.part 插槽渲染；没有界面服务时不影响引用与回读。
+    async def plugin_ui(child: Context) -> None:
+        async def query(method: str, payload: dict[str, object], *,
+                        session_id: str | None, turn_id: str | None) -> dict[str, object]:
+            raise PluginUiRpcInvalidRequest("会话引用展示不提供查询")
+
+        _ = await child.require(UI_SLOTS).register_plugin_ui(
+            child, PluginUiDefinition(module="plugin_ui.js", stylesheet="plugin_ui.css", slots=("message.part",)),
+            query=query,
+        )
+
+    _ = await ctx.inject((UI_SLOTS,), plugin_ui, name="session-reference-ui")
     _ = await ctx.provide(input_part_key(PART_KIND), check_reference)
 
     # 2. 回读工具；只能读当前消息引用过的会话。

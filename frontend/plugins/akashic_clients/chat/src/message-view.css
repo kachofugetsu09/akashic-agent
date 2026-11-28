@@ -2662,26 +2662,6 @@ button.tool-step-summary:active {
 }
 
 /* 消息气泡里的会话引用行：只说明「这条消息引用了谁」，不展开正文。 */
-.message-session-reference {
-  display: inline-flex;
-  max-width: 100%;
-  align-items: center;
-  gap: 6px;
-  margin: 2px 0;
-  padding: 3px 10px;
-  /* 气泡 md 里间距 10：同心值 2 太尖，取下限 xs。 */
-  border-radius: var(--ak-radius-xs);
-  color: var(--md-sys-color-on-surface-variant);
-  background: var(--md-sys-color-surface-container-high);
-  font-size: var(--md-sys-typescale-label-medium-size);
-}
-
-.message-session-reference > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* 委派任务组与单任务卡片：文字由工具 owner 经 tool.summary 给出，样式与交互归宿主。
    --delegated-head-h 是组头的固定高度，组内展开的任务行吸顶时让出这一行。 */
 .delegated-group {
