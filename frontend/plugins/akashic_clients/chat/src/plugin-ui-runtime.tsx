@@ -98,6 +98,7 @@ const SLOT_NAMES = new Set<PluginUiSlotName>([
   "tool.result",
   "tool.summary",
   "message.attachment",
+  "message.part",
   "chat.notice",
   "header.end",
   "header.meta",
@@ -133,6 +134,9 @@ function emitChange() {
   listeners.forEach((listener) => listener());
 }
 
+// 最近一次激活失败的目录版本（见 slotFallbackDeferred）。
+let failedCatalogRevision = "";
+
 export function receivePluginUiCatalog(next: PluginUiCatalog): Promise<void> {
   const revisionChanged = next.catalogRevision !== catalog.catalogRevision;
   // 核对读到同一份目录：不清缓存、不打断在途查询，也不让订阅目录版本的消息行重渲染。
@@ -158,6 +162,7 @@ export function receivePluginUiCatalog(next: PluginUiCatalog): Promise<void> {
       if (await activateCatalog(next)) activeRevision = next.catalogRevision;
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error("插件界面加载失败");
+      failedCatalogRevision = next.catalogRevision;
       if (normalized instanceof PluginDefinitionError) quarantinedRevisions.set(next.catalogRevision, normalized);
       if (catalog.catalogRevision === next.catalogRevision) {
         catalog = { ...catalog, error: normalized.message };
@@ -336,11 +341,10 @@ function requireSlots(
   pluginIndex: number,
 ): PluginUiSlotName[] {
   if (!Array.isArray(value)) throw new Error(`plugins[${pluginIndex}].slots 无效`);
-  return value.map((slot, slotIndex) => {
-    if (typeof slot !== "string" || !SLOT_NAMES.has(slot as PluginUiSlotName)) {
-      throw new Error(`plugins[${pluginIndex}].slots[${slotIndex}] 无效`);
-    }
-    return slot as PluginUiSlotName;
+  return value.flatMap((slot, slotIndex) => {
+    if (typeof slot !== "string") throw new Error(`plugins[${pluginIndex}].slots[${slotIndex}] 无效`);
+    // 服务端比页面新时会出现本页不认识的插槽：只跳过这一项，不拒收整份目录（已打开的页面跨部署仍能核对目录）。
+    return SLOT_NAMES.has(slot as PluginUiSlotName) ? [slot as PluginUiSlotName] : [];
   });
 }
 
@@ -1119,10 +1123,16 @@ function useRegistryVersion(): number {
   );
 }
 
-// 目录或模块尚未就绪时，已挂载的展示保持原样。
-function slotWaiting(name: InlineSlotName): boolean {
+// 目录或模块尚未就绪时，已挂载的展示保持原样；宿主的降级展示也据此等一等，不先闪“无法展示”。
+export function slotWaiting(name: InlineSlotName): boolean {
   return catalog.updating || catalog.plugins.some(plugin =>
     plugin.slots.includes(name) && definitions.get(plugin.id)?.revision !== plugin.revision);
+}
+
+// 宿主的降级展示要不要再等：同一份目录激活失败过一次就不等了。之后的退避重试每轮都会清掉 catalog.error，
+// 按它判断会在“加载中”和“失败”之间来回，部件永远留白；重试成功时插件照常认领，降级展示随之让位。
+export function slotFallbackDeferred(name: InlineSlotName): boolean {
+  return slotWaiting(name) && failedCatalogRevision !== catalog.catalogRevision;
 }
 
 // 选出已加载且认领该 block 的 renderer；accepts 抛错只成为该插件的局部错误。

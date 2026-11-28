@@ -48,7 +48,8 @@ from plugins.compaction.contract import COMPACTION_READER, COMPACTION_SUMMARIES
 from plugins.turn_projection.contract import TURN_PROJECTION, TurnProjection
 from agent.plugin_composition.plugin_config import PLUGIN_CONFIG
 from agent.plugin_composition.model import ServiceKey
-from plugins.ui.contract import Configuration, ModelSettings, mount_settings, part_display_key
+from plugins.ui.contract import UI_SLOTS, Configuration, ModelSettings, PluginUiDefinition, PluginUiRpcInvalidRequest
+from plugins.ui.contract import mount_settings, part_display_key
 
 logger = logging.getLogger(__name__)
 
@@ -526,6 +527,19 @@ async def apply(ctx: Context) -> None:
         return value
 
     _ = await ctx.provide(part_display_key(BOUNDARY_KIND), _display_boundary)
+
+    # 压缩边界在聊天里的分隔条由本插件经 message.part 插槽渲染；没有界面服务时不影响压缩本身。
+    async def plugin_ui(child: Context) -> None:
+        async def query(method: str, payload: dict[str, object], *,
+                        session_id: str | None, turn_id: str | None) -> dict[str, object]:
+            raise PluginUiRpcInvalidRequest("压缩边界展示不提供查询")
+
+        _ = await child.require(UI_SLOTS).register_plugin_ui(
+            child, PluginUiDefinition(module="plugin_ui.js", stylesheet="plugin_ui.css", slots=("message.part",)),
+            query=query,
+        )
+
+    _ = await ctx.inject((UI_SLOTS,), plugin_ui, name="plugin-ui")
 
     boundary_writers = ctx.require(MESSAGE_WRITERS).bind(
         ctx,

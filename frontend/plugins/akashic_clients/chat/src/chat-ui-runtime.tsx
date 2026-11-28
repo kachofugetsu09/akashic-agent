@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { copyText } from "./copy-text";
 import { MarqueeText } from "./marquee-text";
-import { formatToolDuration, PreviewText, ToolDataValue } from "./tool-result-view";
+import { formatToolDuration, PreviewText, SeparatorDisclosure, ToolDataValue } from "./tool-result-view";
 import "../../../../../packages/akashic-chat-ui-v1/header-marker.css";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -117,6 +117,7 @@ const ChatUi = {
     return <PreviewText text={text} tail={tail} className={className} />;
   },
   ToolData: ToolDataValue,
+  SeparatorDisclosure,
   formatDuration: formatToolDuration,
 };
 

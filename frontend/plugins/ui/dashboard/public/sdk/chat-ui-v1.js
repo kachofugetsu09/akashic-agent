@@ -2,4 +2,5 @@
 const C = window.__akashicRuntime.ChatUi;
 export const {
   render, Notice, HeaderMarker, HeaderMarkerActions, MarqueeText, ChoiceMenu, copyText, ToolText, ToolData, formatDuration,
+  SeparatorDisclosure,
 } = C;

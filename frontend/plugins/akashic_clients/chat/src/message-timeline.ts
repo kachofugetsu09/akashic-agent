@@ -13,27 +13,20 @@ export interface TimelineAttachment {
 
 export type TimelineSessionReference = { session_id: string; title: string };
 
-export interface CompactionBoundaryValue {
-  reference: string;
-  trigger: "idle" | "soft_limit" | "context_overflow";
-  mode?: "background" | "in_turn";
-  generation: number;
-  tokens_before: number;
-  tokens_after: number;
-  summary_preview?: string;
-}
-
 export type TimelinePart =
   | { kind: "text" | "artifact_ref" | "reply_ref"; value: string }
   | { kind: "session.reference"; value: { sessions: TimelineSessionReference[] } }
   | { kind: "tool_call"; binding_id: string; name: string; owner?: string; icon?: ToolIconSpec; label?: string; arguments: Record<string, unknown> }
   | { kind: "context.notice"; value: { text: string } }
-  | { kind: "compaction.boundary"; value: CompactionBoundaryValue }
   | { kind: "history.provenance" | "history.transcript" | "history.record" | "history.turn_input"; archive: unknown }
   | { kind: string; display: "unavailable" | "hidden" }
   // owner 声明的思考过程：宿主只按通用思考行展示 text，不解读 owner 的 kind 与字段。
   | { kind: string; display: "thinking"; text: string | null }
-  | { kind: string; display: "data"; value: unknown; rendered?: unknown };
+  | { kind: string; display: "data"; value: unknown; rendered?: unknown }
+  | OwnerPart;
+
+// owner 经 message.display 公开的内部部件（例如压缩边界）：宿主不解读字段，交给认领该 kind 的 message.part 插槽。
+export type OwnerPart = { kind: string; display: "part"; value: unknown };
 
 export type TimelineBody =
   | { kind: "input"; parts: TimelinePart[] }
@@ -202,6 +195,7 @@ export function readTimelineMessage(value: unknown): TimelineMessage {
     if (body.parts.some((part) => object(part)?.kind === "artifact_ref" && !ids.has(object(part)?.value as string))) {
       throw new Error("历史消息附件引用缺少元数据");
     }
+    body.parts = body.parts.map(ownerPart);
   }
   return (row.metadata === undefined ? { ...row, metadata: {} } : row) as unknown as TimelineMessage;
 }
@@ -305,17 +299,19 @@ function validPart(value: unknown): boolean {
     case "tool_call": return nonempty(part.binding_id) && nonempty(part.name) && object(part.arguments) !== null
       && (part.owner === undefined || nonempty(part.owner));
     case "context.notice": return nonempty(object(part.value)?.text);
-    case "compaction.boundary": {
-      const value = object(part.value);
-      return value !== null && nonempty(value.reference) && ["idle", "soft_limit", "context_overflow"].includes(String(value.trigger))
-        && (value.mode === undefined || value.mode === "background" || value.mode === "in_turn")
-        && integer(value.generation) && integer(value.tokens_before) && integer(value.tokens_after)
-        && (value.summary_preview === undefined || typeof value.summary_preview === "string");
-    }
     case "history.provenance": case "history.transcript": case "history.record": case "history.turn_input":
       return "archive" in part;
-    default: return false;
+    // 其余 kind 是 owner 公开的部件：只要求带值，字段由认领它的插件校验；展示类别由宿主补，外来的 display 不收。
+    default: return "value" in part && !("archive" in part) && !("display" in part);
   }
+}
+
+const HOST_PARTS = new Set(["text", "artifact_ref", "reply_ref", "tool_call", "session.reference", "context.notice"]);
+
+// owner 公开的部件统一标成 display: "part"，宿主按这一类交给 message.part 插槽，不再逐个认识 kind。
+function ownerPart(value: unknown): unknown {
+  const part = object(value)!;
+  return "display" in part || "archive" in part || HOST_PARTS.has(String(part.kind)) ? part : { ...part, display: "part" };
 }
 
 function validAttachment(value: unknown): boolean {
@@ -438,17 +434,19 @@ export function isTimelinePartVisible(part: TimelinePart): boolean {
   return true;
 }
 
-// 过程与指针类 part（工具调用、思考、上下文提示、压缩边界、回复引用）不算正文；附件与其它可见 part 都算。
-const PROCESS_PARTS = new Set(["tool_call", "context.notice", "compaction.boundary", "reply_ref"]);
-export function isCompactionBoundaryMessage(message: TimelineMessage): boolean {
-  if (message.body.kind !== "output" || message.source !== "compaction" || message.attachments.length > 0) return false;
+// 过程与指针类 part（工具调用、思考、上下文提示、owner 部件、回复引用）不算正文；附件与其它可见 part 都算。
+const PROCESS_PARTS = new Set(["tool_call", "context.notice", "reply_ref"]);
+// 只由 owner 部件组成的输出（例如压缩边界）单独成一行分隔条：不挂回答前后的插槽，不进回复分组与消息选择。
+export function isPartOnlyMessage(message: TimelineMessage): boolean {
+  if (message.body.kind !== "output" || message.attachments.length > 0) return false;
   const visible = message.body.parts.filter(isTimelinePartVisible);
-  return visible.length > 0 && visible.every((part) => !("display" in part) && part.kind === "compaction.boundary");
+  return visible.length > 0 && visible.every((part) => "display" in part && part.display === "part");
 }
 function hasReplyBody(message: TimelineMessage): boolean {
   if (message.attachments.length > 0) return true;
   return message.body.kind !== "control" && message.body.parts.some((part) =>
-    !PROCESS_PARTS.has(part.kind) && !("display" in part && part.display === "thinking") && isTimelinePartVisible(part));
+    !PROCESS_PARTS.has(part.kind) && !("display" in part && (part.display === "thinking" || part.display === "part"))
+    && isTimelinePartVisible(part));
 }
 
 export function timelineTruncated(message: TimelineMessage): boolean {
@@ -544,6 +542,8 @@ export function timelineReplyGroups(messages: TimelineMessage[], activities: Rep
   // 被附件结果切开的同一回复只在末尾显示一次时间和操作。
   const joined = new Set<string>();
   for (const message of messages) {
+    // 纯部件消息单独成行：不并入、也不收尾同来源的回复，前序正文留在原位。
+    if (isPartOnlyMessage(message)) continue;
     const key = `${message.session_id}:${message.source}`;
     const body = message.body;
     if (body.kind === "output") {
