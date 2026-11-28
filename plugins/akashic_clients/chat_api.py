@@ -386,10 +386,6 @@ def create_chat_app(
     async def update_navigation_pin(request: PinUpdate) -> dict[str, object]:
         return await service.update_pin(kind=request.kind, id=request.id, pinned=request.pinned)
 
-    @app.get("/api/chat/navigation")
-    def chat_navigation() -> dict[str, str]:
-        return {"dashboard_path": "/"}
-
     @app.get("/api/chat/plugin-ui/catalog")
     async def plugin_ui_catalog(
         protocol: int = Query(1, ge=1, le=3),

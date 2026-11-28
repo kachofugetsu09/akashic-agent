@@ -6,7 +6,7 @@ import {
   touchOnly, usePromptInputAttachments, type PromptInputFile, type RejectReason,
 } from "@/components/ai-elements/prompt-input";
 import {
-  AttachmentCard, attachmentCardKind, isTextLike, mediaAttributes, PASTED_TEXT_NAME, readAttachmentText, useAttachmentPreview, useTextFacts,
+  AttachmentCard, attachmentCardKind, isTextLike, PASTED_TEXT_NAME, readAttachmentText, useAttachmentPreview, useTextFacts,
 } from "./attachment-card";
 import type { TimelineReply } from "./message-timeline";
 import { nextComposerExpanded, useComposerCrowded } from "./composer-layout";
@@ -469,7 +469,6 @@ function ComposerAttachment({ file, onRemove, onRestoreText, onPreview }: {
   return <AttachmentCard
     data={{ id: file.id, name, kind, mediaType: file.mediaType, url: file.url, sizeBytes: file.sizeBytes,
       lines: facts?.lines, previewText: kind === "paste" ? facts?.preview : undefined }}
-    mediaTrigger={media && file.url ? mediaAttributes(file.url, name, kind) : undefined}
     onOpen={!media && textual && file.url ? () => onPreview({ name, url: file.url!, sizeBytes: file.sizeBytes }) : undefined}
     onRemove={() => onRemove(false)}
     onEdit={kind === "paste" ? () => void restore() : undefined}

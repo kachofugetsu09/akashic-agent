@@ -14,7 +14,8 @@ import { ThinkingPlaceholder } from "./thinking-placeholder";
 import { DesktopComposer, type ComposerApi } from "./desktop-composer";
 import { onWorkbenchQuote } from "./shell-workbench";
 import { DesktopConversationMessages, DesktopTimelineMessages, messageDayKey, withoutLeadingOrphanResults } from "./desktop-conversation";
-import { MediaGalleryViewer, ReplyActivityView } from "./message-view";
+import { ReplyActivityView } from "./message-view";
+import { useReplyImagePopup } from "./media-popup";
 import { MessageSquarePlus, PanelLeftOpen } from "lucide-react";
 import { ThreadFind, useThreadFind } from "./thread-find";
 import { MessageSelectionLayer } from "./message-selection";
@@ -43,6 +44,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const composerApi = useRef<ComposerApi | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const rail = useSidebarRail(shellRef);
+  useReplyImagePopup();
   // 改一改再问：原文接在已有草稿之后，不覆盖用户正在写的内容。
   const editInput = useCallback((text: string) => composerApi.current?.insertDraft(text, { append: true }), []);
   // 工具区的“引用到对话”：宿主已核对过会话，这里再核对一次，切走后迟到的引用不写进别的会话草稿。
@@ -65,7 +67,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
     replyTarget, error, steers, steerMessage, withdrawSteer, reclaimSteers,
     canSend, sendProblem, draftKey,
     historyHasMore, historyLoading, historyLoadingOlder, loadOlderMessages, sessionRequested,
-    activeSessionDeleted, deletedNotice, restoringSessionIds, deleteSession, restoreSession, dismissDeletedNotice, renameSession,
+    activeSessionDeleted, restoringSessionIds, deleteSession, restoreSession, renameSession,
     activateSession, prefetchSessionTail, startNewChat, handleReplyMessage, handleCopiedMessage,
     reportError, cancelReply, sendMessage, retryTurn, abandonTurn, stopTurn, retry,
     navigationGroups,
@@ -127,8 +129,6 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const newChatScope = useMemo(() => !conversationLayout && !activeSessionId ? <NewChatScope groups={navigationGroups}
     onStart={(ref) => moveDraft(() => navigationGroups.startChat(ref))} onUngrouped={() => moveDraft(startNewChat)} /> : null,
   [conversationLayout, activeSessionId, navigationGroups, moveDraft, startNewChat]);
-  // 稳定化回调，避免每次状态刷新都击穿 DesktopSidebar / CompactNavigation 的 memo（#2238）。
-  const handleRestoreSession = useCallback((key: string) => { void restoreSession(key); }, [restoreSession]);
   // 历史消息行上的回复/重试禁用态延后到低优先级帧更新，避免点击发送当帧同步重渲染全量历史（#2238）。
   const timelineActionsEnabled = useDeferredValue(status === "idle");
 
@@ -141,9 +141,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
             groups={navigationGroups} navigationPins={controller.navigationPins} destination={controller.destination} onSelectSession={activateSession}
             onPrefetchSession={prefetchSessionTail}
             onNewChat={startNewChat} rail={rail}
-            onDeleteSession={deleteSession} deletedNotice={deletedNotice}
-            restorePending={deletedNotice !== null && restoringSessionIds.has(deletedNotice.key)}
-            onRestoreSession={handleRestoreSession} onDismissDeletedNotice={dismissDeletedNotice}
+            onDeleteSession={deleteSession}
             onRenameSession={renameSession}
           />
         {/* 面板外框挂在侧栏之外：手机上侧栏随导航抽屉卸载，面板仍要留着；短值随一轮回答结束重读。 */}
@@ -162,9 +160,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
             groups={navigationGroups} navigationPins={controller.navigationPins} destination={controller.destination} onSelectSession={activateSession}
             onPrefetchSession={prefetchSessionTail}
             onNewChat={startNewChat}
-            onDeleteSession={deleteSession} deletedNotice={deletedNotice}
-            restorePending={deletedNotice !== null && restoringSessionIds.has(deletedNotice.key)}
-            onRestoreSession={handleRestoreSession} onDismissDeletedNotice={dismissDeletedNotice}
+            onDeleteSession={deleteSession}
             onRenameSession={renameSession}
           />
           {/* 同一父节点下的兄弟 key 必须互不相同；共用会话 ID 会让 React 留下旧标题节点。 */}
@@ -231,7 +227,6 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
           <ToggleKeepsPlace />
           {historyWindow ? null : <ReadingReturnButton generating={isGeneratingChatStatus(status)} />}
           {hasMessages ? <SelectionQuote onQuote={editInput} /> : null}
-          {hasMessages ? <MediaGalleryViewer /> : null}
           <SessionReadingMemory sessionId={activeSessionId}
             ready={!historyLoading && !historyWindow && timelineMessages.at(-1)?.session_id === activeSessionId
               ? `${timelineMessages.length}:${timelineMessages[0]?.id ?? ""}` : ""} />

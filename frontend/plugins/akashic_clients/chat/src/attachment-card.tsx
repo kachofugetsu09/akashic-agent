@@ -1,4 +1,5 @@
 import { Copy, Download, ImageIcon, Pencil, Play, X } from "lucide-react";
+import { openMediaPopup } from "./media-popup";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
@@ -39,13 +40,6 @@ export function attachmentCardKind(mediaType: string | undefined, name: string):
 export function isTextLike(mediaType: string | undefined, name: string): boolean {
   if (mediaType?.startsWith("text/") || /json|xml|yaml|toml|javascript|typescript|x-sh/u.test(mediaType ?? "")) return true;
   return /\.(?:log|md|txt|json|jsonl|ya?ml|toml|csv|tsv|py|ts|tsx|js|jsx|sh|sql|ini|cfg|conf|rs|go|java|c|h|cpp)$/iu.test(name);
-}
-
-export type MediaKind = "image" | "video";
-
-// 附件媒体按钮的标记：委托查看器据此取地址与类型，不再每个附件各挂一个对话框。
-export function mediaAttributes(url: string, label: string, kind: MediaKind): Record<string, string> {
-  return { "data-media-url": url, "data-media-label": label, "data-media-kind": kind };
 }
 
 export function formatBytes(bytes: number): string {
@@ -99,11 +93,10 @@ export interface AttachmentCardProps {
   data: AttachmentCardData;
   /** 已发送但还在上传：整卡骨架闪烁，不可点。 */
   pending?: boolean;
-  /** 点开：媒体走查看器（mediaTrigger 写 data-media-*），文件交给调用方的预览。 */
+  /** 点开：媒体在页内弹窗里看大图，文件交给调用方的预览。 */
   onOpen?: () => void;
   /** 读屏名里点开动作的动词：预览文本、下载其它文件。 */
   openVerb?: string;
-  mediaTrigger?: Record<string, string>;
   onRemove?: () => void;
   /** 粘贴卡还原成输入框里的文字。 */
   onEdit?: () => void;
@@ -111,7 +104,7 @@ export interface AttachmentCardProps {
   style?: CSSProperties;
 }
 
-export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预览", mediaTrigger, onRemove, onEdit, onSurfaceKeyDown, style }: AttachmentCardProps) {
+export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预览", onRemove, onEdit, onSurfaceKeyDown, style }: AttachmentCardProps) {
   // 浏览器解不了的图（HEIC、损坏文件）按文件卡显示，写"无法预览"，不露破图。
   const [broken, setBroken] = useState(false);
   const media = (data.kind === "image" || data.kind === "video") && Boolean(data.url) && !broken;
@@ -122,7 +115,7 @@ export function AttachmentCard({ data, pending = false, onOpen, openVerb = "预�
     <button type="button" className="ak-attachment__surface" disabled={pending} title={data.name}
       aria-label={`${media ? "查看 " : onOpen ? `${openVerb} ` : ""}${label}${description ? `（${description}）` : ""}`}
       data-static={!media && !onOpen ? "" : undefined}
-      onClick={onOpen} onKeyDown={onSurfaceKeyDown} {...(media ? mediaTrigger : undefined)}>
+      onClick={media ? () => openMediaPopup({ url: data.url ?? "", kind: data.kind === "video" ? "video" : "image", label }) : onOpen} onKeyDown={onSurfaceKeyDown}>
       {media ? <AttachmentThumb data={data} onBroken={() => setBroken(true)} /> : <>
         <span className="ak-attachment__tile" aria-hidden="true">
           {data.kind === "paste" && data.previewText ? <span className="ak-attachment__paste">{data.previewText}</span>
@@ -166,7 +159,7 @@ export interface SentAttachmentItem {
   sizeBytes?: number;
 }
 
-const isMediaKind = (kind: AttachmentCardKind): kind is MediaKind => kind === "image" || kind === "video";
+const isMediaKind = (kind: AttachmentCardKind): boolean => kind === "image" || kind === "video";
 
 // 已发送附件条（参考 Desktop）：用户消息里放在气泡上方、右对齐，回复里左对齐；图片与录屏排前面并保持原比例
 // （单张最大 480×320，多张每张最宽 240、最高 160，不裁成方块），之后另起一行排文件卡。
@@ -201,7 +194,6 @@ function SentAttachment({ item, pending, onPreview }: {
   };
   return <AttachmentCard pending={pending}
     data={{ id: item.id, name: item.name, kind, mediaType: item.mediaType, url: item.url, sizeBytes: item.sizeBytes }}
-    mediaTrigger={media ? mediaAttributes(item.url, item.name, kind) : undefined}
     onOpen={media ? undefined : textual ? () => onPreview({ name: item.name, url: item.url, sizeBytes: item.sizeBytes }) : download}
     openVerb={textual ? "预览" : "下载"} />;
 }
