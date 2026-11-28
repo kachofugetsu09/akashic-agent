@@ -301,8 +301,8 @@ function validPart(value: unknown): boolean {
     case "context.notice": return nonempty(object(part.value)?.text);
     case "history.provenance": case "history.transcript": case "history.record": case "history.turn_input":
       return "archive" in part;
-    // 其余 kind 是 owner 公开的部件：只要求带值，字段由认领它的插件校验。
-    default: return "value" in part && !("archive" in part);
+    // 其余 kind 是 owner 公开的部件：只要求带值，字段由认领它的插件校验；展示类别由宿主补，外来的 display 不收。
+    default: return "value" in part && !("archive" in part) && !("display" in part);
   }
 }
 
@@ -542,6 +542,8 @@ export function timelineReplyGroups(messages: TimelineMessage[], activities: Rep
   // 被附件结果切开的同一回复只在末尾显示一次时间和操作。
   const joined = new Set<string>();
   for (const message of messages) {
+    // 纯部件消息单独成行：不并入、也不收尾同来源的回复，前序正文留在原位。
+    if (isPartOnlyMessage(message)) continue;
     const key = `${message.session_id}:${message.source}`;
     const body = message.body;
     if (body.kind === "output") {

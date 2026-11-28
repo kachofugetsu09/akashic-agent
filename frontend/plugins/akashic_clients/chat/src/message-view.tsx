@@ -1,6 +1,6 @@
 import { chatPortalRoot } from "./chat-layout";
 import { readToolIcon } from "./message-timeline";
-import { PluginUiSlot, pluginSlotAccepts, pluginToolSummary, slotWaiting, usePluginUiCatalogVersion } from "./plugin-ui-runtime";
+import { PluginUiSlot, pluginSlotAccepts, pluginToolSummary, slotFallbackDeferred, usePluginUiCatalogVersion } from "./plugin-ui-runtime";
 import { ToolStepIcon } from "./tool-icon";
 import type { ToolSummaryFacts, ToolTaskSummary } from "@akashic/chat-ui-v1";
 import { ThinkingPlaceholder } from "./thinking-placeholder";
@@ -376,7 +376,7 @@ function OwnerPartView({ part, origin, standalone = false }: {
 }) {
   const block = useMemo(() => ({ kind: part.kind, value: part.value, standalone }), [part, standalone]);
   return <PluginUiSlot name="message.part" quiet sessionId={origin?.session_id ?? ""} messageId={origin?.id ?? ""} block={block}
-    fallback={slotWaiting("message.part") ? null : <p className="timeline-state">无法展示此内容</p>} />;
+    fallback={slotFallbackDeferred("message.part") ? null : <p className="timeline-state">无法展示此内容</p>} />;
 }
 
 /** 上下文提示是本轮请求的诊断，与思考行同级：收起时一行摘要，展开看全文；压缩完成提示复用分隔条视觉。 */

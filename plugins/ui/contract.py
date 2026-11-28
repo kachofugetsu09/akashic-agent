@@ -189,7 +189,6 @@ PLUGIN_UI_V1_SLOTS = frozenset(
         "tool.result",
         "tool.summary",
         "message.attachment",
-        "message.part",
         "chat.notice",
         "header.end",
         "header.meta",
@@ -204,7 +203,8 @@ PLUGIN_UI_V1_SLOTS = frozenset(
     }
 )
 
-PLUGIN_UI_SLOTS = PLUGIN_UI_V1_SLOTS | frozenset({"scope.meta"})
+# 协议 1 之后新增的插槽：协议 1 的旧页面看不到它们。
+PLUGIN_UI_SLOTS = PLUGIN_UI_V1_SLOTS | frozenset({"scope.meta", "message.part"})
 
 class PluginUiQueryHandler(Protocol):
     def __call__(
