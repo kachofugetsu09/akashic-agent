@@ -290,7 +290,10 @@ class ShellTool:
                 current = directories.snapshot(session_id)
                 if current.path is not None:
                     cwd = current.path
-            cwd, _ = await directories.resolve_target(session_id, cwd or ".")
+            # 会话没设目录时与文件工具同一基准：workspace，而不是执行端进程自己的 cwd（宿主上是发行检出目录）。
+            cwd, _ = await directories.resolve_target(
+                session_id, cwd or ".", legacy_base=str(self._ctx.runtime.workspace),
+            )
             _ = await directories.check_directory(cwd)
             return cwd
 
