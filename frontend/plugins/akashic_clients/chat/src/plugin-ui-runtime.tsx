@@ -98,6 +98,7 @@ const SLOT_NAMES = new Set<PluginUiSlotName>([
   "tool.result",
   "tool.summary",
   "message.attachment",
+  "message.part",
   "chat.notice",
   "header.end",
   "header.meta",
@@ -1119,8 +1120,8 @@ function useRegistryVersion(): number {
   );
 }
 
-// 目录或模块尚未就绪时，已挂载的展示保持原样。
-function slotWaiting(name: InlineSlotName): boolean {
+// 目录或模块尚未就绪时，已挂载的展示保持原样；宿主的降级展示也据此等一等，不先闪“无法展示”。
+export function slotWaiting(name: InlineSlotName): boolean {
   return catalog.updating || catalog.plugins.some(plugin =>
     plugin.slots.includes(name) && definitions.get(plugin.id)?.revision !== plugin.revision);
 }

@@ -11,6 +11,7 @@ export type PluginUiSlotName =
   | "tool.result"
   | "tool.summary"
   | "message.attachment"
+  | "message.part"
   | "chat.notice"
   | "header.end"
   | "header.meta"
@@ -120,6 +121,8 @@ export interface PluginUiSlotFacts {
   "tool.result": { block: ToolResultFacts };
   /** 消息里的一个附件；插件按文件名、媒体类型在 accepts 里认领。 */
   "message.attachment": { sessionId: string; messageId: string; block: MessageAttachmentFacts };
+  /** 消息里一个 owner 部件（插件经 message.display 公开的内部内容，例如压缩边界）；插件按 kind 在 accepts 里认领。 */
+  "message.part": { sessionId: string; messageId: string; block: MessagePartFacts };
   /** 输入框上方的通知；还没有会话时 sessionId 为空。 */
   "chat.notice": { sessionId?: string };
   "header.end": { sessionId: string };
@@ -448,6 +451,13 @@ export interface ComposerControls {
   onSent(callback: () => void): () => void;
 }
 
+/** message.part 插槽的 block：部件类型与 owner 公开的值；standalone 表示整条消息只有它，单独成一行。 */
+export interface MessagePartFacts {
+  kind: string;
+  value: unknown;
+  standalone: boolean;
+}
+
 /**
  * tool.result 插槽的 block：一次调用的名称、参数和已解析的结果值。
  * 宿主只把它交给注册该工具的插件；accepts 返回 false 时退回通用数据展示。
@@ -773,5 +783,7 @@ export const MarqueeText: ComponentType<{ children: ReactNode; still?: boolean }
 export const ToolText: ComponentType<{ text: string; tail: boolean; className?: string }>;
 /** 工具结果的通用数据展示：结构可展开，标量保留原文。 */
 export const ToolData: ComponentType<{ value: unknown }>;
+/** 发丝线分隔条：一行居中的低调状态，点开在下方展开 children；standalone 时左右两侧都画线。 */
+export const SeparatorDisclosure: ComponentType<{ icon?: ReactNode; label: string; standalone?: boolean; children: ReactNode }>;
 export function formatDuration(durationMs: number): string;
 export function copyText(text: string): Promise<void>;

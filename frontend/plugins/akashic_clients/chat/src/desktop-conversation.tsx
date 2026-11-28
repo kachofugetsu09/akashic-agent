@@ -1,7 +1,7 @@
 import { focusMessagePart } from "./message-actions";
 import { registerFindNavigation } from "./thread-find";
 import { copyText } from "./copy-text";
-import { timelineVisibleMessages, timelineFailureRetries, timelineToolResults, timelineReplyGroups, timelineAnchorIndexes, timelineInputStarts, timelineSourceKey, timelineSourceRefreshTokens, needsBeforeReasoningFallback, isCompactionBoundaryMessage, type ReplyActivity } from "./message-timeline";
+import { timelineVisibleMessages, timelineFailureRetries, timelineToolResults, timelineReplyGroups, timelineAnchorIndexes, timelineInputStarts, timelineSourceKey, timelineSourceRefreshTokens, needsBeforeReasoningFallback, isPartOnlyMessage, type ReplyActivity } from "./message-timeline";
 import { userInput, timelineReply, timelineReplyText, timelineText, type TimelineMessage, type TimelineReply } from "./message-timeline";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -395,7 +395,7 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
       const input = waiting.get(key);
       if (!input || message.body.kind !== "output" || message.body.finish === "continue") continue;
       if (groups.moved.has(message.id) || groups.unsettled.has(message.id) || groups.inline.outputs.has(message.id)
-        || groups.hiddenBodies.has(message.id) || isCompactionBoundaryMessage(message)) continue;
+        || groups.hiddenBodies.has(message.id) || isPartOnlyMessage(message)) continue;
       hosts.set(message.id, input);
       waiting.delete(key);
     }
@@ -428,11 +428,11 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
   // 更早的历史仍然锁住，改窗口宽度、开合侧栏时重排的范围有上限。
   const settledFrom = visibleMessages.length - LIVE_TAIL_MESSAGES;
   return <>{visibleMessages.map((message, index) => {
-    const compactionBoundary = isCompactionBoundaryMessage(message);
+    const partOnly = isPartOnlyMessage(message);
     return <React.Fragment key={message.id}>
     {dayBreaks.has(message.id) ? <DaySeparator label={dayBreaks.get(message.id)!} /> : null}
     <div
-    className={`web-message-anchor${index < settledFrom ? " history-isolated" : ""} timeline-${message.body.kind}${compactionBoundary ? " is-compaction-boundary" : ""}`}
+    className={`web-message-anchor${index < settledFrom ? " history-isolated" : ""} timeline-${message.body.kind}${partOnly ? " is-part-only" : ""}`}
     tabIndex={-1} data-message-id={message.id} data-message-kind={message.body.kind} data-message-seq={message.seq}
     data-copied={copiedMessageId === message.id || undefined}
     ref={(element) => {
@@ -442,9 +442,9 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
     <TimelineMessageView message={message} turnStartedAt={turnStarts.get(message.id)} hideBody={groups.hiddenBodies.has(message.id) || groups.moved.has(message.id)} processMessages={groups.completed.get(message.id)} turnOpen={groups.unsettled.has(message.id)}
       inlineReply={groups.inline.outputs.has(message.id)} leadingProcess={groups.inline.leading.get(message.id)}
       hideProcess={groups.moved.has(message.id)} lookupMessage={lookupMessage} toolResults={toolResults} onNavigate={onNavigate} onError={onError}
-      beforeReasoning={compactionBoundary ? undefined : (origin) => recallHosts.has(message.id) ? recallSlot(recallHosts.get(message.id)!)
+      beforeReasoning={partOnly ? undefined : (origin) => recallHosts.has(message.id) ? recallSlot(recallHosts.get(message.id)!)
         : needsBeforeReasoningFallback(origin, inputStarts) ? recallSlot(origin) : null}
-      afterBody={compactionBoundary ? undefined
+      afterBody={partOnly ? undefined
         : message.body.kind === "output" && message.body.finish === "complete" ? <PluginUiSlot
         name="turn.after_answer" sessionId={message.session_id} messageId={message.id} />
         : message.body.kind === "control" && message.body.action === "failure" ? <FailureRetry
@@ -452,7 +452,7 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
           disabled={!actionsEnabled} onRetry={onRetry} /> : undefined} />
     {isEngineAbandon(message) || failures.abandonable.has(message.id) ? <TimelineAbandon disabled={!actionsEnabled} onAbandon={onAbandon} /> : null}
     {/* 轮次未结束的输出还会接着长，时间与复制等落定后挂在末条上，和实时视图一致。 */}
-    {!compactionBoundary && !groups.hiddenBodies.has(message.id) && !groups.moved.has(message.id) && !groups.joined.has(message.id) && !groups.unsettled.has(message.id) ? <MessageInfo
+    {!partOnly && !groups.hiddenBodies.has(message.id) && !groups.moved.has(message.id) && !groups.joined.has(message.id) && !groups.unsettled.has(message.id) ? <MessageInfo
       role={message.body.kind === "input" ? "user" : "assistant"} timestamp={message.timestamp}
       lead={<time dateTime={message.timestamp}>{formatMessageTime(message.timestamp)}</time>}
       slots={message.body.kind === "output" && message.body.finish === "complete" ? { sessionId: message.session_id, messageId: message.id } : undefined}

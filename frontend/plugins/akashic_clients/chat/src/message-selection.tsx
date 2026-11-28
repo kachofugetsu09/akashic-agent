@@ -63,7 +63,7 @@ export function useMessageSelectionActive(): boolean {
 
 function anchorsIn(scroller: HTMLElement): HTMLElement[] {
   return [...scroller.querySelectorAll<HTMLElement>(ANCHOR)]
-    .filter((anchor) => anchor.offsetHeight > 0 && !anchor.classList.contains("is-compaction-boundary"));
+    .filter((anchor) => anchor.offsetHeight > 0 && !anchor.classList.contains("is-part-only"));
 }
 
 const idOf = (anchor: HTMLElement): string => anchor.dataset.messageId ?? "";

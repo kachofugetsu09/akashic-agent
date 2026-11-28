@@ -2085,7 +2085,7 @@ button.tool-step-summary:active {
   .tool-step-disclosure-inner,
   .tool-result-nested__chevron,
   .timeline-details__chevron,
-  .compaction-boundary__chevron,
+  .separator-disclosure__chevron,
   .user-text-clamp,
   .tool-result-more,
   .tool-detail-copy,
@@ -2338,17 +2338,18 @@ button.tool-step-summary:active {
 
 .context-notice > .tool-step-disclosure > .tool-step-disclosure-inner > .process-content { margin: 2px 0 6px; }
 
-/* 压缩边界分隔条：参考 Claude Desktop 的低调状态行 + 发丝线分隔，默认收起一行，点开看细节。 */
-.compaction-row {
+/* 发丝线分隔条（SeparatorDisclosure）：参考 Claude Desktop 的低调状态行，默认收起一行，点开看细节。
+   压缩完成提示与插件部件（压缩边界）共用；只由插件部件组成的消息单独成一行。 */
+.part-row {
   width: 100%;
   margin: 10px 0 4px;
 }
 
-.compaction-boundary {
+.separator-disclosure {
   width: 100%;
 }
 
-.compaction-boundary__trigger {
+.separator-disclosure__trigger {
   width: 100%;
   min-height: 44px;
   display: flex;
@@ -2366,15 +2367,15 @@ button.tool-step-summary:active {
   transition: color var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
 }
 
-.compaction-boundary.is-standalone .compaction-boundary__trigger::before,
-.compaction-boundary__trigger::after {
+.separator-disclosure.is-standalone .separator-disclosure__trigger::before,
+.separator-disclosure__trigger::after {
   content: "";
   flex: 1;
   height: 1px;
   background: var(--ak-rule-subtle);
 }
 
-.compaction-boundary__pill {
+.separator-disclosure__pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2384,19 +2385,20 @@ button.tool-step-summary:active {
   background: color-mix(in oklab, var(--ak-ink-primary) 4%, transparent);
 }
 
-.compaction-boundary__icon {
+.separator-disclosure__icon {
+  display: inline-flex;
   flex: none;
   opacity: 0.75;
 }
 
-.compaction-boundary__label {
+.separator-disclosure__label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-.compaction-boundary__chevron {
+.separator-disclosure__chevron {
   flex: none;
   opacity: 0.45;
   transition:
@@ -2404,20 +2406,20 @@ button.tool-step-summary:active {
     transform var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
 }
 
-.compaction-boundary__trigger:is(:hover, :focus-visible) {
+.separator-disclosure__trigger:is(:hover, :focus-visible) {
   color: var(--ak-ink-secondary);
 }
 
-.compaction-boundary__trigger:is(:hover, :focus-visible) .compaction-boundary__chevron,
-.compaction-boundary[data-open="true"] .compaction-boundary__chevron {
+.separator-disclosure__trigger:is(:hover, :focus-visible) .separator-disclosure__chevron,
+.separator-disclosure[data-open="true"] .separator-disclosure__chevron {
   opacity: 0.85;
 }
 
-.compaction-boundary[data-open="true"] .compaction-boundary__chevron {
+.separator-disclosure[data-open="true"] .separator-disclosure__chevron {
   transform: rotate(180deg);
 }
 
-.compaction-boundary__detail {
+.separator-disclosure__detail {
   margin: 4px 0 8px;
   padding: 10px 12px;
   border: 1px solid var(--ak-rule-subtle);
@@ -2428,158 +2430,9 @@ button.tool-step-summary:active {
   line-height: 1.5;
 }
 
-.compaction-boundary__meta-row {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.compaction-boundary__meta {
-  flex: 1 1 auto;
-  min-width: 0;
+.separator-disclosure__text {
   margin: 0;
   font-variant-numeric: tabular-nums;
-}
-
-.compaction-boundary__ratio {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  min-height: 20px;
-  padding: 0 7px;
-  border-radius: var(--ak-radius-full);
-  background: color-mix(in oklab, var(--ak-color-action-primary) 10%, transparent);
-  color: var(--ak-color-action-primary);
-  font-family: var(--ak-type-technical);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.compaction-boundary__grid {
-  display: grid;
-  gap: 10px 14px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ak-rule-subtle);
-}
-
-.compaction-boundary__grid.has-anchors {
-  grid-template-columns: minmax(0, 1fr) 196px;
-  align-items: start;
-}
-
-.compaction-boundary__preview {
-  display: grid;
-  gap: 4px;
-  max-height: 200px;
-  overflow-y: auto;
-  font-size: var(--chat-type-caption, 0.75rem);
-  line-height: 1.55;
-  color: var(--ak-ink-secondary);
-}
-
-.compaction-boundary__line {
-  margin: 0;
-  padding: 2px 6px;
-  border-radius: var(--ak-radius-xs);
-  overflow-wrap: anywhere;
-  transition: background-color var(--ak-sys-duration-short) var(--ak-sys-motion-standard), color var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
-}
-
-.compaction-boundary__line.is-highlighted {
-  background: color-mix(in oklab, var(--ak-color-action-primary) 11%, transparent);
-  color: var(--ak-ink-primary);
-}
-
-.compaction-boundary__anchors {
-  display: grid;
-  gap: 6px;
-}
-
-.compaction-boundary__anchors-title {
-  color: var(--ak-ink-muted);
-  font-size: 0.6875rem;
-  font-weight: 600;
-}
-
-.compaction-boundary__anchors-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.compaction-boundary__anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  max-width: 100%;
-  padding: 3px 9px;
-  border: 1px solid var(--ak-rule-default);
-  border-radius: var(--ak-radius-sm);
-  background: var(--ak-paper-canvas);
-  color: var(--ak-ink-primary);
-  font: inherit;
-  font-size: 0.6875rem;
-  line-height: 1.3;
-  text-align: start;
-  cursor: pointer;
-  transition: border-color var(--ak-sys-duration-short) var(--ak-sys-motion-standard), background-color var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
-}
-
-.compaction-boundary__anchor > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.compaction-boundary__anchor-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--ak-radius-full);
-  background: var(--ak-color-action-primary);
-  opacity: 0.65;
-}
-
-.compaction-boundary__anchor.is-active {
-  border-color: var(--ak-color-action-primary);
-  background: color-mix(in oklab, var(--ak-color-action-primary) 10%, var(--ak-paper-canvas));
-}
-
-.compaction-boundary__anchor.is-active .compaction-boundary__anchor-dot {
-  opacity: 1;
-}
-
-.compaction-boundary__detail {
-  container-type: inline-size;
-}
-
-@media (pointer: coarse) {
-  .compaction-boundary__anchors-list {
-    gap: 8px;
-  }
-
-  .compaction-boundary__anchor {
-    min-height: 44px;
-    padding: 6px 12px;
-  }
-}
-
-@container (max-width: 520px) {
-  .compaction-boundary__grid.has-anchors {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 640px) {
-  .compaction-boundary__grid.has-anchors {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .retry-status {

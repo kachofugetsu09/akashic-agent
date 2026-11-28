@@ -91,6 +91,30 @@ export function Disclosure({ open, children }: { open: boolean; children: ReactN
   );
 }
 
+// 发丝线分隔条：一行居中的低调状态，点开在下方展开细节；独立成行时左右两侧都画发丝线。
+// 压缩完成提示与插件部件（例如压缩边界）共用这一外观，插件经 @akashic/chat-ui-v1 取用。
+export function SeparatorDisclosure({ icon, label, standalone = false, children }: {
+  icon?: ReactNode;
+  label: string;
+  standalone?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return <div className={`separator-disclosure${standalone ? " is-standalone" : ""}`} data-disclosure-root="" data-open={open || undefined}>
+    <button type="button" className="separator-disclosure__trigger" data-disclosure-trigger="" aria-expanded={open}
+      onClick={() => setOpen((current) => !current)}>
+      <span className="separator-disclosure__pill">
+        {icon ? <span className="separator-disclosure__icon" aria-hidden="true">{icon}</span> : null}
+        <span className="separator-disclosure__label">{label}</span>
+        <ChevronDown className="separator-disclosure__chevron" size={12} aria-hidden="true" />
+      </span>
+    </button>
+    <Disclosure open={open}>
+      <div className="separator-disclosure__detail" role="status">{children}</div>
+    </Disclosure>
+  </div>;
+}
+
 // 长文本先给预览：按显示高度截（几行很长、折成几十行的也算），命令输出看末尾，其它看开头；
 // 显示全部与收起都在原位平滑过渡，流里不出现内部滚动。
 export function PreviewText({ text, tail, className }: { text: string; tail: boolean; className: string }) {
