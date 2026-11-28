@@ -9,8 +9,8 @@ Akashic 是一个会主动找你的 AI 伙伴：能聊天，能根据你订阅�
 支持 Linux（x86_64）。先装好这三样，安装脚本只检查、不代装：
 
 - **Docker**（含 compose 插件），并把自己加入 `docker` 组后重新登录；
-- **Git**；
-- **[mise](https://mise.jdx.dev/)**：`curl https://mise.run | sh`。
+- **Git** 和 **python3**（发行版自带的即可）；
+- **[mise](https://mise.jdx.dev/)**：`curl https://mise.run | sh`，或用发行版的包管理器装（如 `pacman -S mise`），装在 PATH 里任意位置都行。
 
 然后复制这一行运行：
 
@@ -18,7 +18,7 @@ Akashic 是一个会主动找你的 AI 伙伴：能聊天，能根据你订阅�
 curl -fsSL https://raw.githubusercontent.com/kachofugetsu09/akashic-agent/main/scripts/install-akashic.sh | sh
 ```
 
-中途会要一次 sudo 密码：在 `/srv/data/services/akashic` 建目录、装 systemd 服务，并写一份只放行"停止/启动 Akashic 服务"的免密规则（`/etc/sudoers.d/akashic-release`），以后 Akashic 就能自己更新自己。默认先拉取已构建好的镜像，几分钟内装完；拉不到时在本机构建，要多等一会儿，还需要 docker buildx 插件。装完后终端会打印一条登录链接，在浏览器里打开即可。
+中途会要一次 sudo 密码：在 `/srv/data/services/akashic` 建目录、装 systemd 服务，并写一份只放行"停止/启动 Akashic 服务"的免密规则（`/etc/sudoers.d/akashic-release`），以后 Akashic 就能自己更新自己。默认先拉取已构建好的镜像，几分钟内装完；拉不到时在本机构建，要多等一会儿，还需要 docker buildx 插件。装完后终端会打印一条登录链接，在浏览器里打开即可。管理命令 `akashic-release` 装在 `~/.local/bin` 下；有的发行版默认不把这个目录放进 `PATH`，可以用完整路径 `~/.local/bin/akashic-release`，或在 `~/.bashrc` 里加一行 `export PATH="$HOME/.local/bin:$PATH"`。
 
 想从自己的 fork 安装和自部署：把命令里的地址换成 fork 里的脚本，并在 `sh` 前加 `AKASHIC_INSTALL_ORIGIN=https://github.com/<你>/akashic-agent.git`；以后 Akashic 自部署也从这个仓库取版本。
 
@@ -59,7 +59,7 @@ Akashic 把“核心闭环”和“功能扩展”拆开维护：
 | 停止 | `sudo systemctl stop akashic-core akashic-host-bridge` |
 | 再次启动 | `sudo systemctl start akashic-host-bridge akashic-core` |
 | 看日志 | `journalctl -u akashic-core -n 200` |
-| 拿登录链接 | `akashic-release login` |
+| 拿登录链接 | `~/.local/bin/akashic-release login` |
 | 更新到最新版 | 重新运行安装命令，或直接对 Akashic 说“更新一下自己” |
 
 更新、备份、换端口、从其他设备访问、忘记密码等操作，见[使用手册](./docs/user-guide.md)。
@@ -74,10 +74,10 @@ Akashic 把“核心闭环”和“功能扩展”拆开维护：
 
 如果你是正在帮用户安装 Akashic 的 AI 助手，按下面做：
 
-- 先确认 `docker info`、`docker compose version`、`git --version`、`~/.local/bin/mise --version` 都能运行；缺哪个让用户按 README 装上。
+- 先确认 `docker info`、`docker compose version`、`git --version`、`python3 --version`、`mise --version`（或 `~/.local/bin/mise --version`）都能运行；缺哪个让用户按 README 装上。
 - 运行 `curl -fsSL https://raw.githubusercontent.com/kachofugetsu09/akashic-agent/main/scripts/install-akashic.sh | sh -s -- --yes`。sudo 密码让用户自己输入。
   - 退出码 0、最后一行 JSON 里 `"status": "activated"` 表示已就绪；失败时终端最后一行写明原因，修好后重跑同一条命令即可。
-  - 把打印的登录链接交给用户。链接 2 分钟内有效、只能用一次，过期了用 `akashic-release login` 再拿。
+  - 把打印的登录链接交给用户。链接 2 分钟内有效、只能用一次，过期了用 `~/.local/bin/akashic-release login` 再拿。
 - 换端口：命令里 `sh` 前加 `AKASHIC_PORT=2237`。
 - 不要替用户填写 API Key 或密码，这两步留给用户在网页上完成。
 

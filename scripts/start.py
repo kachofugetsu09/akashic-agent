@@ -408,7 +408,7 @@ def run_service(preparation: Preparation, core: Path, python: Path,
             # 2. Present the product only after its plugin gateway can serve the UI.
             if container:
                 public = os.environ.get("AKASHIC_PUBLIC_PORT", "2236")
-                preparation.step(f"WebUI 已就绪：http://localhost:{public}。登录链接用 docker compose exec akashic python main.py web-login 获取。")
+                preparation.step(f"WebUI 已就绪：http://localhost:{public}。登录链接用 python main.py web-login 获取。")
             else:
                 preparation.step(f"WebUI 已就绪：{url}")
                 _record_launch(state, core, python, url)
