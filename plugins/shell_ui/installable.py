@@ -117,7 +117,7 @@ class PackageInstaller:
                                        return_exceptions=True)
         groups: list[Row] = []
         unreachable: list[Row] = []
-        for source, result in zip(sources, results):
+        for source, result in zip(sources, results, strict=False):
             if isinstance(result, BaseException):
                 if source["official"]:
                     raise result

@@ -78,7 +78,7 @@ def resolve_toolchain_identity(repository: Path, mise: Path) -> dict[str, Any]:
         outputs = dict(zip(_VERSION_COMMANDS, pool.map(
             lambda command: _run(str(mise), "exec", "--", *command, cwd=repository),
             _VERSION_COMMANDS.values(),
-        )))
+        ), strict=False))
     for tool, output in outputs.items():
         if declared[tool] not in output:
             raise RuntimeError(

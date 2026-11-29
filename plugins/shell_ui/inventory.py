@@ -225,7 +225,7 @@ def register(app: FastAPI, context: DashboardContext) -> None:
             raise HTTPException(409, str(error)) from error
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        except (RuntimeError, ValueError, OSError) as error:
+        except (RuntimeError, OSError) as error:
             raise HTTPException(502, str(error)) from error
 
     @app.get("/api/dashboard/plugins/sources")

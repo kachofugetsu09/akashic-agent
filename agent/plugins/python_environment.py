@@ -391,9 +391,9 @@ class PythonEnvironments:
                         os.replace(pending, pointer)
                     else:
                         os.link(pending, pointer)
-                except FileExistsError:
+                except FileExistsError as error:
                     if pointer.is_symlink():
-                        raise ValueError("Python 环境引用不能是符号链接")
+                        raise ValueError("Python 环境引用不能是符号链接") from error
                     other = pointer.read_text()
                     # 并发安装先发布了指针：只有它可用才采用，否则保留自己新建的环境并替换这个不可用的指针。
                     if environment_unusable_reason(self, other, running_python, inprocess=isinstance(runtime, InprocessRuntime)) is None:

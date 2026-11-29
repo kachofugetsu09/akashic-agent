@@ -591,8 +591,10 @@ export function GroupFormDialog({ request, groups, onClose, onCloseFocus }: {
   const fields = useMemo(() => createScopeFields(() => busyRef.current), []);
   // 所属插件换代或撤下后，旧表单不再挂载、不能提交，避免先写入其他插件的附加设置再失败。
   const { version } = usePluginUiCatalogVersion();
-  const isLive = () => navigationGroupSources().some((item) => item.key === source.key);
-  const live = useMemo(isLive, [version, source.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const live = useMemo(
+    () => navigationGroupSources().some((item) => item.key === source.key),
+    [version, source.key], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const extra = useMemo((): { form: NavigationFormControls } => ({ form: {
     onSubmit(submit) {
       submitRef.current = submit;

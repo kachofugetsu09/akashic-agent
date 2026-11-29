@@ -30,7 +30,7 @@ def _source_indexes(message_ids: tuple[str, ...], source_message_ids: tuple[str,
     if not source_message_ids or any(identity not in positions for identity in source_message_ids):
         raise ValueError("摘要来源缺少实际消息")
     indexes = tuple(positions[identity] for identity in source_message_ids)
-    if any(left >= right for left, right in zip(indexes, indexes[1:])):
+    if any(left >= right for left, right in zip(indexes, indexes[1:], strict=False)):
         raise ValueError("摘要来源必须按实际消息顺序排列且不能重复")
     return indexes
 

@@ -2284,7 +2284,7 @@ class CompositionRoot:
             if not isinstance(error, Exception):
                 raise error
         # 2. 每个消费者的失败记在它自己身上；_load 已记录的同一错误不重复上报。
-        for fiber, result in zip(affected, results):
+        for fiber, result in zip(affected, results, strict=False):
             if isinstance(result, Exception) and fiber.error is not result:
                 fiber.error = result
                 self._record_error(fiber, result)

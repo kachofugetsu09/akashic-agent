@@ -72,7 +72,7 @@ class SocketAppServer:
             except ConnectionRefusedError:
                 current = endpoint.lstat()
                 if (current.st_dev, current.st_ino) != (existing.st_dev, existing.st_ino):
-                    raise RuntimeError(f"app-server endpoint 在接管前已变化: {endpoint}")
+                    raise RuntimeError(f"app-server endpoint 在接管前已变化: {endpoint}") from None
                 endpoint.unlink()
             except FileNotFoundError:
                 pass

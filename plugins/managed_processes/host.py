@@ -269,7 +269,7 @@ class ManagedProcessGenerationHost:
                         _task_error(cleanup_task, error),
                     )
                 if isinstance(error, asyncio.CancelledError):
-                    raise error
+                    raise error from None
                 raise cleanup_cancelled from error
             except BaseException as cleanup_failure:
                 self._retain_cleanup_tombstone(generation, cleanup_failure)

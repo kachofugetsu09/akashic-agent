@@ -133,9 +133,9 @@ def main() -> None:
         parser.error("--url 必须是完整的 http(s) 网页地址")
     try:
         import playwright  # noqa: F401
-    except ImportError:
+    except ImportError as error:
         print("没有 playwright；界面未亲眼验证", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from error
     result = asyncio.run(_shoot(args.label, args.out, args.click, args.url, args.browser))
     print(json.dumps(result, ensure_ascii=False, indent=1))
     if result["horizontal_overflow"] or result["errors"]:

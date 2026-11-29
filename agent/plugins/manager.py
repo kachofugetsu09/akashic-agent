@@ -893,7 +893,7 @@ class PluginManager:
                 if self._live_root is root:
                     self._live_root = None
             if cleanup_errors:
-                raise BaseExceptionGroup("live Root 失败且清理未完成", cleanup_errors)
+                raise BaseExceptionGroup("live Root 失败且清理未完成", cleanup_errors) from None
             raise
 
     async def _load_selected_generation(self, generation: PluginGeneration) -> None:

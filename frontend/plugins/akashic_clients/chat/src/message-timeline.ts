@@ -224,7 +224,7 @@ function messageFacts(message: Omit<TimelineMessage, "metadata">) {
   if (message.body.kind !== "tool_result") return message;
   return { ...message, body: { ...message.body, parts: message.body.parts.map((part) => {
     if (!("display" in part) || part.display !== "data") return part;
-    const { rendered, ...facts } = part;
+    const { rendered: _rendered, ...facts } = part;
     return facts;
   }) } };
 }

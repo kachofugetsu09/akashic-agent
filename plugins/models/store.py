@@ -563,8 +563,8 @@ class ModelsStore:
         # 提交确认可能丢失；先回读已结算事实，相异回执视为契约违反。
         try:
             record = self.read_call(call_id)
-        except KeyError:
-            raise RuntimeError("Model 调用不存在")
+        except KeyError as error:
+            raise RuntimeError("Model 调用不存在") from error
         if record["state"] == "started":
             raise RuntimeError("Model 调用结算未提交") from commit_error
         same = (

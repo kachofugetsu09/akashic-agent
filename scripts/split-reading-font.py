@@ -129,7 +129,7 @@ def plan(source: set[int]) -> list[Shard]:
 # 校验：分片与 CSS 区间都互不相交、并集等于源 cmap，并按 CSS 的逆序匹配规则模拟，每个码位都落到实际含它的分片。
 def verify(source: set[int], shards: list[Shard]) -> None:
     declared = sorted((a, b, shard.filename) for shard in shards for a, b in shard.css_ranges)
-    for (_, end, first), (start, _, second) in zip(declared, declared[1:]):
+    for (_, end, first), (start, _, second) in zip(declared, declared[1:], strict=False):
         if start <= end:
             raise RuntimeError(f"unicode-range of {first} overlaps {second} at U+{start:X}")
     owner: dict[int, str] = {}

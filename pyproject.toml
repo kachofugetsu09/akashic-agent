@@ -3,12 +3,26 @@ name = "akashic-agent"
 version = "0.1.0"
 requires-python = ">=3.12"
 
-# 只做 lint，不统一格式：F 类规则抓没用的导入/变量、未定义名、重复定义。
+# 只做 lint，不统一格式：F 类查未用/未定义，B 类查常见 bug，PERF 类查热路径性能反模式。
 [tool.ruff]
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["F"]
+select = ["F", "B", "PERF"]
+ignore = [
+    # inspect.iscoroutinefunction(getattr(cb, "__call__", None)) 属于标准写法；B004 误报。
+    "B004",
+    # 不可变 dataclass 哨兵与 Path.home() 默认值；真正危险的可变默认值仍由 B006 拦截。
+    "B008",
+    # 有意绕过 pyright 私有属性 / 只读字段标注的 getattr / setattr。
+    "B009",
+    "B010",
+    # 闭包捕获循环变量（多见于测试/回调），先不批量改写语义。
+    "B023",
+    # 偏风格的推导式改写，保留 PERF102/PERF203/PERF402 等真正性能反模式。
+    "PERF401",
+    "PERF403",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # 插件的输入门面按版本别名再导出给同包文件（X_V2 as X），本身不用这些名字。

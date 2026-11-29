@@ -820,7 +820,7 @@ async def _relay_both_directions(websocket: WebSocket, upstream: ClientConnectio
         for task in tasks.values():
             _ = task.cancel()
         results = await asyncio.gather(*tasks.values(), return_exceptions=True)
-        for name, result in zip(tasks, results):
+        for name, result in zip(tasks, results, strict=False):
             if isinstance(result, Exception):
                 logger.warning("[web_shell.proxy] ws task failed ws_id=%s task=%s err=%r",
                                websocket_id, name, result)

@@ -130,7 +130,7 @@ def response_facts(
     facts: dict[str, object] = {
         "call_record_id": response.call_record_id,
         "tool_ids": {
-            str(index): call.id for index, call in zip(indices, response.tool_calls)
+            str(index): call.id for index, call in zip(indices, response.tool_calls, strict=False)
         },
         "wire_tool_calls": wire_tool_calls,
         "reminder": reminder,
@@ -210,7 +210,7 @@ def check_facts(part: ContentPart) -> ContentReferences:
         wire = value["wire_tool_calls"]
         if not isinstance(wire, Mapping) or set(wire) - set(ids):
             raise ValueError("wire 工具调用必须对应实际 ToolCall")
-        for index, raw in cast(Mapping[str, object], wire).items():
+        for raw in cast(Mapping[str, object], wire).values():
             if not isinstance(raw, Mapping):
                 raise ValueError("wire 工具调用必须是对象")
             call = cast(Mapping[str, object], raw)
@@ -337,7 +337,7 @@ class MessageProjection:
         for index, original, actual in zip(
             call_indices,
             response.tool_calls,
-            () if actual_calls is None else actual_calls,
+            () if actual_calls is None else actual_calls, strict=False,
         ):
             if isinstance(actual, ContentPart):
                 _ = check_tool_rejection(actual)
@@ -1110,7 +1110,7 @@ def _same_json(value: Any, saved: Any) -> bool:
     if isinstance(saved, tuple):
         if not isinstance(value, (list, tuple)) or len(value) != len(saved):
             return False
-        for item, old in zip(value, saved):
+        for item, old in zip(value, saved, strict=False):
             if not _same_json(item, old):
                 return False
         return True

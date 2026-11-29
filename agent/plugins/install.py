@@ -423,7 +423,7 @@ def _missing_commits(repo_dir: Path, shas: list[str]) -> list[str]:
     lines = result.stdout.splitlines()
     if len(lines) != len(shas):
         return list(shas)
-    return [sha for sha, kind in zip(shas, lines) if kind.strip() != "commit"]
+    return [sha for sha, kind in zip(shas, lines, strict=False) if kind.strip() != "commit"]
 
 
 # 批量安装前一次性预取全部 40 位 SHA 到共享裸仓库：把 N×2 次远程 fetch 压成 1 次；失败不阻断后续单包回退。

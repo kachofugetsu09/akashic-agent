@@ -75,7 +75,7 @@ def _summary_ids(snapshot: Sequence[Message], summary: Summary | None, history_a
         session = snapshot[0].session_id
         if any(item.session_id != session for item in snapshot):
             raise ValueError("Context 快照只能属于一个 Session")
-        if any(a.seq >= b.seq for a, b in zip(snapshot, snapshot[1:])):
+        if any(a.seq >= b.seq for a, b in zip(snapshot, snapshot[1:], strict=False)):
             raise ValueError("Context 快照必须按 seq 严格递增")
         if len({item.message_id for item in snapshot}) != len(snapshot):
             raise ValueError("Context 快照消息身份重复")

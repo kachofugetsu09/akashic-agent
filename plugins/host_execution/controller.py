@@ -713,7 +713,7 @@ class WorkloadControllerServer:
                     raise BaseExceptionGroup(
                         "Workload start 失败且 cleanup 未完成",
                         [start_error, cleanup_error],
-                    )
+                    ) from start_error
                 raise
         self._leases[key] = asdict(lease)
         self._save_leases()
@@ -940,7 +940,7 @@ class WorkloadControllerServer:
                 raise BaseExceptionGroup(
                     "Workload adopt start 失败且 cleanup 未完成",
                     [start_error, cleanup_error],
-                )
+                ) from start_error
             raise
 
     async def _start_container(self, container_id: str) -> None:

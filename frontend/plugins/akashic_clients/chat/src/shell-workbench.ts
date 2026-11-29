@@ -42,6 +42,7 @@ export function fileIntent(file: WorkspaceFileRef): string {
 
 /** Local Markdown references may live outside the working directory; URLs are not local files. */
 export function markdownFileRef(value: string): WorkspaceFileRef | null {
+  // oxlint-disable-next-line no-control-regex
   if (!value || value.length > 4096 || /[\x00-\x1f*?<>|]/.test(value) || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//")) return null;
   // 允许空格和中文路径，但 `a.md b.md` 这类多个文件名不是一份文档。
   if ((value.match(/\.(?:md|markdown|mdown)(?![\w])/gi) ?? []).length !== 1) return null;
