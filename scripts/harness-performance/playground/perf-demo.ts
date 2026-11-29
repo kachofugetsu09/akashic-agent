@@ -13,7 +13,7 @@
  * 这里注入 /proc 读法，并把进程树刷新改为每拍一次：gateway 由 measured.py 拉起，
  * 默认 2s 刷新会漏掉整个启动段的内存。CPU 不取采样值，而取 measured.py 的 wait4 精确值。
  */
-import { appendFileSync, cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT, loadPerfConfig, type PerfConfig } from "../../scripts/perf/config";
 import { EXIT_SETUP, runPerf } from "../../scripts/perf/run";
@@ -85,6 +85,21 @@ function mockCommand(cfg: PerfConfig, wire: string): string[] {
         "--script", cfg.scriptPath, "--port", String(cfg.port), "--exhausted", cfg.exhausted];
 }
 
+// workspace 模板内可能含只读权限的文件或目录（如私钥/只读快照），重置前先恢复属主写权限。
+function makeWritableRecursive(target: string): void {
+    if (!existsSync(target)) return;
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+        chmodSync(target, st.mode | 0o700);
+        for (const entry of readdirSync(target)) {
+            makeWritableRecursive(join(target, entry));
+        }
+    } else {
+        chmodSync(target, st.mode | 0o600);
+    }
+}
+
 try {
     const root = required("AK_ROOT");
     const side = required("AK_SIDE");
@@ -93,8 +108,10 @@ try {
     const config = loadPerfConfig(process.argv.slice(2), REPO_ROOT);
     config.harnessId = "akashic";
     config.exhausted = "error";
-    rmSync(join(side, "state/workspace"), { recursive: true, force: true });
-    cpSync(join(side, "template"), join(side, "state/workspace"), { recursive: true });
+    const workspaceDir = join(side, "state/workspace");
+    makeWritableRecursive(workspaceDir);
+    rmSync(workspaceDir, { recursive: true, force: true });
+    cpSync(join(side, "template"), workspaceDir, { recursive: true });
     const wire = join(config.outDir, "wire.jsonl");
     appendFileSync(wire, "");
     process.exitCode = await runPerf(config, {

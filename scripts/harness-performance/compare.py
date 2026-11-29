@@ -1,6 +1,6 @@
-"""在同一台机器上交替运行 A（基线）与 B（候选），按 README 的 harness 性能定义报告是否衰退。
+"""在同一台机器上交替运行 A（基线）与 B（候选），按 README 的 harness 性能定义报告并门禁大幅衰退。
 
-只报告、不判失败：退出码只反映测量本身是否有效（剧本跑完且结果正确）。
+退出码：0 正常（含小幅告警）；1 测量失效（有效配对不足）；2 核心指标出现大幅衰退（超过 --fail-threshold）。
 """
 from __future__ import annotations
 
@@ -46,6 +46,10 @@ METRICS: tuple[Metric, ...] = (
     Metric("exec_cpu_s", "exec 客户端 CPU", "s", 0.05, 3),
     Metric("request_kib", "模型请求总量", "KiB", 0.001, 1),
 )
+
+
+# 核心门禁指标：95% 置信区间下界整体超过 --fail-threshold 时直接失败阻断合并。
+GATE_METRIC_KEYS: frozenset[str] = frozenset({"cu", "cpu_s", "gib_s", "startup_s", "turn_ms"})
 
 
 @dataclass(frozen=True)
@@ -241,13 +245,36 @@ def _percent(value: float) -> str:
     return f"{change:+.1f}%" if abs(change) >= 0.1 or change == 0 else f"{change:+.3f}%"
 
 
-def render(rows: Sequence[Comparison], runs: Sequence[Run], args: argparse.Namespace, valid_pairs: int) -> str:
+def severe_regressions(rows: Sequence[Comparison], fail_threshold: float) -> list[Comparison]:
+    if fail_threshold <= 0:
+        return []
+    return [
+        row for row in rows
+        if row.metric.key in GATE_METRIC_KEYS and row.low > 1 + fail_threshold
+    ]
+
+
+def render(
+    rows: Sequence[Comparison],
+    runs: Sequence[Run],
+    args: argparse.Namespace,
+    valid_pairs: int,
+    severe: Sequence[Comparison] = (),
+) -> str:
+    severe_keys = {row.metric.key for row in severe}
     regressions = [row.metric.label for row in rows if row.verdict == "衰退"]
-    headline = (f"**发现衰退**：{'、'.join(regressions)}" if regressions
-                else "**未发现可分辨的衰退**")
+    if severe:
+        headline = f"**大幅衰退（已阻断，>{args.fail_threshold * 100:.0f}%）**：{'、'.join(r.metric.label for r in severe)}"
+        title = "## Harness 性能对比（已阻断）"
+    elif regressions:
+        headline = f"**发现小幅衰退（仅提醒）**：{'、'.join(regressions)}"
+        title = "## Harness 性能对比"
+    else:
+        headline = "**未发现可分辨的衰退**"
+        title = "## Harness 性能对比"
     lines = [
         "<!-- harness-performance -->",
-        "## Harness 性能对比（只报告）",
+        title,
         "",
         f"{headline}。A = `{args.a_label}`，B = `{args.b_label}`；"
         f"{valid_pairs} 组有效交替配对，{args.turns} 轮工具调用剧本（harness-perf-benchmark `{args.benchmark_rev}`）。",
@@ -257,11 +284,18 @@ def render(rows: Sequence[Comparison], runs: Sequence[Run], args: argparse.Names
     ]
     for row in rows:
         unit, d = row.metric.unit, row.metric.digits
-        mark = {"衰退": "🔴 衰退", "改善": "🟢 改善"}.get(row.verdict, "⚪ 无可分辨变化")
+        if row.metric.key in severe_keys:
+            mark = f"🔴 严重衰退（>{args.fail_threshold * 100:.0f}%）"
+        else:
+            mark = {"衰退": "🟡 轻微衰退", "改善": "🟢 改善"}.get(row.verdict, "⚪ 无可分辨变化")
         lines.append(f"| {row.metric.label} | {row.a:.{d}f}{unit} | {row.b:.{d}f}{unit} | {_percent(row.ratio)} "
                      f"| {_percent(row.low)} ~ {_percent(row.high)} | {mark} |")
     invalid = [run for run in runs if not run.valid]
-    lines += ["", "判定：置信区间整体超出该指标的分辨阈值（CU/CPU/内存 3%，分段 5%，收尾 10%，"
+    gate_note = (
+        f"核心指标（CU/CPU/内存/启动段/每轮工具循环）置信区间下界整体衰退 >{args.fail_threshold * 100:.0f}% 时标红阻断；"
+        if args.fail_threshold > 0 else ""
+    )
+    lines += ["", f"判定：{gate_note}置信区间整体超出该指标的分辨阈值（CU/CPU/内存 3%，分段 5%，收尾 10%，"
               "请求总量 0.1%）才算衰退或改善。定义与口径见 "
               "`scripts/harness-performance/README.md`。"]
     if invalid:
@@ -281,6 +315,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     _ = parser.add_argument("--work", type=Path, required=True)
     _ = parser.add_argument("--pairs", type=int, default=8)
     _ = parser.add_argument("--turns", type=int, default=100)
+    _ = parser.add_argument("--fail-threshold", type=float, default=0.15,
+                            help="核心指标 95%% 置信区间下界超过该比例时以退出码 2 阻断（0 表示只报告）")
     _ = parser.add_argument("--python", default=sys.executable)
     _ = parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -329,13 +365,15 @@ def main() -> int:
                                                                  for r in runs if not r.valid) + "\n")
         return 1
     rows = [compare(pairs, metric, seed) for seed, metric in enumerate(METRICS)]
-    _ = args.report.write_text(render(rows, runs, args, len(pairs)))
+    severe = severe_regressions(rows, args.fail_threshold)
+    _ = args.report.write_text(render(rows, runs, args, len(pairs), severe=severe))
     _ = (args.work / "results.json").write_text(json.dumps({
         "pairs": [[asdict(a), asdict(b)] for a, b in pairs],
         "comparisons": [{**asdict(row), "metric": row.metric.key} for row in rows],
+        "severe_regressions": [row.metric.key for row in severe],
     }, ensure_ascii=False, indent=2))
     print(args.report.read_text())
-    return 0
+    return 2 if severe else 0
 
 
 if __name__ == "__main__":
