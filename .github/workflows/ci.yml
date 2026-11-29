@@ -257,13 +257,17 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: false
+          enable-cache: true
+          prune-cache: false
+          cache-dependency-glob: |
+            requirements.txt
+            sdk/python/pyproject.toml
 
       - name: Build plugin web modules, verify contracts and build performance budget
         run: |
           npm run build:web-plugins
           uv venv /tmp/akashic-web-check --python 3.12
-          uv pip install --python /tmp/akashic-web-check tree-sitter tree-sitter-javascript pydantic fastapi -e sdk/python
+          uv pip install --python /tmp/akashic-web-check -r requirements.txt -e sdk/python
           /tmp/akashic-web-check/bin/python - <<'PY'
           from pathlib import Path
           from plugins.ui.web import resolve_web_module
