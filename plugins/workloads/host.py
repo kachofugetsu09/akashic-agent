@@ -366,7 +366,12 @@ class WorkloadGenerationHost:
                     "workload_unhealthy",
                     reason,
                 )
-                self._retain(generation, RuntimeError(reason), state="degraded")
+                if (
+                    generation.state == "degraded"
+                    and self._generations.get(generation.generation_id) is generation
+                    and generation.generation_id not in self._tombstones
+                ):
+                    self._retain(generation, RuntimeError(reason), state="degraded")
                 return
         except asyncio.CancelledError:
             raise
@@ -383,7 +388,12 @@ class WorkloadGenerationHost:
                 "workload_watch_failed",
                 _error_text(error),
             )
-            self._retain(generation, error, state="degraded")
+            if (
+                generation.state == "degraded"
+                and self._generations.get(generation.generation_id) is generation
+                and generation.generation_id not in self._tombstones
+            ):
+                self._retain(generation, error, state="degraded")
 
     def _retain(
         self,
