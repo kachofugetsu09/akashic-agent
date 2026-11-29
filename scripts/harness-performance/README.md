@@ -1,7 +1,7 @@
 # Harness 性能回归检测
 
 在 CI 上用开源的 [harness-perf-benchmark](https://github.com/KonghaYao/harness-perf-benchmark) 对比改动前后 akashic 的 harness 性能，
-回答一个问题：**这次改动有没有让 harness 变贵**。结果只报告，不阻塞合并。
+回答一个问题：**这次改动有没有让 harness 变贵**。轻微衰退（3%–15%）仅在 PR 评论提醒；核心指标（CU、CPU、内存、启动段、每轮工具循环）95% 置信区间下界整体衰退超过 15% 或测量失效时，CI 直接标红阻断。
 
 ## 什么是 harness 性能
 
