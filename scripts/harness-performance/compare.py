@@ -267,7 +267,7 @@ def render(
         headline = f"**大幅衰退（已阻断，>{args.fail_threshold * 100:.0f}%）**：{'、'.join(r.metric.label for r in severe)}"
         title = "## Harness 性能对比（已阻断）"
     elif regressions:
-        headline = f"**发现小幅衰退（仅提醒）**：{'、'.join(regressions)}"
+        headline = f"**发现衰退（仅提醒）**：{'、'.join(regressions)}"
         title = "## Harness 性能对比"
     else:
         headline = "**未发现可分辨的衰退**"
@@ -287,7 +287,7 @@ def render(
         if row.metric.key in severe_keys:
             mark = f"🔴 严重衰退（>{args.fail_threshold * 100:.0f}%）"
         else:
-            mark = {"衰退": "🟡 轻微衰退", "改善": "🟢 改善"}.get(row.verdict, "⚪ 无可分辨变化")
+            mark = {"衰退": "🟡 衰退（仅提醒）", "改善": "🟢 改善"}.get(row.verdict, "⚪ 无可分辨变化")
         lines.append(f"| {row.metric.label} | {row.a:.{d}f}{unit} | {row.b:.{d}f}{unit} | {_percent(row.ratio)} "
                      f"| {_percent(row.low)} ~ {_percent(row.high)} | {mark} |")
     invalid = [run for run in runs if not run.valid]
@@ -320,6 +320,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     _ = parser.add_argument("--python", default=sys.executable)
     _ = parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
+    if not math.isfinite(args.fail_threshold) or args.fail_threshold < 0:
+        parser.error("--fail-threshold 必须为有限非负数")
     for name in ("benchmark", "a_root", "b_root", "work", "report"):
         setattr(args, name, Path(getattr(args, name)).resolve())
     return args

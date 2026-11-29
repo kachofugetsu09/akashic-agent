@@ -85,18 +85,27 @@ function mockCommand(cfg: PerfConfig, wire: string): string[] {
         "--script", cfg.scriptPath, "--port", String(cfg.port), "--exhausted", cfg.exhausted];
 }
 
-// workspace 模板内可能含只读权限的文件或目录（如私钥/只读快照），重置前先恢复属主写权限。
-function makeWritableRecursive(target: string): void {
+// workspace 模板内可能含只读权限目录，重置前仅对非符号链接的目录恢复属主写权限（POSIX 删除普通文件只需父目录权限）。
+function assertNoSymlinkPrefix(root: string, relativeParts: string[]): void {
+    let cur = root;
+    if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) {
+        throw new Error(`拒绝清理符号链接路径: ${cur}`);
+    }
+    for (const part of relativeParts) {
+        cur = join(cur, part);
+        if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) {
+            throw new Error(`拒绝清理符号链接路径: ${cur}`);
+        }
+    }
+}
+
+function makeDirsWritable(target: string): void {
     if (!existsSync(target)) return;
     const st = lstatSync(target);
-    if (st.isSymbolicLink()) return;
-    if (st.isDirectory()) {
-        chmodSync(target, st.mode | 0o700);
-        for (const entry of readdirSync(target)) {
-            makeWritableRecursive(join(target, entry));
-        }
-    } else {
-        chmodSync(target, st.mode | 0o600);
+    if (st.isSymbolicLink() || !st.isDirectory()) return;
+    chmodSync(target, st.mode | 0o700);
+    for (const entry of readdirSync(target)) {
+        makeDirsWritable(join(target, entry));
     }
 }
 
@@ -108,8 +117,9 @@ try {
     const config = loadPerfConfig(process.argv.slice(2), REPO_ROOT);
     config.harnessId = "akashic";
     config.exhausted = "error";
+    assertNoSymlinkPrefix(side, ["state", "workspace"]);
     const workspaceDir = join(side, "state/workspace");
-    makeWritableRecursive(workspaceDir);
+    makeDirsWritable(workspaceDir);
     rmSync(workspaceDir, { recursive: true, force: true });
     cpSync(join(side, "template"), workspaceDir, { recursive: true });
     const wire = join(config.outDir, "wire.jsonl");
