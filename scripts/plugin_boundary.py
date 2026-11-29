@@ -168,6 +168,21 @@ def _resolve_relative(importer: str, level: int, module: str | None) -> str | No
     return ".".join(base) if base else None
 
 
+# 以源码内容为键缓存 AST 与预展开的节点序列（所有检查均只读，不修改 AST）。
+# 不按路径缓存文件内容，避免测试替换 REPO_ROOT 时读到旧树。
+_AST_CACHE: dict[str, tuple[ast.Module, tuple[ast.AST, ...]]] = {}
+
+
+def _parse_cached(source: str, filename: str) -> tuple[ast.Module, tuple[ast.AST, ...]]:
+    cached = _AST_CACHE.get(source)
+    if cached is not None:
+        return cached
+    tree = ast.parse(source, filename=filename)
+    entry = (tree, tuple(ast.walk(tree)))
+    _AST_CACHE[source] = entry
+    return entry
+
+
 def collect_imports(files: list[str], sources: dict[str, str] | None = None) -> list[Import]:
     """静态提取每个文件的 import 目标；语法错误直接失败而不是跳过。"""
 
@@ -177,21 +192,22 @@ def collect_imports(files: list[str], sources: dict[str, str] | None = None) -> 
     public_root = "agent.plugin_composition"
     root_path = "agent/plugin_composition/__init__.py"
     root_source = (REPO_ROOT / root_path).read_text(encoding="utf-8") if sources is None else sources[root_path]
-    root_tree = ast.parse(root_source, filename=root_path)
+    root_tree, _ = _parse_cached(root_source, root_path)
     root_exports = frozenset(ast.literal_eval(next(
         node.value for node in root_tree.body if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets)
     )))
     # 2. 非公开名字拆成限定路径，交给既有 R2 和精确欠账检查。
+    roots = {PLUGIN_ROOT, *CORE_TOP_LEVELS}
     for rel in files:
         path = REPO_ROOT / rel
         try:
             source = path.read_text(encoding="utf-8") if sources is None else sources[rel]
-            tree = ast.parse(source, filename=rel)
+            tree, nodes = _parse_cached(source, rel)
         except SyntaxError as error:  # pragma: no cover - 仓库内不应出现
             raise SystemExit(f"无法解析 {rel}: {error}") from error
-        imports.extend(_literal_dynamic_imports(rel, tree))
-        for node in ast.walk(tree):
+        imports.extend(_literal_dynamic_imports(rel, tree, nodes))
+        for node in nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     imports.append(Import(rel, alias.name))
@@ -201,7 +217,6 @@ def collect_imports(files: list[str], sources: dict[str, str] | None = None) -> 
                     if node.level else node.module
                 )
                 if resolved:
-                    roots = {PLUGIN_ROOT, *CORE_TOP_LEVELS}
                     if resolved not in roots or any(a.name == "*" for a in node.names):
                         imports.append(Import(rel, resolved, not node.level))
                     # 包入口可以把子模块藏在 names 中，不能只检查 node.module。
@@ -217,13 +232,18 @@ def collect_imports(files: list[str], sources: dict[str, str] | None = None) -> 
     return imports
 
 
-def _literal_dynamic_imports(rel: str, tree: ast.Module) -> list[Import]:
+def _literal_dynamic_imports(
+    rel: str,
+    tree: ast.Module,
+    nodes: tuple[ast.AST, ...] | None = None,
+) -> list[Import]:
     """检查字面动态导入及导入别名，不执行或推断计算式模块名。"""
 
+    walked = tuple(ast.walk(tree)) if nodes is None else nodes
     # 1. 只解析明确导入的入口；不做任意赋值、反射或数据流推断。
     loaders = {"__import__"}
     module_loaders: set[str] = set()
-    for node in ast.walk(tree):
+    for node in walked:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "importlib":
@@ -241,7 +261,7 @@ def _literal_dynamic_imports(rel: str, tree: ast.Module) -> list[Import]:
 
     # 2. 字面绝对路径与普通相对 import_module 都进入同一条依赖规则。
     imports: list[Import] = []
-    for node in ast.walk(tree):
+    for node in walked:
         if not isinstance(node, ast.Call):
             continue
         loader = ast.unparse(node.func)
@@ -486,15 +506,15 @@ def discover_service_keys(sources: dict[str, str] | None = None) -> dict[str, st
         if not is_core_file(rel):
             continue
         source = sources[rel] if sources is not None else (REPO_ROOT / rel).read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=rel)
+        _, nodes = _parse_cached(source, rel)
         names = {"ServiceKey"}
         modules: set[str] = set()
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.ImportFrom):
                 names.update(alias.asname or alias.name for alias in node.names if alias.name == "ServiceKey")
             elif isinstance(node, ast.Import):
                 modules.update(alias.asname or alias.name for alias in node.names)
-        for node in ast.walk(tree):
+        for node in nodes:
             call = _is_service_key_call(node, names, modules)
             if call is None:
                 continue
@@ -513,15 +533,16 @@ def check_shared_contracts() -> list[str]:
     for rel in source_python_files():
         if not (is_core_file(rel) or rel.startswith("plugins/")):
             continue
-        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+        source = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        _, nodes = _parse_cached(source, rel)
         names = {"ServiceKey"}
         modules: set[str] = set()
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.ImportFrom):
                 names.update(alias.asname or alias.name for alias in node.names if alias.name == "ServiceKey")
             elif isinstance(node, ast.Import):
                 modules.update(alias.asname or alias.name for alias in node.names)
-        for node in ast.walk(tree):
+        for node in nodes:
             call = _is_service_key_call(node, names, modules)
             if call is None:
                 continue
@@ -705,12 +726,12 @@ def core_domain_findings(sources: dict[str, str]) -> set[str]:
     for rel, source in sources.items():
         if not (rel.startswith(("agent/plugin_composition/", "agent/plugins/", "bootstrap/")) or rel == "main.py"):
             continue
-        tree = ast.parse(source, filename=rel)
-        docs = {id(node.body[0].value) for node in ast.walk(tree)
+        _, nodes = _parse_cached(source, rel)
+        docs = {id(node.body[0].value) for node in nodes
                 if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 and node.body and isinstance(node.body[0], ast.Expr)
                 and isinstance(node.body[0].value, ast.Constant)}
-        for node in ast.walk(tree):
+        for node in nodes:
             value = None
             if isinstance(node, ast.Name):
                 value = node.id
@@ -764,17 +785,19 @@ def check_core_ownership(imports: list[Import], sources: dict[str, str], previou
     for rel, source in sources.items():
         if not is_core_file(rel):
             continue
-        tree = ast.parse(source, filename=rel)
-        modules = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+        _, nodes = _parse_cached(source, rel)
+        modules = {alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
                    for alias in node.names if alias.name == "sqlite3"}
-        calls = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        calls = {alias.asname or alias.name for node in nodes if isinstance(node, ast.ImportFrom)
                  and node.module == "sqlite3" for alias in node.names if alias.name == "connect"}
+        if not modules and not calls:
+            continue
         owners = {}
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for part in ast.walk(node):
                     owners[id(part)] = node.name
-        for node in ast.walk(tree):
+        for node in nodes:
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
@@ -888,7 +911,8 @@ def ui_host_findings(files: dict[str, str], policy: dict[str, list[str]] | None 
         owner = plugin_package(rel)
         if owner is None or owner.removeprefix("plugins.") not in hosts:
             continue
-        for node in ast.walk(ast.parse(files[rel], filename=rel)):
+        _, nodes = _parse_cached(files[rel], rel)
+        for node in nodes:
             target = _names_plugin(node, identities - set(policy["infrastructure"]) - {owner.removeprefix("plugins.")})
             if target is not None:
                 findings.add(f"{rel} -> {target}")
@@ -1083,17 +1107,17 @@ def print_baseline() -> int:
 def capability_catalog() -> tuple[dict[str, str], dict[str, set[str]], dict[str, set[str]], set[str]]:
     """输出静态能力声明和调用位置；不导入插件，也不推断运行时激活状态。"""
     # 1. 收集字面 key、导入和简单别名，支持公共包的再导出。
-    trees = {
-        rel: ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+    parsed = {
+        rel: _parse_cached((REPO_ROOT / rel).read_text(encoding="utf-8"), rel)
         for rel in source_python_files()
         if is_core_file(rel) or is_plugin_file(rel)
     }
     symbols: dict[tuple[str, str], str] = {}
     aliases: dict[tuple[str, str], tuple[str, str]] = {}
     declarations: dict[str, str] = {}
-    for rel, tree in trees.items():
+    for rel, (_, nodes) in parsed.items():
         module = rel.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.ImportFrom):
                 target = _resolve_relative(rel, node.level, node.module) if node.level else node.module
                 if target:
@@ -1122,9 +1146,9 @@ def capability_catalog() -> tuple[dict[str, str], dict[str, set[str]], dict[str,
     providers: dict[str, set[str]] = {}
     consumers: dict[str, set[str]] = {}
     unresolved: set[str] = set()
-    for rel, tree in trees.items():
+    for rel, (_, nodes) in parsed.items():
         module = rel.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-        for node in ast.walk(tree):
+        for node in nodes:
             expressions: list[ast.AST] = []
             table = consumers
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
