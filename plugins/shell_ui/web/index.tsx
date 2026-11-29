@@ -163,11 +163,13 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
   const sectionEntries = useMemo(() => checkSettingsSections(settings.entries), [settings.entries]);
   const pluginEntries = useMemo(() => checkSettingsPlugins(settingsPlugins.entries), [settingsPlugins.entries]);
   // 三个目录共用同一个 hash 路由命名空间，跨目录撞 route 是合同错误。
+  // oxlint-disable-next-line react/void-use-memo
   useMemo(() => {
     const routes = [...bandEntries, ...sectionEntries, ...pluginEntries]
       .map((entry) => entry.route)
       .concat(SETTINGS_PLUGINS_ROUTE, SETTINGS_VERSION_ROUTE);
     if (new Set(routes).size !== routes.length) throw new Error("Shell 页面与设置分节的 route 不能重复");
+    return routes.length;
   }, [bandEntries, sectionEntries, pluginEntries]);
 
   // 左栏导航是顶层分节按 order 排列；插件与版本与更新分节常驻。

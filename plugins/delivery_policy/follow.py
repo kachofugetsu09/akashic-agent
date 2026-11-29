@@ -128,7 +128,7 @@ async def follow(
                                 sinks = ()
                             batch.append((message, sinks))
                         selected_batch = await delivery.consume_batch_async(reader, tuple(batch), passive=True)
-                    for message, selected in zip(messages, selected_batch):
+                    for message, selected in zip(messages, selected_batch, strict=False):
                         if selected is not None:
                             for sink in selected.sinks:
                                 wake_destination(session_id, sink, selected.recovery_owner, message.seq - 1)

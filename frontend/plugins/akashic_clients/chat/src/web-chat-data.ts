@@ -332,7 +332,7 @@ export async function uploadFiles(files: ComposerFile[], signal: AbortSignal): P
   // 1. 本次失败只中止本批在途读取，不撤销已经落盘的附件。
   const batch = new AbortController();
   const activeSignal = AbortSignal.any([signal, batch.signal]);
-  const result = new Array<UploadedFile>(files.length);
+  const result = Array.from<UploadedFile>({ length: files.length });
   let next = 0;
   let failure: { error: unknown } | undefined;
   const uploadNext = async () => {

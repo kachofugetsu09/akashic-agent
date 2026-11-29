@@ -150,7 +150,7 @@ def validate(out: Path, turns: int, script: Path) -> str:
             call["id"] != wanted["id"] or call["type"] != wanted["type"] or
             call["function"]["name"] != wanted["function"]["name"] or
             json.loads(call["function"]["arguments"]) != wanted["function"]["arguments"]
-            for call, wanted in zip(calls, expected_calls)
+            for call, wanted in zip(calls, expected_calls, strict=False)
         ):
             return f"第 {n} 轮工具调用与剧本不符"
         if message.get("role") != "tool" or message.get("tool_call_id") != expected_calls[0]["id"]:
@@ -221,7 +221,7 @@ def compare(pairs: Sequence[tuple[Run, Run]], metric: Metric, seed: int) -> Comp
     a_values = [a.values[metric.key] for a, _ in pairs]
     b_values = [b.values[metric.key] for _, b in pairs]
     a, b = statistics.median(a_values), statistics.median(b_values)
-    logs = [math.log(y / x) for x, y in zip(a_values, b_values)]
+    logs = [math.log(y / x) for x, y in zip(a_values, b_values, strict=False)]
     rng = random.Random(seed)
     boot = sorted(_hodges_lehmann(rng.choices(logs, k=len(logs))) for _ in range(BOOTSTRAP_ROUNDS))
     low = math.exp(boot[int(0.025 * BOOTSTRAP_ROUNDS)])

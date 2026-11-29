@@ -218,7 +218,7 @@ def _parse_entrypoint_tree(path: Path, source: str) -> tuple[tuple[str, str], ..
         raise PluginSourceContentError("entrypoints 必须是单次字面 dict 声明")
     declaration = declarations[0]
     entries: dict[str, str] = {}
-    for key, target in zip(declaration.keys, declaration.values):
+    for key, target in zip(declaration.keys, declaration.values, strict=False):
         if (not isinstance(key, ast.Constant) or not isinstance(key.value, str)
                 or not isinstance(target, ast.Constant) or not isinstance(target.value, str)):
             raise PluginSourceContentError("entrypoint 必须映射命令名到 module.function")

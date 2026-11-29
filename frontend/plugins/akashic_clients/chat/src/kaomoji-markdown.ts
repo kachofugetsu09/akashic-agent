@@ -150,6 +150,7 @@ export function kaomojiLiteralExtension(source: string): Extension {
 
 function literalConstruct(source: string, contentStartOnly: boolean): TextConstruct {
   return { name: "kaomojiLiteral", tokenize(effects, ok, nok) {
+    // oxlint-disable-next-line typescript/no-this-alias
     const context = this;
     let literal = "";
     let index = 0;

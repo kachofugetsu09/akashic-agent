@@ -205,7 +205,7 @@ def source_revisions(plugin_dir: Path) -> tuple[str, str]:
 # 每个摘要按是否包含来源标签取条目；喂入的字节与逐个单独遍历完全相同。
 def _digest_tree(plugin_dir: Path, include_label: tuple[bool, ...]) -> tuple[str, ...]:
     digests = tuple(hashlib.sha256() for _ in include_label)
-    labelled = tuple(digest for digest, include in zip(digests, include_label) if include)
+    labelled = tuple(digest for digest, include in zip(digests, include_label, strict=False) if include)
     root = plugin_dir.resolve(strict=False)
     excluded = SOURCE_EXCLUDED_NAMES - {_SOURCE_LABEL} if labelled else SOURCE_EXCLUDED_NAMES
     for current, directories, filenames in os.walk(plugin_dir, followlinks=False):

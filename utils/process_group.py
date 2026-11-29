@@ -122,9 +122,9 @@ class OwnedProcessGroup:
             pass
         try:
             _ = await asyncio.wait_for(self.process.wait(), timeout=timeout_s)
-        except TimeoutError:
+        except TimeoutError as error:
             if force:
-                raise RuntimeError("子进程在 SIGKILL 后仍未退出")
+                raise RuntimeError("子进程在 SIGKILL 后仍未退出") from error
             try:
                 self.process.kill()
             except ProcessLookupError:

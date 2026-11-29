@@ -281,7 +281,7 @@ class _History:
             messages.extends(previous)
             if type(messages) is MessageSnapshot and type(previous) is MessageSnapshot
             else len(messages) >= len(previous) and all(
-                old is new for old, new in zip(previous, messages)
+                old is new for old, new in zip(previous, messages, strict=False)
             )
         )
         if not compatible:
@@ -733,7 +733,7 @@ async def _complete(
                 prepared = {**prepared, "summary": summary}
                 request, rejection = await run_file_io(lambda: build(prepared))
                 if rejection is not None:
-                    raise ContextLengthError(rejection).exception()
+                    raise ContextLengthError(rejection).exception() from None
             elif required:
                 raise
             elif zero_output is None:

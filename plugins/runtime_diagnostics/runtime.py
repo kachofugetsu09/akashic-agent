@@ -57,8 +57,8 @@ class Monitor:
             values.update(pid=os.getpid(), task_count=len(asyncio.all_tasks()),
                           loop_lag_ms=max(0, now - due) * 1000,
                           gc_seconds=gc_seconds,
-                          gc_collections=sum(row["collections"] - before["collections"] for row, before in zip(stats, self._gc_baseline)),
-                          gc_collected=sum(row["collected"] - before["collected"] for row, before in zip(stats, self._gc_baseline)),
+                          gc_collections=sum(row["collections"] - before["collections"] for row, before in zip(stats, self._gc_baseline, strict=False)),
+                          gc_collected=sum(row["collected"] - before["collected"] for row, before in zip(stats, self._gc_baseline, strict=False)),
                           operations_enabled=self._logger.isEnabledFor(logging.INFO))
             self.records.append("sample", values)
             count += 1

@@ -261,7 +261,7 @@ class _BoundChat:
             frozen_rows.append(frozen)
             frozen_ids.append(id(frozen))
         sizes: dict[int, tuple[Mapping[str, Any], int, int]] = {}
-        for frozen, identity in zip(frozen_rows, frozen_ids):
+        for frozen, identity in zip(frozen_rows, frozen_ids, strict=False):
             saved = previous.get(identity)
             if saved is None or saved[0] is not frozen:
                 chars, images = message_size(frozen)
@@ -581,7 +581,7 @@ def _model_config(config: Mapping[str, Any]) -> _ModelConfig:
         or max_tool_schemas <= 0
     ):
         raise ValueError("max_tool_schemas must be a positive integer or null")
-    if config.get("use_responses_lite", False) not in {False, 0}:
+    if config.get("use_responses_lite", False) not in {False}:
         raise ValueError("use_responses_lite belongs to a different driver")
     if config.get("reasoning_summary", "none") not in {"", "none"}:
         raise ValueError("reasoning_summary belongs to a different driver")

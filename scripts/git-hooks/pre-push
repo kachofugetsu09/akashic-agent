@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# 轻量 pre-push 快检（<5s）：在推送前拦截显而易见的 Python/前端 lint 与合同问题。
+# 启用方式：git config core.hooksPath scripts/git-hooks
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+base_ref="origin/main"
+if ! git rev-parse --verify --quiet "$base_ref" >/dev/null; then
+  base_ref="HEAD~1"
+fi
+
+changed="$(git diff --name-only --diff-filter=ACMR "$base_ref"...HEAD 2>/dev/null || git diff --name-only --diff-filter=ACMR HEAD)"
+[ -z "$changed" ] && exit 0
+
+py_files=()
+fe_changed=0
+while IFS= read -r path; do
+  [ -f "$path" ] || continue
+  case "$path" in
+    *.py) py_files+=("$path") ;;
+    frontend/*|plugins/*/web/*|types/*|packages/*|*.ts|*.tsx|*.css) fe_changed=1 ;;
+  esac
+done <<< "$changed"
+
+if [ "${#py_files[@]}" -gt 0 ]; then
+  ruff_bin=""
+  if [ -x ".venv/bin/ruff" ]; then
+    ruff_bin=".venv/bin/ruff"
+  elif command -v ruff >/dev/null 2>&1; then
+    ruff_bin="$(command -v ruff)"
+  fi
+  if [ -n "$ruff_bin" ]; then
+    echo "[pre-push] ruff check (${#py_files[@]} files)"
+    "$ruff_bin" check "${py_files[@]}"
+  fi
+fi
+
+if [ "$fe_changed" -eq 1 ] && [ -d "node_modules" ]; then
+  if [ -x "node_modules/.bin/oxlint" ]; then
+    echo "[pre-push] oxlint"
+    npm run --silent lint:fast
+  fi
+  echo "[pre-push] css/motion/frontend-boundary contracts"
+  npm run --silent check:css-tokens
+  npm run --silent check:motion
+  npm run --silent check:frontend-boundary
+fi

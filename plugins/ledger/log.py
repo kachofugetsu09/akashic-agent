@@ -2504,7 +2504,7 @@ def transact_joint(
 
     # 2. 按参与者顺序写入；每个回调只拿到本 owner 的 transaction。
     def invoke() -> tuple[object, ...]:
-        results = tuple(write(tx) for tx, (_, write) in zip(transactions, writes))
+        results = tuple(write(tx) for tx, (_, write) in zip(transactions, writes, strict=False))
         for tx in transactions:
             tx._check_active()
         return results

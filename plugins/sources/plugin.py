@@ -154,7 +154,7 @@ class Sources:
                 event.clear()
                 current = self.entries()
                 if previous is None or len(current) != len(previous) or any(
-                    left is not right for left, right in zip(current, previous)
+                    left is not right for left, right in zip(current, previous, strict=False)
                 ):
                     previous = current
                     yield current
