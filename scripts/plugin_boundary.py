@@ -206,8 +206,7 @@ def collect_imports(files: list[str], sources: dict[str, str] | None = None) -> 
             tree, nodes = _parse_cached(source, rel)
         except SyntaxError as error:  # pragma: no cover - 仓库内不应出现
             raise SystemExit(f"无法解析 {rel}: {error}") from error
-        if "importlib" in source or "__import__" in source:
-            imports.extend(_literal_dynamic_imports(rel, tree, nodes))
+        imports.extend(_literal_dynamic_imports(rel, tree, nodes))
         for node in nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -507,8 +506,6 @@ def discover_service_keys(sources: dict[str, str] | None = None) -> dict[str, st
         if not is_core_file(rel):
             continue
         source = sources[rel] if sources is not None else (REPO_ROOT / rel).read_text(encoding="utf-8")
-        if "ServiceKey" not in source:
-            continue
         _, nodes = _parse_cached(source, rel)
         names = {"ServiceKey"}
         modules: set[str] = set()
@@ -537,8 +534,6 @@ def check_shared_contracts() -> list[str]:
         if not (is_core_file(rel) or rel.startswith("plugins/")):
             continue
         source = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        if "ServiceKey" not in source:
-            continue
         _, nodes = _parse_cached(source, rel)
         names = {"ServiceKey"}
         modules: set[str] = set()
@@ -788,7 +783,7 @@ def check_core_ownership(imports: list[Import], sources: dict[str, str], previou
             errors.append(f"R10: Core key 必须标记唯一 core owner: {key}")
     # 只允许明确函数打开 SQLite；import alias 与 from-import 使用同一判定。
     for rel, source in sources.items():
-        if not is_core_file(rel) or "sqlite3" not in source:
+        if not is_core_file(rel):
             continue
         _, nodes = _parse_cached(source, rel)
         modules = {alias.asname or alias.name for node in nodes if isinstance(node, ast.Import)
