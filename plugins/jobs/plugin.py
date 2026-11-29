@@ -248,12 +248,16 @@ class Jobs:
             return False
         self._stopped_by_user.add(job_id)
         try:
-            return await job.stop()
+            stopped = await job.stop()
         except Exception:
             logger.warning("用户停止后台任务失败 job=%s", job_id, exc_info=True)
             self._stopped_by_user.discard(job_id)
             _ = self._mirror.set_stopping(session_id, job_id, False)
             return False
+        if not stopped:
+            self._stopped_by_user.discard(job_id)
+            _ = self._mirror.set_stopping(session_id, job_id, False)
+        return stopped
 
     # activation 关闭时结束全部镜像订阅；消费方据此失效旧快照并向新一代重新订阅。
     def close(self) -> None:

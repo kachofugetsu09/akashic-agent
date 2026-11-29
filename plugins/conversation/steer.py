@@ -148,8 +148,9 @@ class Steers:
             # 2. 新一轮已经开始：插话留给它的下一步。
             current = await self._open(session_id).active_task()
             if current is not None:
-                self._watched[session_id] = current
-                self._queue.put_nowait((session_id, current))
+                if self._watched.get(session_id) is not current:
+                    self._watched[session_id] = current
+                    self._queue.put_nowait((session_id, current))
                 return
             # 3. 本轮结束或被停止：插话直接作为下一轮的输入。
             for item in self._staged.pop(session_id, []):
