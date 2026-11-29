@@ -47,26 +47,35 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
           py=false
           fe=false
           chat=false
 
-          while IFS= read -r file; do
+          while IFS= read -r -d '' file; do
             [ -z "$file" ] && continue
             case "$file" in
               .github/workflows/ci.yml|package.json|package-lock.json|pyproject.toml|requirements*.txt|scripts/build-web-plugins.mjs)
                 py=true; fe=true; chat=true; break ;;
-              frontend/plugins/akashic_clients/chat/*|frontend/plugins/ui/dashboard/*|packages/*)
-                fe=true; chat=true ;;
-              frontend/*|types/*|plugins/*/web/*|plugins/*/web_module.*|scripts/check_*.mjs|scripts/typecheck*.mjs|scripts/webui-performance/*|tsconfig*.json|.oxlintrc.json|eslint.config.js)
-                fe=true ;;
-              plugins/gateway/*|plugins/channels/*|plugins/conversation_ui/*)
-                py=true; chat=true ;;
-              *.py|agent/*|bootstrap/*|core/*|infra/*|sdk/*|plugins/*|tests/*|scripts/*|bundles/*)
-                py=true ;;
             esac
-          done <<< "$changed"
+            # 三条线路独立判定，避免跨目录或双端共享文件被互斥分支漏检。
+            case "$file" in
+              *.py|pyrightconfig*.json|agent/*|bootstrap/*|core/*|infra/*|sdk/*|tests/*|bundles/*|scripts/*.py)
+                py=true ;;
+              plugins/*)
+                case "$file" in
+                  plugins/*/web/*|plugins/*/static/*|plugins/*/web_module.*) ;;
+                  *) py=true ;;
+                esac ;;
+            esac
+            case "$file" in
+              frontend/*|packages/*|types/*|plugins/*/web/*|plugins/*/web_module.*|plugins/ui/web.py|plugins/ui/contract.py|scripts/check_*.mjs|scripts/typecheck*.mjs|scripts/webui-performance/*|tsconfig*.json|.oxlintrc.json|eslint.config.js)
+                fe=true ;;
+            esac
+            case "$file" in
+              frontend/plugins/akashic_clients/chat/*|frontend/plugins/ui/dashboard/*|packages/*|plugins/gateway/*|plugins/channels/*|plugins/conversation_ui/*|scripts/webui-performance/fixtures.mjs)
+                chat=true ;;
+            esac
+          done < <(git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA")
 
           echo "Changed areas: python=$py frontend=$fe chat_reconnect=$chat"
           echo "python=$py" >> "$GITHUB_OUTPUT"
@@ -127,14 +136,6 @@ jobs:
 
           .venv/bin/python scripts/generate_control_schema.py --check
           python scripts/check_yoyo_migrations.py --base origin/main
-          .venv/bin/python - <<'PY'
-          from pathlib import Path
-          from plugins.ui.web import resolve_web_module
-
-          for path in sorted(Path("plugins").glob("*/web_module.js")):
-              resolve_web_module(path.parent, path.name)
-          print("Plugin web modules loaded successfully")
-          PY
 
           rc=0
           for entry in "main:$p1:/tmp/pyright-main.log" "tests:$p2:/tmp/pyright-tests.log" "sdk:$p3:/tmp/pyright-sdk.log"; do
@@ -204,27 +205,38 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Restore node_modules and tsgo
+      - name: Restore node_modules
         id: node-modules
         uses: actions/cache@v4
         with:
-          path: |
-            node_modules
-            ${{ runner.temp }}/tsgo
-          key: node-and-tsgo-${{ runner.os }}-node22-tsgo7.0.0-dev.20260707.2-${{ hashFiles('package-lock.json') }}
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+
+      - name: Restore tsgo
+        id: tsgo-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tsgo
+          key: tsgo-${{ runner.os }}-node22-7.0.0-dev.20260707.2
 
       - name: Install Node dependencies and tsgo
-        if: steps.node-modules.outputs.cache-hit != 'true'
+        if: steps.node-modules.outputs.cache-hit != 'true' || steps.tsgo-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          npm ci --ignore-scripts --prefer-offline --no-audit --no-fund &
-          npm_pid=$!
-          (
-            mkdir -p "$RUNNER_TEMP/tsgo"
-            npm --prefix "$RUNNER_TEMP/tsgo" install --no-save --no-audit --no-fund @typescript/native-preview@7.0.0-dev.20260707.2
-          ) &
-          tsgo_pid=$!
-          wait "$npm_pid"
-          wait "$tsgo_pid"
+          set -euo pipefail
+          pids=()
+          if [ "${{ steps.node-modules.outputs.cache-hit }}" != "true" ]; then
+            npm ci --ignore-scripts --prefer-offline --no-audit --no-fund &
+            pids+=($!)
+          fi
+          if [ ! -x "$RUNNER_TEMP/tsgo/node_modules/.bin/tsgo" ]; then
+            (
+              mkdir -p "$RUNNER_TEMP/tsgo"
+              npm --prefix "$RUNNER_TEMP/tsgo" install --no-save --no-audit --no-fund @typescript/native-preview@7.0.0-dev.20260707.2
+            ) &
+            pids+=($!)
+          fi
+          for pid in "${pids[@]}"; do wait "$pid"; done
 
       - name: Check frontend contracts and fast lint
         run: |
@@ -238,9 +250,30 @@ jobs:
       - name: Run frontend typecheck (tsgo)
         run: TSGO_BIN="$RUNNER_TEMP/tsgo/node_modules/.bin/tsgo" node scripts/typecheck-fast.mjs
 
-      - name: Build plugin web modules and verify build performance budget
+      - name: Set up Python and uv (lightweight web_module contract check)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+
+      - name: Build plugin web modules, verify contracts and build performance budget
         run: |
           npm run build:web-plugins
+          uv venv /tmp/akashic-web-check --python 3.12
+          uv pip install --python /tmp/akashic-web-check tree-sitter tree-sitter-javascript pydantic -e sdk/python
+          /tmp/akashic-web-check/bin/python - <<'PY'
+          from pathlib import Path
+          from plugins.ui.web import resolve_web_module
+
+          modules = sorted(Path("plugins").glob("*/web_module.js"))
+          assert modules, "未发现构建产物 plugins/*/web_module.js"
+          for path in modules:
+              resolve_web_module(path.parent, path.name)
+              print(f"Loaded {path}")
+          PY
           node scripts/webui-performance/run-build-baseline.mjs
 
   chat-reconnect:
@@ -265,10 +298,8 @@ jobs:
         id: node-modules
         uses: actions/cache@v4
         with:
-          path: |
-            node_modules
-            ${{ runner.temp }}/tsgo
-          key: node-and-tsgo-${{ runner.os }}-node22-tsgo7.0.0-dev.20260707.2-${{ hashFiles('package-lock.json') }}
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
 
       - name: Install Node dependencies
         if: steps.node-modules.outputs.cache-hit != 'true'

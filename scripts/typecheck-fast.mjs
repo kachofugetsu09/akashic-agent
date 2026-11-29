@@ -57,14 +57,19 @@ const projects = [
 ];
 
 const tempFiles = [];
+let exitCode = 0;
 try {
   const bin = tsgo ?? resolve(root, "node_modules/.bin/tsc");
   for (const project of projects) {
     const targetConfig = tsgo ? writeTsgoConfig(project) : project;
     if (tsgo) tempFiles.push(targetConfig);
     const result = spawnSync(bin, ["--noEmit", "-p", targetConfig], { cwd: root, stdio: "inherit" });
-    if (result.status !== 0) process.exit(result.status ?? 1);
+    if (result.status !== 0) {
+      exitCode = result.status ?? 1;
+      break;
+    }
   }
 } finally {
   for (const tmp of tempFiles) rmSync(tmp, { force: true });
 }
+if (exitCode !== 0) process.exit(exitCode);
