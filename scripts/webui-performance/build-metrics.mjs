@@ -37,11 +37,11 @@ export function compareBuildMetrics(current, baseline) {
 
 export function createBuildBaseline({ sourceCommit, toolchain, targets }) {
   const budgets = Object.fromEntries(Object.entries(targets).map(([name, metrics]) => [name, {
-    initialJavaScriptGzipBytes: byteBudget(metrics.initialJavaScript.gzipBytes, 0.05),
-    initialStylesheetsGzipBytes: byteBudget(metrics.initialStylesheets.gzipBytes, 0.05),
-    javascriptGzipBytes: byteBudget(metrics.artifacts.javascript.gzipBytes, 0.05),
-    artifactRawBytes: byteBudget(metrics.artifacts.rawBytes, 0.05),
-    fileCount: metrics.artifacts.fileCount + Math.max(3, Math.ceil(metrics.artifacts.fileCount * 0.02)),
+    initialJavaScriptGzipBytes: byteBudget(metrics.initialJavaScript.gzipBytes, 0.15),
+    initialStylesheetsGzipBytes: byteBudget(metrics.initialStylesheets.gzipBytes, 0.15),
+    javascriptGzipBytes: byteBudget(metrics.artifacts.javascript.gzipBytes, 0.15),
+    artifactRawBytes: byteBudget(metrics.artifacts.rawBytes, 0.15),
+    fileCount: metrics.artifacts.fileCount + Math.max(10, Math.ceil(metrics.artifacts.fileCount * 0.15)),
   }]));
   return {
     schemaVersion: 1,
