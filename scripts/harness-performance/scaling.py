@@ -22,10 +22,23 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, cast
 
 from prepare import MOCK_PORT, Side, build_distribution, environment, install_and_configure, side_paths
 
 _READY_TIMEOUT_S = 180.0
+
+
+# 插件资源目录安装后只读；重跑前先恢复写权限再删除。
+def _remove(path: Path) -> None:
+    def writable(function: object, target: str, error: BaseException) -> None:
+        for parent in (Path(target).parent, Path(target)):
+            if parent.exists():
+                parent.chmod(parent.stat().st_mode | 0o700)
+        shutil.rmtree(target) if Path(target).is_dir() else Path(target).unlink()
+
+    if path.exists():
+        shutil.rmtree(path, onexc=writable)
 
 
 @dataclass
@@ -38,13 +51,13 @@ class _Mock:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     # 返回本次应发出的流式分片；同一指令的计数在服务端累加，压缩改写窗口也不会重来。
-    def reply(self, body: dict[str, object]) -> Iterator[dict[str, object]]:
-        messages = body.get("messages")
-        tools = body.get("tools")
-        names = [str(t["function"]["name"]) for t in tools or () if isinstance(t, dict) and "function" in t]
+    def reply(self, body: dict[str, Any]) -> Iterator[dict[str, object]]:
+        messages = cast(list[dict[str, Any]], body.get("messages") or [])
+        tools = cast(list[dict[str, Any]], body.get("tools") or [])
+        names = [str(t["function"]["name"]) for t in tools if "function" in t]
         shell = next((name for name in names if name.endswith("shell")), None)
-        loop = next((_text(m.get("content")) for m in reversed(messages or ())
-                     if isinstance(m, dict) and m.get("role") == "user" and "LOOP:" in _text(m.get("content"))), None)
+        loop = next((_text(m.get("content")) for m in reversed(messages)
+                     if m.get("role") == "user" and "LOOP:" in _text(m.get("content"))), None)
         with self.lock:
             done = self.issued.get(loop or "", 0)
             rounds = 0 if loop is None else int(loop.split("LOOP:", 1)[1].split(":", 1)[0])
@@ -171,8 +184,7 @@ class _Size:
 # 先灌出指定长度的会话，再在同一会话上测一段工具循环；返回每轮间隔（毫秒）。
 def _measure(side: Side, mock: _Mock, work: Path, size: _Size, rounds: int, warmup: int) -> list[float]:
     workspace = work / size.name
-    if workspace.exists():
-        shutil.rmtree(workspace)
+    _remove(workspace)
     _ = shutil.copytree(side.template, workspace)
     gateway = _Gateway(side, workspace, work / f"{size.name}-gateway.log")
     try:
@@ -211,8 +223,7 @@ def main() -> int:
     server = _serve(mock)
     try:
         if not side.template.exists():
-            if side.state.exists():
-                shutil.rmtree(side.state)
+            _remove(side.state)
             side.state.parent.mkdir(parents=True, exist_ok=True)
             build_distribution(side)
             side.state.mkdir()

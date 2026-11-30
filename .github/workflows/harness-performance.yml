@@ -153,3 +153,55 @@ jobs:
             ${{ runner.temp }}/harness-perf/runs/**
             !${{ runner.temp }}/harness-perf/runs/**/wire.jsonl
             !${{ runner.temp }}/harness-perf/runs/**/tool-cwd/**
+
+  # 会话规模探测：同一工具循环在短会话与长会话上的每轮开销之比；超过上限说明某一步随会话总长线性增长。
+  scaling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          prune-cache: false
+          cache-dependency-glob: |
+            requirements.txt
+            sdk/python/pyproject.toml
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          uv venv .venv --seed --python 3.12
+          uv pip install --python .venv -r requirements.txt -e sdk/python
+
+      - name: Probe session-size scaling
+        run: |
+          cd scripts/harness-performance
+          ../../.venv/bin/python scaling.py --root "$GITHUB_WORKSPACE" --work "$RUNNER_TEMP/scaling" \
+            --report "$RUNNER_TEMP/harness-scaling.md"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/harness-scaling.md"
+          if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; else echo "规模探测没有产出报告，见日志。" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload gateway logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-scaling
+          retention-days: 14
+          path: ${{ runner.temp }}/scaling/*.log
