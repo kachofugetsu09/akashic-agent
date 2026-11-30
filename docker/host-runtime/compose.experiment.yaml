@@ -31,6 +31,12 @@ services:
       AKASHIC_WEB_ALLOW_NON_LOOPBACK: "1"
       AKASHIC_WEB_PORT: "2236"
       OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      http_proxy: "${http_proxy:-}"
+      https_proxy: "${https_proxy:-}"
+      NO_PROXY: "${NO_PROXY:-}"
+      no_proxy: "${no_proxy:-}"
       HOME: /home/huashen
       TZ: "${TZ:-UTC}"
       PYTHONUNBUFFERED: "1"
