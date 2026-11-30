@@ -208,6 +208,18 @@ plugin = "telegram_channel@release"
 [rows."telegram_sender"]
 plugin = "telegram_sender@release"
 
+[rows."weixin_channel"]
+plugin = "weixin_channel@release"
+
+[rows."weixin_sender"]
+plugin = "weixin_sender@release"
+
+[rows."qq_channel"]
+plugin = "qq_channel@release"
+
+[rows."qq_sender"]
+plugin = "qq_sender@release"
+
 [rows."akasha"]
 plugin = "akasha@release"
 

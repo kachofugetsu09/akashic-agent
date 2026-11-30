@@ -32,3 +32,19 @@ disabled = true
 [rows."telegram_sender"]
 plugin = "telegram_sender@release"
 disabled = true
+
+[rows."weixin_channel"]
+plugin = "weixin_channel@release"
+disabled = true
+
+[rows."weixin_sender"]
+plugin = "weixin_sender@release"
+disabled = true
+
+[rows."qq_channel"]
+plugin = "qq_channel@release"
+disabled = true
+
+[rows."qq_sender"]
+plugin = "qq_sender@release"
+disabled = true
