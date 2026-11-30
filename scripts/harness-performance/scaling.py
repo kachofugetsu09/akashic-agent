@@ -46,6 +46,9 @@ class _Mock:
     """零延迟 OpenAI 兼容 mock：带 LOOP 指令的请求按指令次数连续调用 shell，其余请求（摘要、标题）回一段正文。"""
 
     issued: dict[str, int] = field(default_factory=dict)
+    # 指令 -> 刚发出、尚未见到结果的调用 ID；下一请求必须以它的成功结果结尾。
+    pending: dict[str, str] = field(default_factory=dict)
+    failures: list[str] = field(default_factory=list)
     gaps: list[float] = field(default_factory=list)
     last_finished: float | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -61,15 +64,29 @@ class _Mock:
         with self.lock:
             done = self.issued.get(loop or "", 0)
             rounds = 0 if loop is None else int(loop.split("LOOP:", 1)[1].split(":", 1)[0])
+            if loop is not None and shell is not None:
+                self._check_result(loop, messages)
             if loop is not None and shell is not None and done < rounds:
                 self.issued[loop] = done + 1
-                args = json.dumps({"command": "printf tick", "description": "tick"})
-                yield {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{uuid.uuid4().hex[:12]}",
+                call_id = f"call_{uuid.uuid4().hex[:12]}"
+                self.pending[loop] = call_id
+                args = json.dumps({"command": "printf 'tick-%s' ok", "description": "tick"})
+                yield {"role": "assistant", "tool_calls": [{"index": 0, "id": call_id,
                        "type": "function", "function": {"name": shell, "arguments": args}}]}
                 yield {"finish": "tool_calls"}
                 return
         yield {"role": "assistant", "content": f"summary of {done} ticks"}
         yield {"finish": "stop"}
+
+    # 上一次调用必须真实执行成功：失败、缺失或错配的结果会让测得的开销失真，整次测量判为无效。
+    def _check_result(self, loop: str, messages: list[dict[str, Any]]) -> None:
+        expected = self.pending.pop(loop, None)
+        if expected is None:
+            return
+        last = messages[-1] if messages else {}
+        content = _text(last.get("content"))
+        if last.get("role") != "tool" or last.get("tool_call_id") != expected or "tick-ok" not in content:
+            self.failures.append(f"{expected}: {last.get('role')} {content[:200]}")
 
     # 只统计工具循环内的间隔：上一个响应写完到下一个请求到达。
     def arrived(self, at: float) -> None:
@@ -192,9 +209,15 @@ def _measure(side: Side, mock: _Mock, work: Path, size: _Size, rounds: int, warm
         _ = gateway.loop(warmup, session)
         mock.reset()
         _ = gateway.loop(rounds, session)
+        if mock.failures:
+            raise RuntimeError(f"{size.name} 有 {len(mock.failures)} 次工具调用没有成功结果：\n" + "\n".join(mock.failures[:5]))
         return [gap * 1000 for gap in mock.gaps]
     finally:
         gateway.close()
+
+
+def _head(root: Path) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _summary(name: str, gaps: list[float]) -> dict[str, float | str | int]:
@@ -222,6 +245,11 @@ def main() -> int:
     mock = _Mock()
     server = _serve(mock)
     try:
+        # 模板固定了插件发行版与窗口：被测提交或参数变了就不能复用，避免混合版本测量。
+        stamp = json.dumps({"head": _head(side.root), "context_window": args.context_window})
+        stamp_path = work / "side/template.stamp"
+        if side.template.exists() and (not stamp_path.exists() or stamp_path.read_text() != stamp):
+            raise SystemExit(f"{work} 里的模板来自别的提交或参数，换一个新的 --work 目录")
         if not side.template.exists():
             _remove(side.state)
             side.state.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +258,7 @@ def main() -> int:
             os.environ.update(environment(side))
             sys.path[:0] = [str(side.root), str(side.root / "sdk/python/src")]
             asyncio.run(install_and_configure(side, context_window=args.context_window))
+            _ = stamp_path.write_text(stamp)
         os.environ.update(environment(side))
 
         # 2. 短会话与长会话各测一次，只有预灌长度不同。

@@ -1666,14 +1666,17 @@ class MessageReader:
                 raise TypeError("Control scan callback must be synchronous")
             return result
 
-    def latest_control(self, source: str, *, through_seq: int) -> Message | None:
-        """读取固定前缀内最后一条同来源 Control，不解码较早的正文。"""
+    def latest_control(self, source: str, *, through_seq: int, action: str | None = None) -> Message | None:
+        """读取固定前缀内最后一条同来源（可限定动作）的 Control，不解码较早的正文。"""
+        sql = ("SELECT * FROM messages WHERE session_key=? AND source=? AND seq<=? "
+               "AND json_extract(body,'$.kind')='control'")
+        values: list[object] = [self._session_id, source, through_seq]
+        if action is not None:
+            # 动作在库内过滤：沿 kind 索引倒序找到第一条匹配即停，不在 Python 里解码其余 Control。
+            sql += " AND json_extract(body,'$.action')=?"
+            values.append(action)
         with self._log._read():
-            row = self._log._connection.execute(
-                "SELECT * FROM messages WHERE session_key=? AND source=? AND seq<=? "
-                "AND json_extract(body,'$.kind')='control' ORDER BY seq DESC LIMIT 1",
-                (self._session_id, source, through_seq),
-            ).fetchone()
+            row = self._log._connection.execute(sql + " ORDER BY seq DESC LIMIT 1", values).fetchone()
             return None if row is None else self._log._decode(row)
 
     def scan(

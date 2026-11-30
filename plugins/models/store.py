@@ -1304,6 +1304,8 @@ class ModelsStore:
 
     def close(self) -> None:
         """关闭写连接并释放宿主锁；在途事务先完成。"""
+        if self.composition is not None:
+            self.composition.close()
         with self._write_lock:
             if self._write_connection is not None:
                 self._write_connection.close()

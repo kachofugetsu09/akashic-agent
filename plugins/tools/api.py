@@ -150,16 +150,9 @@ class _CallHistory:
         return await run_file_io(lambda: self._reader.inputs(through_seq=self._through_seq))
 
     async def latest_control(self, source: str, action: str) -> Message | None:
-        def read() -> Message | None:
-            seq = self._reader.scan_controls(
-                lambda controls: max((seq for seq, control in controls if control.action == action), default=None),
-                source=source, after_seq=-1, through_seq=self._through_seq,
-            )
-            if seq is None:
-                return None
-            found = self._reader.read(after_seq=seq - 1, through_seq=seq, limit=1)
-            return found[0] if found else None
-        return await run_file_io(read)
+        return await run_file_io(
+            lambda: self._reader.latest_control(source, through_seq=self._through_seq, action=action),
+        )
 
 
 def display_tool(metadata: Mapping[str, object]) -> ToolDisplay:
