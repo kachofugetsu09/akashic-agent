@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -18,6 +18,7 @@ from plugins.ledger.contract import (
     ToolCall,
     ToolResult,
 )
+from plugins.turn_projection.contract import open_turn_start
 from plugins.tools.contract import (
     BoundTool as BoundTool,
     CallSource as CallSource,
@@ -133,23 +134,6 @@ class MessageReply:
         if not isinstance(body, ToolResult) or body.call_ref != self.call_ref:
             raise ValueError("工具结果不属于原调用")
         return Result(body.outcome, body.parts)
-
-
-def open_turn_start(reader: MessageReader, source: str, call_seq: int) -> int:
-    """返回调用来源 open Turn 之前的最后闭合边界；与 TurnProjection 的闭合规则一致。"""
-    # 1. 终态 Output 闭合它之前的 Turn；调用消息自身不参与。
-    finished = reader.latest_finished_output_seq(source, after_seq=-1, through_seq=call_seq - 1)
-    start = -1 if finished is None else finished
-
-    # 2. 之后的 abandon 把边界推进到它覆盖的 through_seq。
-    def advance(controls: Iterable[tuple[int, Control]]) -> int:
-        boundary = start
-        for _, control in controls:
-            if control.action == "abandon":
-                boundary = max(boundary, control.through_seq)
-        return boundary
-
-    return reader.scan_controls(advance, source=source, after_seq=start, through_seq=call_seq)
 
 
 class _CallHistory:

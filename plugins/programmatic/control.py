@@ -25,7 +25,7 @@ from plugins.delivery.contract import (
 )
 
 from .contract import (SessionIdParams, AdmitParams, SendParams, PauseParams, ResumeParams, ResultParams)
-from .result import TURN_PROJECTION, TurnProjection, read_result, read_result_snapshot
+from .result import TURN_PROJECTION, TurnProjection, input_tail, read_result, read_result_snapshot
 
 
 PARAMS: dict[str, type[BaseModel]] = {
@@ -47,12 +47,13 @@ def resolve_completed_output(
     reader: MessageReader, projection: TurnProjection, input_id: str,
 ) -> str | None:
     """Resolve one completed Output from a read-only Session prefix."""
-    messages = reader.snapshot()
-    target = next((message for message in messages if message.message_id == input_id), None)
+    target = reader.get(input_id)
     if target is None or target.source != "programmatic" or not isinstance(target.body, Input):
         return None
+    messages, after = input_tail(reader, (target,))
     turn = next(
-        (turn for turn in projection.project(messages, target.source) if input_id in turn.message_ids),
+        (turn for turn in projection.project(messages, target.source, after_seq=after)
+         if input_id in turn.message_ids),
         None,
     )
     if turn is None or turn.status != "complete":
@@ -89,22 +90,24 @@ class Programmatic:
         projection = self.ctx.require(TURN_PROJECTION)
         # 1. 纯只读快照只解释已经提交的 Input，不消费连接状态。
         def read(reader: MessageReader) -> tuple[int, tuple[tuple[str, str], ...]]:
-            messages = reader.snapshot()
-            turns = projection.project(messages, source)
+            head = reader.head(source=source)
             # 连接先登记 reservation，再提交 Input；这段等待不代表消息损坏。
-            committed_inputs = {message.message_id for message in messages
-                                if message.source == source and isinstance(message.body, Input)}
+            committed = tuple(message for message in (reader.get(input_id) for input_id in input_ids)
+                              if message is not None and message.source == source
+                              and isinstance(message.body, Input))
+            if not committed:
+                return head, ()
+            messages, after = input_tail(reader, committed)
+            turns = projection.project(messages, source, after_seq=after)
             ended: list[tuple[str, str]] = []
-            for input_id in input_ids:
-                if input_id not in committed_inputs:
-                    continue
+            for input_id in (message.message_id for message in committed):
                 result = read_result_snapshot(reader, input_id, projection, messages, turns)
                 status = result["status"]
                 if not isinstance(status, str):
                     raise TypeError("programmatic result status 必须是字符串")
                 if status != "open":
                     ended.append((input_id, status))
-            return reader.head(source=source), tuple(ended)
+            return head, tuple(ended)
         # 2. 读取期间可能恢复同一 Input；旧前缀不能结束后来建立的回传通道。
         head, ended = await reader.read_async(read)
         # 3. 无结束项时水位照记，读期间新写入交给下次增量判定；否则快速工具循环里 head 总在前移，每轮都会全量重读。

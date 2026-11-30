@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from agent.plugin_composition import ServiceKey
-from plugins.ledger.contract import CallRef, Message
+from plugins.ledger.contract import CallRef, Control, Message, MessageReader
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,3 +63,21 @@ def post_commit_effect(metadata: Mapping[str, object] | None) -> PostCommitEffec
         if raw_post_commit is not None:
             return PostCommitEffect(raw_post_commit)
     return PostCommitEffect.ALLOW
+
+
+# seq 所在 open Turn 之前的最后闭合边界，与 TurnProjection 的闭合规则一致。
+# 从这里读尾部并以它为 after_seq 投影，得到的 Turn 与完整前缀投影相同，读量与会话总长无关。
+def open_turn_start(reader: MessageReader, source: str, seq: int) -> int:
+    # 1. 终态 Output 闭合它之前的 Turn；seq 处的消息自身不参与。
+    finished = reader.latest_finished_output_seq(source, after_seq=-1, through_seq=seq - 1)
+    start = -1 if finished is None else finished
+
+    # 2. 之后的 abandon 把边界推进到它覆盖的 through_seq。
+    def advance(controls: Iterable[tuple[int, Control]]) -> int:
+        boundary = start
+        for _, control in controls:
+            if control.action == "abandon":
+                boundary = max(boundary, control.through_seq)
+        return boundary
+
+    return reader.scan_controls(advance, source=source, after_seq=start, through_seq=seq)
