@@ -1,5 +1,5 @@
 import { Menu } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAssistantName } from "./assistant-name";
 import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { useExitPresence } from "./presence";
@@ -55,6 +55,27 @@ export const CompactNavigation = memo(function CompactNavigation(props: DesktopS
     return () => reportShellOverlay(false);
   }, [overlayOpen]);
 
+  // 抽屉内侧栏只随业务 props 变：开关抽屉不该让侧栏和已挂出的数百行会话同步重渲染，
+  // 否则点遮罩关闭当帧要跑完整棵导航树（#2311）。
+  const sidebar = useMemo(() => <DesktopSidebar
+    {...props}
+    initialSessionRows={COMPACT_INITIAL_SESSION_ROWS}
+    groups={navigationGroups ? {
+      ...navigationGroups,
+      startChat: (ref) => closeThen(() => navigationGroups.startChat(ref)),
+      onOpenForm: (request) => {
+        formAfterClose.current = request;
+        setOpen(false);
+      },
+    } : undefined}
+    destination={props.destination ? { ...props.destination, open: (sessionId) => closeThen(() => props.destination?.open(sessionId)) } : undefined}
+    onOpenDestinationForm={(form) => afterClose(() => setDestinationForm(form))}
+    onSelectSession={(sessionId) => closeThen(() => props.onSelectSession(sessionId))}
+    onNewChat={() => closeThen(props.onNewChat)}
+    onOpenPanels={afterClose}
+    onRailAction={afterClose}
+  />, [props, navigationGroups, closeThen, afterClose]);
+
   return <>
     <button ref={triggerRef} className="compact-navigation-trigger" type="button" data-alert={panelAlert || undefined}
       aria-label={panelAlert ? "打开导航，插件面板有提醒" : "打开导航"} onClick={() => {
@@ -100,24 +121,7 @@ export const CompactNavigation = memo(function CompactNavigation(props: DesktopS
         }}
       >
         <DialogTitle className="sr-only">{assistantName} 导航</DialogTitle>
-        <DesktopSidebar
-          {...props}
-          initialSessionRows={COMPACT_INITIAL_SESSION_ROWS}
-          groups={navigationGroups ? {
-            ...navigationGroups,
-            startChat: (ref) => closeThen(() => navigationGroups.startChat(ref)),
-            onOpenForm: (request) => {
-              formAfterClose.current = request;
-              setOpen(false);
-            },
-          } : undefined}
-          destination={props.destination ? { ...props.destination, open: (sessionId) => closeThen(() => props.destination?.open(sessionId)) } : undefined}
-          onOpenDestinationForm={(form) => afterClose(() => setDestinationForm(form))}
-          onSelectSession={(sessionId) => closeThen(() => props.onSelectSession(sessionId))}
-          onNewChat={() => closeThen(props.onNewChat)}
-          onOpenPanels={afterClose}
-          onRailAction={afterClose}
-        />
+        {sidebar}
       </DialogContent> : null}
     </Dialog>
     {destinationForm && props.destination?.source ? <DestinationFormDialog source={props.destination.source} form={destinationForm}
