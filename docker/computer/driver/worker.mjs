@@ -362,16 +362,45 @@ parentPort.on("message", (message) => {
       .run(message.context, () => run(message))
       .then(
         (content) => parentPort.postMessage({ kind: "result", content }),
-        (error) =>
+        async (error) => {
+          const text = error.stack ?? String(error);
           parentPort.postMessage({
             kind: "result",
             content: output,
-            error: error.stack ?? String(error),
+            error: text + await scriptHint(text).catch(() => ""),
             scriptError: error.scriptError === true,
-          }),
+          });
+        },
       );
   }
 });
+let apiOwners;
+// 线上失败多是按 Playwright 习惯调错对象或沿用旧绑定；错误本身不说该用哪个 API，补一句可执行的纠正。
+async function scriptHint(text) {
+  // 1. 成员名到声明它的 API 类型，来自随驱动发布的 API 清单。
+  apiOwners ??= JSON.parse(await readFile(new URL("./api-matrix.json", import.meta.url), "utf8"))
+    .members.reduce((owners, { api }) => {
+      const [type, member] = api.split(".");
+      owners.set(member, [...(owners.get(member) ?? []), type]);
+      return owners;
+    }, new Map());
+  // 2. 按错误形态给出唯一提示。
+  const missing = /([\w$]+) is not a function/.exec(text)?.[1];
+  if (missing === "fetch")
+    return "\nHint: the REPL has no fetch; run it in the page with tab.playwright.evaluate(() => fetch(...)).";
+  if (missing) {
+    const owners = apiOwners.get(missing);
+    return owners
+      ? `\nHint: ${missing} is declared on ${owners.join(", ")}; tab.goto/url/screenshot/close are on Tab, waitForLoadState/locator/getByRole on tab.playwright. Check which object you called it on.`
+      : `\nHint: ${missing} is not in the documented API; read browser.documentation() for the available methods.`;
+  }
+  if (/Cannot read properties of (undefined|null)/.test(text))
+    return "\nHint: a value from an earlier call or lookup is missing; re-read browser.tabs.list() and check it before use.";
+  const declared = /Identifier '([\w$]+)' has already been declared/.exec(text)?.[1];
+  if (declared)
+    return `\nHint: top-level const/let persist across calls; use var ${declared}, a new name, or reset: true.`;
+  return "";
+}
 async function run(message) {
   context = message.context;
   output = [];
