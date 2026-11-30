@@ -1806,12 +1806,14 @@ class MessageReader:
         missing = tuple(identity for identity in identities if identity not in resolved)
         if missing:
             with log._read():
+                # CROSS JOIN 固定从缺失 ID 出发走主键；按 session_key 驱动会逐行读遍整个 Session。
                 rows = log._connection.execute(
-                    "SELECT m.id,ma.ordinal,a.* FROM messages m "
+                    "SELECT m.id,ma.ordinal,a.* FROM json_each(?) j "
+                    "CROSS JOIN messages m ON m.id=j.value "
                     "LEFT JOIN message_attachments ma ON ma.message_id=m.id "
                     "LEFT JOIN attachments a ON a.artifact_id=ma.artifact_id "
-                    "WHERE m.session_key=? AND m.id IN (SELECT value FROM json_each(?)) "
-                    "ORDER BY m.seq,ma.ordinal", (self._session_id, json.dumps(missing)),
+                    "WHERE m.session_key=? "
+                    "ORDER BY m.seq,ma.ordinal", (json.dumps(missing), self._session_id),
                 ).fetchall()
             refs: dict[str, list[AttachmentRef]] = {}
             for row in rows:

@@ -203,6 +203,7 @@ class _BoundChat:
         self._max_attempts = None if max_attempts is None else max(1, max_attempts)
         self._generation_timeout = generation_timeout
         self._request_encodings: dict[int, tuple[object, bytes]] = {}
+        self._compositions: set[asyncio.Task[None]] = set()
 
     @property
     def descriptor(self) -> BoundModelDescriptor:
@@ -219,7 +220,7 @@ class _BoundChat:
         digest = _request_digest(request, self._request_encodings)
         if request.request_key is None:
             # 无 key 调用是独立效果身份：单次尝试记账，不共享回执也不占用重试预算。
-            return await self._composed(request, await self._attempts(
+            return self._composed(request, await self._attempts(
                 request, f"anonymous:{secrets.token_hex(8)}", digest, budget=1
             ))
         request_key = request.request_key
@@ -257,23 +258,30 @@ class _BoundChat:
         else:
             if not shared.done():
                 shared.set_result(result)
-            return await self._composed(request, result)
+            return self._composed(request, result)
         finally:
             live_runs.pop(run_key, None)
 
-    # 成功调用记下各部分份额；纯估算加一次小写入，失败只记日志，不影响回答。
-    async def _composed(self, request: ModelRequest, response: LLMResponse) -> LLMResponse:
+    # 构成只供用量面板回看：估算与落盘放到后台，不占模型输出到工具执行之间的关键路径。
+    def _composed(self, request: ModelRequest, response: LLMResponse) -> LLMResponse:
         log, call_id = self._store.composition, response.call_record_id
         if log is None or call_id is None:
             return response
-        try:
-            parts = measure(request)
-            log_timing("model.compose.measured", operation_id=call_id)
-            await run_file_io(lambda: log.put(call_id, parts))
-            log_timing("model.compose.put", operation_id=call_id)
-        except (sqlite3.Error, OSError, ValueError, TypeError):
-            logger.warning("context composition record failed call=%s", call_id, exc_info=True)
+        task = asyncio.create_task(run_file_io(lambda: log.put(call_id, measure(request))))
+        self._compositions.add(task)
+        task.add_done_callback(self._composition_done)
         return response
+
+    # 写失败只少一轮构成，记日志即可；取消发生在进程退出时。
+    def _composition_done(self, task: asyncio.Task[None]) -> None:
+        self._compositions.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if isinstance(error, (sqlite3.Error, OSError, ValueError, TypeError)):
+            logger.warning("context composition record failed", exc_info=error)
+        elif error is not None:
+            logger.error("context composition record crashed", exc_info=error)
 
     def key_recovery(self, request_key: str) -> str:
         """同 key 最近耐久记录的恢复裁决，Models 独占分类、调用方只消费决定：
