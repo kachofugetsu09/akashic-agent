@@ -151,6 +151,25 @@ def orphaned_adoption_ids(
     return frozenset(orphans)
 
 
+# 重新安装孤立历史条目的身份时撤下该条目：新安装的 cache 会让它不再"孤立"，
+# 留着就会因指针与旧记录不符阻断下次启动。只动这一条，CAS 防并发改写。
+def release_orphaned_adoption(workspace: Path, plugins_home: Path, plugin_id: str) -> bool:
+    selection = PluginSelection(workspace)
+    if not selection.path.exists():
+        return False
+    current = selection.read()
+    adoption = selection.adoption()
+    if current is None or adoption is None:
+        return False
+    if plugin_id not in orphaned_adoption_ids(workspace, plugins_home, adoption):
+        return False
+    _ = selection.commit(
+        tuple(selection.components(current)), expected_ref=current,
+        distribution_adoption=adoption_without(adoption, plugin_id), replace_adoption=True,
+    )
+    return True
+
+
 def _adopted_distribution_roots(
     workspace: Path, plugins_home: Path, record: Mapping[str, object], *, preparing: bool,
     replacing_distribution: bool = False,
