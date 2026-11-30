@@ -584,35 +584,66 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
         if done.returncode != 0:
             raise RuntimeError(done.stderr.strip() or "plugin-uninstall 失败")
         return _await_removed(ctx, package.plugin_id)
-    root = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True).root
-    _ = set_plugin_choice(ctx.workspace, package.plugin_id, enabled=False, distribution=root)
+    dist = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True)
+    distribution_owned = any(
+        f"{source.plugin_name}@{source.marketplace}" == package.plugin_id
+        for source in dist.sources
+    )
+    _ = set_plugin_choice(ctx.workspace, package.plugin_id, enabled=False, distribution=dist.root)
     selection = PluginSelection(ctx.workspace)
     reference = selection.read()
     if reference is not None:
         current_components = selection.components(reference)
         kept = tuple(ref for ref in current_components
                      if selection.read_input(ref)["plugin_id"] != package.plugin_id)
-        current_adoption = selection.adoption()
-        updated_adoption = adoption_without(current_adoption, package.plugin_id)
-        if len(kept) != len(current_components) or updated_adoption != current_adoption:
-            _ = selection.commit(
-                kept,
-                expected_ref=reference,
-                distribution_adoption=updated_adoption,
-                replace_adoption=True,
-            )
+        if distribution_owned:
+            if len(kept) != len(current_components):
+                _ = selection.commit(kept, expected_ref=reference)
+        else:
+            current_adoption = selection.adoption()
+            updated_adoption = adoption_without(current_adoption, package.plugin_id)
+            if len(kept) != len(current_components) or updated_adoption != current_adoption:
+                _ = selection.commit(
+                    kept,
+                    expected_ref=reference,
+                    distribution_adoption=updated_adoption,
+                    replace_adoption=True,
+                )
+    if distribution_owned:
+        return Outcome(package.name, "removed", "发行版内置插件已停用，数据目录已保留")
     _ = finalize_uninstall_plugin(package.plugin_id, workspace=ctx.workspace, plugins_home=plugins_root())
     return Outcome(package.name, "removed", "数据目录已保留")
 
 
 # scoped 时只在 ctx 这个来源的包里找，不会因为同名卸掉别的来源的包。
 def remove_many(ctx: Context, names: list[str], *, scoped: bool = False) -> list[Outcome]:
-    packages = read_state(ctx.workspace, ctx.repo).packages
-    installed = {item.name: item for item in packages
+    state = read_state(ctx.workspace, ctx.repo)
+    installed = {item.name: item for item in state.packages
                  if not scoped or item.plugin_id.partition("@")[2] == ctx.marketplace}
+    # 已被当前发行版退役的历史归属包（artifact 被 ignored_installed_roots 忽略，不会出现在 state.packages）：
+    # 允许按精确插件名或 ID 走 remove_one 清理归属条目与 cache。
+    retired_legacy: dict[str, InstalledPackage] = {}
+    dist_info = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True)
+    for legacy_id in dist_info.legacy_ids:
+        if legacy_id in state.provided:
+            continue
+        legacy_name, _, legacy_market = legacy_id.partition("@")
+        if scoped and legacy_market != ctx.marketplace:
+            continue
+        pkg = InstalledPackage(
+            plugin_id=legacy_id,
+            name=legacy_name,
+            version="?",
+            source="legacy",
+            head="",
+            selected=False,
+            retired=True,
+        )
+        retired_legacy[legacy_name] = pkg
+        retired_legacy[legacy_id] = pkg
     outcomes: list[Outcome] = []
     for name in names:
-        package = installed.get(name)
+        package = installed.get(name) or retired_legacy.get(name)
         if package is None or package.source == "core":
             outcomes.append(Outcome(name, "failed", "未安装，或是发行版内置插件"))
             continue
