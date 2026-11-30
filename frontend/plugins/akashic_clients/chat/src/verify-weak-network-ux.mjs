@@ -247,6 +247,7 @@ const groupPluginCode = `
 export default {
   slots: {
     "navigation.groups": {
+      // boundary-ok: 验收夹具自己扮演分组插件，宿主代码不认识这个名字
       dimension: "project",
       label: "项目",
       load: async () => [
