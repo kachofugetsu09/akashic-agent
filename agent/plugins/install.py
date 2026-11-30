@@ -22,7 +22,9 @@ from agent.plugins.python_environment import (
     ENVIRONMENT_FILE, INPROCESS_KEY, OfflineWheels, PythonEnvironments, inprocess_runtime,
 )
 from agent.plugins.reload_journal import ReloadJournal
-from agent.plugins.distribution_sources import distribution_plugin_sources, read_distribution_adoption
+from agent.plugins.distribution_sources import (
+    distribution_plugin_sources, orphaned_adoption_ids, read_distribution_adoption,
+)
 from agent.plugins.extra_repo import git_env, is_official_repo, same_origin as same_origin
 from agent.plugins.source_resolver import ResolvedPluginSource
 from agent.plugins.files import sync_directory
@@ -215,6 +217,7 @@ def install_git_plugin(
             reserved_ids=reserved_ids,
             takeover=takeover,
             source=source,
+            plugins_home=home,
         )
         # 只有实例运行中的在线调用方要求拒绝；离线安装放行，新迁移由下次启动的 runner 执行。
         # 首装窗口里并入了起点时，安装没有提交就还原：失败的尝试不能替以后的版本宣告“无须迁移”。
@@ -296,13 +299,15 @@ def _reject_takeover(
     reserved_ids: frozenset[str],
     takeover: frozenset[str],
     source: str,
+    plugins_home: Path,
 ) -> None:
-    # 1. 汇总调用方保留的身份、历史归属凭证里的身份和发行版当前自带的身份。
+    # 1. 汇总调用方保留的身份、历史归属凭证里的身份和发行版当前自带的身份；孤立历史条目不再保留身份。
     reserved = set(reserved_ids)
     adoption = read_distribution_adoption(workspace)
     adopted: set[str] = set()
     if adoption is not None:
         adopted.update(row["plugin_id"] for row in cast(tuple[Mapping[str, str], ...], adoption["entries"]))
+        adopted -= orphaned_adoption_ids(workspace, plugins_home, adoption)
     reserved.update(adopted)
     receipt_path = workspace / "runtime/distribution-install.json"
     receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else None
