@@ -26,6 +26,19 @@ curl -fsSL https://raw.githubusercontent.com/kachofugetsu09/akashic-agent/main/s
 
 Akashic 的 Shell 和文件工具直接在这台机器上以你的身份运行（和你自己在终端里操作一样），浏览器等重活在容器里。
 
+### Windows（WSL2）
+
+Windows 用户请通过 **WSL2**（推荐 Ubuntu 24.04）运行：
+
+1. 在 WSL2 的 `/etc/wsl.conf` 中确认开启 systemd（改完在 Windows 端执行 `wsl --shutdown` 重启一次生效）：
+   ```ini
+   [boot]
+   systemd=true
+   ```
+2. 在 WSL2 发行版内安装由 systemd 管理的 **Docker Engine**（需提供 `docker.service`，不要仅用 Docker Desktop 的 WSL2 集成），并准备好 `git`、`python3` 与 `mise`，随后按上方 Linux 安装命令执行即可。
+3. **读写 Windows 文件**：Shell 与文件工具运行在 WSL2 宿主内，可通过 `/mnt/c`、`/mnt/d` 等路径直接操作 Windows 宿主机文件；默认发布端口下可在 Windows 浏览器打开 `http://localhost:2236`（如更改过 `AKASHIC_PORT` 或关闭了 WSL 端口转发，请按实际地址访问）。
+4. **网络代理**：若 Windows 侧使用 Clash / mihomo 等代理（尤其是 `networkingMode=mirrored` + TUN 模式），安装与容器运行期的代理配置见[使用手册 · 网络代理（含 WSL2）](./docs/user-guide.md#网络代理含-wsl2)。
+
 ## 第一次打开
 
 1. **设置密码**：页面会让你设置一个自己的密码，至少 10 个字符。以后在其他设备上登录时使用。

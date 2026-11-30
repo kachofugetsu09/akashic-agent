@@ -592,7 +592,8 @@ def _tls_context() -> ssl.SSLContext:
 
 def _health_status(url: str, timeout_seconds: float) -> int:
     # 客户端只由本次请求持有；取消等待后，线程仍能关闭自己的连接。
-    with httpx.Client(verify=_tls_context()) as client:
+    # 探活目标始终是本机 workload 容器内网地址，禁用环境代理避免被 HTTP_PROXY 劫持为 502。
+    with httpx.Client(verify=_tls_context(), trust_env=False) as client:
         return client.get(url, timeout=timeout_seconds).status_code
 
 
