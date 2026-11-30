@@ -23,7 +23,7 @@ from agent.plugins.python_environment import (
 )
 from agent.plugins.reload_journal import ReloadJournal
 from agent.plugins.distribution_sources import (
-    distribution_plugin_sources, orphaned_adoption_ids, read_distribution_adoption,
+    distribution_plugin_sources, orphaned_adoption_ids, read_distribution_adoption, release_orphaned_adoption,
 )
 from agent.plugins.extra_repo import git_env, is_official_repo, same_origin as same_origin
 from agent.plugins.source_resolver import ResolvedPluginSource
@@ -219,6 +219,9 @@ def install_git_plugin(
             source=source,
             plugins_home=home,
         )
+        # 部署清单的显式接管由发布器统一改写归属；普通安装在写 cache 前撤下同身份的孤立历史条目。
+        if f"{plugin_name}@{marketplace}" not in takeover:
+            _ = release_orphaned_adoption(workspace, home, f"{plugin_name}@{marketplace}")
         # 只有实例运行中的在线调用方要求拒绝；离线安装放行，新迁移由下次启动的 runner 执行。
         # 首装窗口里并入了起点时，安装没有提交就还原：失败的尝试不能替以后的版本宣告“无须迁移”。
         adopted = (_reject_pending_migrations(workspace, clone_root, plugin_name, marketplace, cache_root / plugin_name)
