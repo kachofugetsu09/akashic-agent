@@ -672,7 +672,7 @@ async def apply(ctx: Context) -> None:
                 return None
             soft_due = True
         state = records()
-        parent = await run_file_io(lambda: state.head(snapshot[0].session_id))
+        parent = await run_file_io(lambda: current_head(state, snapshot[0].session_id))
         ctx_reader = ctx.require(MESSAGE_CATALOG).reader(snapshot[0].session_id)
         current_summary = materials.get("summary")
         if current_summary is not None and not isinstance(current_summary, Mapping):
