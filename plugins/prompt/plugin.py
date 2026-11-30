@@ -25,7 +25,7 @@ desc = "每次请求读取人格与行为规则，附带已接纳输入的时间
 workspace_files = ("memory/VEDA.md",)
 
 
-inject = (MATERIALS,)
+inject = (MATERIALS, RUNTIME_CATALOG)
 
 
 async def apply(ctx: Context) -> None:

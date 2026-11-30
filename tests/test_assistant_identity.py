@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -31,8 +32,12 @@ def _copy_plugins(repo_root: Path, dest: Path, names: tuple[str, ...]) -> None:
         shutil.copytree(
             repo_root / "plugins" / name,
             dest / name,
-            ignore=shutil.ignore_patterns("__pycache__"),
+            ignore=shutil.ignore_patterns("__pycache__", "web_module.js", "web_module.css"),
         )
+    # Clean checkout / Python CI runs without npm build; provide minimal valid web_module.js stub.
+    stub = dest / "assistant_identity" / "web_module.js"
+    if (dest / "assistant_identity").exists():
+        stub.write_text("export function activate() {}\n", encoding="utf-8")
 
 
 async def _wait_active(ops, request_id: str) -> None:
@@ -114,6 +119,23 @@ async def test_assistant_identity_self_cli_ui_and_prompt(tmp_path: Path) -> None
         async with root.context.require(MATERIALS_V4).bind() as view:
             materials = await view.prepare((), "akashic")
         assert "Masuko" in str(materials["system_prompt"])
+
+        # During reload gap (assistant_identity temporarily absent while updating=True), prompt must not fail with UNDECLARED_SERVICE and keeps last name.
+        saved_provider = root._providers.pop(ASSISTANT_IDENTITY, None)
+        saved_operation = host._operation
+        try:
+            host._operation = SimpleNamespace(task=SimpleNamespace(done=lambda: False))  # type: ignore[assignment]
+            async with root.context.require(MATERIALS_V4).bind() as view:
+                gap_materials = await view.prepare((), "akashic")
+            assert "当前显示名称：Masuko" in str(gap_materials["system_prompt"])
+            host._operation = None
+            async with root.context.require(MATERIALS_V4).bind() as view:
+                stopped_materials = await view.prepare((), "akashic")
+            assert "当前显示名称：Akashic" in str(stopped_materials["system_prompt"])
+        finally:
+            if saved_provider is not None:
+                root._providers[ASSISTANT_IDENTITY] = saved_provider
+            host._operation = saved_operation
 
         # During reload gap (brandings cleared while updating=True), UI keeps last published name instead of flashing Akashic.
         ui_registry: Any = root.context.require(UI)
