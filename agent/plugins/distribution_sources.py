@@ -169,6 +169,9 @@ def _adopted_distribution_roots(
         base = plugins_home / "cache" / marketplace / name
         if any(path.is_symlink() for path in (plugins_home / "cache", base.parent, base)):
             raise SelectionConflictError(f"历史归属 cache 路径包含链接: {plugin_id}")
+        # 已由早期卸载删除整个 cache 且不在当前选择中的孤立历史条目：不再阻断后续校验。
+        if not preparing and plugin_id not in selected and not base.exists():
+            continue
         # stable 必须等于 latest，下面的 manifest 读取即是唯一目标的内容校验。
         pointers = read_pointers(base, validate_content=False)
         if (pointers is None or pointers.stable != pointers.latest
