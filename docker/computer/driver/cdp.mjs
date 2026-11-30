@@ -368,7 +368,8 @@ export class BrowserBackend extends EventEmitter {
     const owner = tab.created ?? tab.claimed;
     if (!context || owner?.session_id !== context.session_id)
       throw new Error(
-        "Claim this tab in the current Session before closing or marking it",
+        "Claim this tab in the current Session before closing or marking it: "
+          + "find it in await browser.user.openTabs() and pass that object to browser.user.claimTab()",
       );
   }
   async call(method, params = {}, context) {
