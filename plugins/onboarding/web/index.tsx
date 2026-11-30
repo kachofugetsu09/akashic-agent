@@ -390,13 +390,13 @@ function Heading({eyebrow, title, lead}: {eyebrow?: string; title: string; lead:
   </header>;
 }
 
-function Abilities({catalog, statuses, chosen, toggle}: PhaseProps) {
+function Abilities({assistantName, catalog, statuses, chosen, toggle}: PhaseProps) {
   const optional = catalog.groups.filter(isAbility);
   const pending = optional.filter(group => chosen.has(group.key) && !groupReady(catalog, statuses, group.key)).length;
   return <>
     <Heading eyebrow="可选 · 随时可改" title="还想让它做什么？" lead="每一项都来自一个已安装的插件。打开的项接下来做简单设置，没打开的不会打扰你。" />
     <div className="onboarding-abilities">
-      {optional.map(group => <AbilityCard key={group.key} group={group} on={chosen.has(group.key)}
+      {optional.map(group => <AbilityCard key={group.key} group={group} assistantName={assistantName} on={chosen.has(group.key)}
         done={groupReady(catalog, statuses, group.key)} blocked={blockedReason(catalog, statuses, group.key)} toggle={() => toggle(group.key)} />)}
     </div>
     <p className="onboarding-note">{pending ? `接下来还有 ${pending} 个小设置。` : "不需要再设置什么了。"}安装新插件后，这里会自动多出对应的一项。</p>
@@ -412,7 +412,7 @@ function blockedReason(catalog: Catalog, statuses: Statuses, key: string): strin
   return step ? statuses[step.id]?.reason ?? "" : "";
 }
 
-function AbilityCard({group, on, done, blocked, toggle}: {group: Group; on: boolean; done: boolean; blocked: string; toggle: () => void}) {
+function AbilityCard({group, assistantName, on, done, blocked, toggle}: {group: Group; assistantName: string; on: boolean; done: boolean; blocked: string; toggle: () => void}) {
   const id = `onboarding-ability-${group.key}`;
   return <article className={`onboarding-ability${on || done ? " is-on" : ""}`}>
     <h3 id={id}>{group.pitch || group.title}</h3>
@@ -422,7 +422,7 @@ function AbilityCard({group, on, done, blocked, toggle}: {group: Group; on: bool
     {group.caution && !done && <p className="onboarding-caution">{group.caution}</p>}
     {blocked && <p className="onboarding-blocked">{blocked}</p>}
     {(on || done) && group.preview.length > 0 && <div className="onboarding-preview" aria-label="示例">
-      {group.preview.map((line, i) => <div key={i}><span>{line.speaker}</span><p>{line.text}</p></div>)}
+      {group.preview.map((line, i) => <div key={i}><span>{line.speaker === "助手" ? assistantName : line.speaker}</span><p>{line.text}</p></div>)}
     </div>}
   </article>;
 }

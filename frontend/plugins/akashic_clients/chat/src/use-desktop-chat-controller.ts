@@ -1,7 +1,6 @@
 import { useHistoryWindow } from "./history-window";
 import { mergeTimelineMessages, readMessageLogFrame, type ReplyActivity, type TimelineMessage, type TimelineReply } from "./message-timeline";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import { setAssistantName } from "./assistant-name";
 import { createUuid, createUuidV7 } from "./browser-uuid.ts";
 import type { ChatMessage } from "./chat-message";
 import type { ComposerFile } from "./desktop-composer";
@@ -850,7 +849,6 @@ export function useDesktopChatController() {
         try {
           const next = await fetchChatJson<unknown>("/api/shell/state", { signal: controller.signal }).then(webShellState);
           setShellState(next);
-          if (next.assistantName) setAssistantName(next.assistantName);
           shellStateFreshAtRef.current = Date.now();
           if (initialCommitRef.current === null && next.commit) initialCommitRef.current = next.commit;
           if (pageBuildOutdated(next)) {

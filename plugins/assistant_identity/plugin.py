@@ -1,6 +1,7 @@
 """助手显示身份接入点：支持设置表单与 Self-CLI 改名，并向 UI、Prompt 与其他插件广播。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from importlib import import_module
 from uuid import uuid4
 
@@ -57,6 +58,17 @@ class _Identity:
         return self._config.expose_on_login
 
 
+def normalize_identity_values(raw: Mapping[str, object]) -> dict[str, object]:
+    """Settings 与 Self-CLI 共享字段规范化：字面默认名也清除显式覆盖。"""
+    payload = dict(raw)
+    if "name" in payload and payload["name"] is not None:
+        if not isinstance(payload["name"], str):
+            raise ValueError("助手名称必须是字符串")
+        stripped = payload["name"].strip()
+        payload["name"] = "" if stripped == DEFAULT_ASSISTANT_NAME else stripped
+    return payload
+
+
 async def apply(ctx: Context) -> None:
     config = Config.model_validate(ctx.config)
     _ = await ctx.provide(ASSISTANT_IDENTITY, _Identity(config))
@@ -102,13 +114,16 @@ async def apply(ctx: Context) -> None:
                 )
             current = await settings.read()
             expected_input = str(current["input_ref"])
-            payload: dict[str, object] = {}
+            raw_payload: dict[str, object] = {}
             if "name" in req.args:
-                raw_name = str(req.args["name"]).strip()
-                payload["name"] = "" if raw_name == DEFAULT_ASSISTANT_NAME else raw_name
+                raw_payload["name"] = str(req.args["name"])
             if "expose_on_login" in req.args:
-                payload["expose_on_login"] = bool(req.args["expose_on_login"])
-            request_id = uuid4().hex
+                raw_payload["expose_on_login"] = bool(req.args["expose_on_login"])
+            try:
+                payload = normalize_identity_values(raw_payload)
+            except ValueError as error:
+                return OperationResult(False, str(error), error_code="invalid")
+            request_id = req.request_id or uuid4().hex
             try:
                 data = await settings.save(request_id, expected_input, payload)
             except ValidationError as error:
@@ -116,9 +131,13 @@ async def apply(ctx: Context) -> None:
                 return OperationResult(False, str(detail), error_code="invalid")
             except ValueError as error:
                 return OperationResult(False, str(error), error_code="invalid")
-            next_name = payload["name"] if "name" in payload else config.name
+            next_name = str(payload["name"]) if "name" in payload else config.name
             shown_name = next_name or DEFAULT_ASSISTANT_NAME
-            return OperationResult(True, f"助手名称已提交为「{shown_name}」", data=data)
+            return OperationResult(
+                True,
+                f"助手名称已提交为「{shown_name}」，后台生效中（request_id={request_id}；可用 identity receipt 查询生效状态）",
+                data=data,
+            )
 
         async def receipt(req: OperationRequest) -> OperationResult:
             try:

@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import shutil
+from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
 
 from agent.plugin_composition.config_input import save_config
 from agent.plugins.manager import PluginManager
+from plugins.akashic_clients.chat_api import create_chat_app
+from plugins.akashic_clients.channel import WebChatChannel
 from plugins.assistant_identity.contract import ASSISTANT_IDENTITY, DEFAULT_ASSISTANT_NAME
+from plugins.assistant_identity.plugin import normalize_identity_values
 from plugins.context.contract import MATERIALS_V4
 from plugins.operations.contract import OPERATIONS_V1
 from plugins.prompt.text import build_identity
@@ -32,13 +37,13 @@ def _copy_plugins(repo_root: Path, dest: Path, names: tuple[str, ...]) -> None:
 
 async def _wait_active(ops, request_id: str) -> None:
     last: dict[str, object] = {}
-    for _ in range(50):
+    for attempt in range(50):
         await asyncio.sleep(0.1)
         receipt = await ops.invoke(
             ["identity", "receipt", "--request_id", request_id],
             actor="agent",
             session_id="s1",
-            request_id=f"poll-{request_id}",
+            request_id=f"poll-{request_id}-{attempt}",
         )
         assert receipt.ok is True
         last = dict(receipt.data)
@@ -84,15 +89,17 @@ async def test_assistant_identity_self_cli_ui_and_prompt(tmp_path: Path) -> None
         bad = await ops.invoke(["identity", "set", "--name", "bad\nname"], actor="agent", session_id="s1", request_id="r2")
         assert bad.ok is False
 
-        # Agent renames via self CLI and triggers hot reload across UI & Prompt.
+        # Agent renames via self CLI; operation request_id is propagated as config request_id.
         updated = await ops.invoke(
             ["identity", "set", "--name", "Masuko", "--expose_on_login", "true"],
             actor="agent",
             session_id="s1",
-            request_id="r3",
+            request_id="req-masuko-1",
         )
         assert updated.ok is True
+        assert "后台生效中" in updated.summary
         request_id = str(updated.data["request_id"])
+        assert request_id == "req-masuko-1"
         await _wait_active(ops, request_id)
 
         assert root.context.require(ASSISTANT_IDENTITY).name() == "Masuko"
@@ -108,9 +115,23 @@ async def test_assistant_identity_self_cli_ui_and_prompt(tmp_path: Path) -> None
             materials = await view.prepare((), "akashic")
         assert "Masuko" in str(materials["system_prompt"])
 
-        # Empty name resets back to default Akashic.
+        # During reload gap (brandings cleared while updating=True), UI keeps last published name instead of flashing Akashic.
+        ui_registry: Any = root.context.require(UI)
+        saved_brandings = dict(ui_registry._brandings)
+        orig_is_updating = ui_registry._is_updating
+        try:
+            ui_registry._brandings.clear()
+            ui_registry._is_updating = lambda: True
+            assert ui_registry.branding().assistant_name == "Masuko"
+            ui_registry._is_updating = lambda: False
+            assert ui_registry.branding().assistant_name == DEFAULT_ASSISTANT_NAME
+        finally:
+            ui_registry._brandings.update(saved_brandings)
+            ui_registry._is_updating = orig_is_updating
+
+        # Literal "Akashic" and empty string both clear explicit override back to default.
         reset = await ops.invoke(
-            ["identity", "set", "--name", ""],
+            ["identity", "set", "--name", "Akashic"],
             actor="agent",
             session_id="s1",
             request_id="r5",
@@ -123,6 +144,41 @@ async def test_assistant_identity_self_cli_ui_and_prompt(tmp_path: Path) -> None
         await host.terminate_all()
 
 
+def test_normalize_identity_values_clears_default_literal() -> None:
+    assert normalize_identity_values({"name": "  Akashic  "}) == {"name": ""}
+    assert normalize_identity_values({"name": "  小汐 "}) == {"name": "小汐"}
+    assert normalize_identity_values({"expose_on_login": True}) == {"expose_on_login": True}
+
+
+def test_public_shell_state_never_exposes_assistant_name(tmp_path: Path) -> None:
+    class _FakeWebUi:
+        async def bootstrap(self) -> bytes:
+            return b"{}"
+
+        async def state(self) -> dict[str, str | bool]:
+            return {"snapshotId": "s1", "catalogId": "0" * 64, "assistantName": "SecretName", "updating": False}
+
+        async def module_asset(self, plugin_id: str, sha256: str) -> str:
+            raise KeyError(plugin_id)
+
+    @asynccontextmanager
+    async def _message_scope():
+        yield object()
+
+    app = create_chat_app(
+        workspace=tmp_path,
+        channel=WebChatChannel(),
+        web_ui_provider=_FakeWebUi(),
+        message_scope=_message_scope,
+    )
+    client = TestClient(app)
+    resp = client.get("/api/shell/state")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "assistantName" not in payload
+    assert payload["chatReady"] is True
+
+
 def test_build_identity_includes_custom_name(tmp_path: Path) -> None:
     default_text = build_identity(workspace=tmp_path)
     assert "当前显示名称：Akashic" in default_text
@@ -132,7 +188,7 @@ def test_build_identity_includes_custom_name(tmp_path: Path) -> None:
     assert "覆盖默认名称「Akashic」" in custom_text
 
 
-def test_web_auth_login_branding_preserves_username_and_respects_toggle(tmp_path: Path) -> None:
+def test_web_auth_login_branding_preserves_username_and_escapes_script(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     auth = OwnerAuth(tmp_path / "web-auth")
     auth.ensure()
@@ -154,3 +210,15 @@ def test_web_auth_login_branding_preserves_username_and_respects_toggle(tmp_path
     assert "这台 Masuko 只对主人开放。" in custom_html
     assert 'value="akashic"' in custom_html
     assert "~/.local/bin/akashic-release login" in custom_html
+
+    # Turning off expose_on_login reverts login page back to Akashic.
+    exposed[0] = None
+    reverted_html = client.get("/_auth/login").text
+    assert "<title>登录 · Akashic</title>" in reverted_html
+    assert "Masuko" not in reverted_html
+
+    # Names containing HTML comment/script breakers must be escaped in both HTML & inline JS.
+    exposed[0] = "<!--<script>alert(1)</script>"
+    injected_html = client.get("/_auth/login").text
+    assert "<!--<script>" not in injected_html
+    assert "\\u003c!--\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in injected_html

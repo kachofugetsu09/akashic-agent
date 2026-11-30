@@ -148,7 +148,7 @@ class BrowserCatalogSession implements WebHostSession {
     if (!isRecord(state)
       || typeof state.snapshotId !== "string"
       || typeof state.catalogId !== "string" || typeof state.updating !== "boolean") throw new Error("界面状态格式无效");
-    if (typeof state.assistantName === "string") {
+    if (!state.updating && typeof state.assistantName === "string") {
       this.branding.set(state.assistantName);
     }
     // 当前 UI 目录由实际贡献方决定，管理操作进行中不使未变目录失效。
@@ -756,6 +756,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   // 核对进行中又来了触发（如关闭设置）：当前这次可能读的是旧目录，结束后补查一次。
   let pending = false;
   let timer: number | undefined;
+  let idleTimer: number | undefined;
   let attempts = 0;
   let sawChange = false;
   const notice = document.createElement("div");
@@ -774,7 +775,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     retry.textContent = signIn ? "重新登录" : "重新核对";
     if (!notice.isConnected) document.body.prepend(notice);
   };
-  const check = async (): Promise<void> => {
+  const check = async (silent = false): Promise<void> => {
     if (closed) return;
     if (checking) { pending = true; return; }
     checking = true;
@@ -803,8 +804,9 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
       if (closed) return;
       if (error instanceof WebHostUnauthorizedError) {
         window.clearInterval(timer);
+        window.clearInterval(idleTimer);
         show(error.message, true);
-      } else {
+      } else if (!silent) {
         show(error instanceof Error ? error.message : String(error));
       }
     }
@@ -822,6 +824,12 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     }, 500);
   };
   const focus = (): void => { void check(); };
+  // 持续聚焦的标签页也需要在后台（例如 Agent 通过 self CLI 改名）完成换代后同步名称与目录。
+  idleTimer = window.setInterval(() => {
+    if (!closed && !unauthorized && timer === undefined && document.visibilityState === "visible") {
+      void check(true);
+    }
+  }, 4000);
   retry.onclick = () => {
     if (unauthorized) {
       window.location.assign(loginRedirectUrl());
@@ -836,7 +844,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   window.addEventListener("focus", focus);
   document.addEventListener("visibilitychange", focus);
   return {close: once(() => {
-    closed = true; window.clearInterval(timer); notice.remove();
+    closed = true; window.clearInterval(timer); window.clearInterval(idleTimer); notice.remove();
     stopSubmitted(); stopReveal();
     window.removeEventListener("focus", focus);
     document.removeEventListener("visibilitychange", focus);

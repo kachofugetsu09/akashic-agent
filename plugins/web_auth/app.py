@@ -69,7 +69,7 @@ def _apply_branding(html: str, assistant_name: str) -> str:
         return html
     safe = html_escape.escape(assistant_name, quote=False)
     def js_str(text: str) -> str:
-        return json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
+        return json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     for old, new in (
         ("<title>登录 · Akashic</title>", f"<title>登录 · {safe}</title>"),
         ('<div class="brand"><i></i>Akashic</div>', f'<div class="brand"><i></i>{safe}</div>'),

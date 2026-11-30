@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from plugins.ui.contract import Configuration
 
-from .plugin import SETTINGS
+from .plugin import SETTINGS, normalize_identity_values
 
 inject = (SETTINGS,)
 
@@ -29,7 +29,8 @@ def register(app: FastAPI, context: object) -> None:
     @app.post("/api/dashboard/assistant_identity/config")
     async def save_config(request: ConfigRequest):
         try:
-            return await settings().save(request.request_id, request.expected_input, request.values)
+            payload = normalize_identity_values(request.values)
+            return await settings().save(request.request_id, request.expected_input, payload)
         except ValidationError as error:
             raise HTTPException(422, error.errors(include_input=False, include_url=False, include_context=False)) from error
         except ValueError as error:

@@ -78,13 +78,24 @@ class Ui:
         self._routes = routes
         self._entries: dict[str, Registration] = {}
         self._brandings: dict[str, tuple[Context, UiBranding]] = {}
+        self._last_branding: UiBranding | None = None
         # bootstrap 字节只随目录或 generation 变化；每次请求重编码 1MB JSON 会占住事件循环。
         self._bootstrap_cache: tuple[tuple[str, str, str], bytes] | None = None
+
+    def _is_updating(self) -> bool:
+        with self._ctx.borrow(RUNTIME_CATALOG) as read_catalog:
+            if read_catalog is None:
+                return False
+            return bool(read_catalog(self._ctx).get("updating"))
 
     def branding(self) -> UiBranding:
         for _, (owner_ctx, value) in reversed(list(self._brandings.items())):
             if owner_ctx.fiber.state is FiberState.ACTIVE:
+                self._last_branding = value
                 return value
+        if self._last_branding is not None and self._is_updating():
+            return self._last_branding
+        self._last_branding = None
         return UiBranding()
 
     async def register_branding(

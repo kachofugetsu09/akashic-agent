@@ -244,7 +244,6 @@ def create_chat_app(
             ready = False
         return {"status": "ready" if ready else "unavailable",
                 "configured": True, "chatReady": ready,
-                "assistantName": await current_assistant_name(),
                 "build": await current_chat_build(static_dir),
                 "commit": await current_runtime_commit()}
 

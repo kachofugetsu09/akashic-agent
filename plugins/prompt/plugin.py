@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import cast
 
 from agent.plugin_composition import Context
+from agent.plugin_composition.runtime_catalog import RUNTIME_CATALOG
 from plugins.assistant_identity.contract import ASSISTANT_IDENTITY, DEFAULT_ASSISTANT_NAME
 from plugins.ledger.contract import Input, Message, json_value
 from plugins.context.contract import (
@@ -36,10 +37,20 @@ async def apply(ctx: Context) -> None:
     veda_path = ctx.workspace_file("memory/VEDA.md")
     behavior_rules = build_behavior_rules()
     cached: list[tuple[tuple[tuple[int, int, int] | None, str], str]] = []
+    last_assistant_name: list[str] = []
 
     def current_name() -> str:
         with ctx.borrow(ASSISTANT_IDENTITY) as identity:
-            return identity.name() if identity is not None else DEFAULT_ASSISTANT_NAME
+            if identity is not None:
+                resolved = identity.name()
+                last_assistant_name[:] = [resolved]
+                return resolved
+        if last_assistant_name:
+            with ctx.borrow(RUNTIME_CATALOG) as read_catalog:
+                if read_catalog is not None and bool(read_catalog(ctx).get("updating")):
+                    return last_assistant_name[0]
+        last_assistant_name.clear()
+        return DEFAULT_ASSISTANT_NAME
 
     def persona(assistant_name: str) -> str:
         try:
