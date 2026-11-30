@@ -89,7 +89,7 @@ from agent.plugins.manifest import (
     workspace_plugin_data_dir,
 )
 from agent.plugins.bundles import plugin_choices, preset_plugin_ids, set_plugin_choice
-from agent.plugins.distribution_sources import DistributionSources
+from agent.plugins.distribution_sources import DistributionSources, adoption_without
 from agent.plugins.dependency_paths import DependencyEnvironmentError, dependency_paths, root_environment, site_packages
 from agent.plugins.python_environment import PythonEnvironments
 from agent.plugins.reload_journal import (
@@ -1447,6 +1447,7 @@ class PluginManager:
             plugin_id,
             expected_ref=expected_ref,
             accepted=accepted,
+            clear_adoption=not distribution_owned,
         )
         for generation in tuple(self._draining_generations.get(plugin_id, ())):
             await self._dispose_generation(generation, state="retired")
@@ -2220,6 +2221,7 @@ class PluginManager:
     async def _deactivate_plugin(
         self, plugin_id: str, *, expected_ref: str | None = None,
         accepted: asyncio.Future[dict[str, object]] | None = None,
+        clear_adoption: bool = False,
     ) -> dict[str, object]:
         """Remove one generation from the selection and the same live Root."""
         active = self._active_generations.get(plugin_id)
@@ -2227,7 +2229,16 @@ class PluginManager:
             expected_ref = self._selection.read()
         components = self._selection_for_plugin(expected_ref, plugin_id, None)
         operation = self._check_operation_commit()
-        selection_ref = self._selection.commit(components, expected_ref=expected_ref)
+        if clear_adoption:
+            updated_adoption = adoption_without(self._selection.adoption(), plugin_id)
+            selection_ref = self._selection.commit(
+                components,
+                expected_ref=expected_ref,
+                distribution_adoption=updated_adoption,
+                replace_adoption=True,
+            )
+        else:
+            selection_ref = self._selection.commit(components, expected_ref=expected_ref)
         operation.committed = selection_ref
         if accepted is not None and not accepted.done():
             accepted.set_result({

@@ -17,7 +17,7 @@ from agent.plugin_composition import load_endpoint_plan
 from agent.plugins.artifacts import read_pointers, resolve_pointer
 from agent.plugins.bundles import absorbed_plugin_ids, composition_rows, set_plugin_choice
 from agent.plugins.extra_repo import Source, all_sources, git_env, is_official_repo, official_marketplace
-from agent.plugins.distribution_sources import distribution_sources
+from agent.plugins.distribution_sources import adoption_without, distribution_sources
 from agent.plugins.install import (
     PluginInstallResult,
     finalize_uninstall_plugin,
@@ -589,10 +589,18 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
     selection = PluginSelection(ctx.workspace)
     reference = selection.read()
     if reference is not None:
-        kept = tuple(ref for ref in selection.components(reference)
+        current_components = selection.components(reference)
+        kept = tuple(ref for ref in current_components
                      if selection.read_input(ref)["plugin_id"] != package.plugin_id)
-        if len(kept) != len(selection.components(reference)):
-            _ = selection.commit(kept, expected_ref=reference)
+        current_adoption = selection.adoption()
+        updated_adoption = adoption_without(current_adoption, package.plugin_id)
+        if len(kept) != len(current_components) or updated_adoption != current_adoption:
+            _ = selection.commit(
+                kept,
+                expected_ref=reference,
+                distribution_adoption=updated_adoption,
+                replace_adoption=True,
+            )
     _ = finalize_uninstall_plugin(package.plugin_id, workspace=ctx.workspace, plugins_home=plugins_root())
     return Outcome(package.name, "removed", "数据目录已保留")
 
