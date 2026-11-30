@@ -155,6 +155,8 @@ def orphaned_adoption_ids(
 # 留着就会因指针与旧记录不符阻断下次启动。只动这一条，CAS 防并发改写。
 def release_orphaned_adoption(workspace: Path, plugins_home: Path, plugin_id: str) -> bool:
     selection = PluginSelection(workspace)
+    if not selection.path.exists():
+        return False
     current = selection.read()
     adoption = selection.adoption()
     if current is None or adoption is None:
