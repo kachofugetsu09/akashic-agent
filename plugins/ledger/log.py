@@ -1545,6 +1545,21 @@ class MessageReader:
             ).fetchone()
             return None if row is None else self._log._decode(row)
 
+    # 前缀里全部 Input（按 seq）：逐来源走 kind 索引，只解码 Input，不扫其余正文。
+    def inputs(self, *, through_seq: int) -> tuple[Message, ...]:
+        with self._log._read(snapshot=False):
+            rows = self._log._connection.execute(
+                "WITH RECURSIVE names(source) AS ("
+                "SELECT (SELECT source FROM messages WHERE session_key=?1 ORDER BY source LIMIT 1) "
+                "UNION ALL SELECT (SELECT source FROM messages WHERE session_key=?1 AND source>names.source "
+                "ORDER BY source LIMIT 1) FROM names WHERE names.source IS NOT NULL) "
+                "SELECT m.* FROM names CROSS JOIN messages m ON m.session_key=?1 AND m.source=names.source "
+                "AND json_extract(m.body,'$.kind')='input' AND m.seq<=?2 "
+                "WHERE names.source IS NOT NULL ORDER BY m.seq",
+                (self._session_id, through_seq),
+            ).fetchall()
+            return tuple(self._log._decode(row) for row in rows)
+
     def message_ids(self) -> tuple[str, ...]:
         """按 seq 列出本 Session 全部消息身份；在调用者的读面内执行，不解码正文。"""
         with self._log._read() as connection:

@@ -12,7 +12,6 @@ from plugins.ledger.contract import (
     CallRef,
     ContentPart,
     Control,
-    Input,
     Message,
     Output,
     ToolCall,
@@ -148,10 +147,7 @@ class _CallHistory:
         return message if message is not None and message.seq <= self._through_seq else None
 
     async def inputs(self) -> tuple[Message, ...]:
-        return await run_file_io(lambda: self._reader.scan(
-            lambda messages: tuple(item for item in messages if isinstance(item.body, Input)),
-            through_seq=self._through_seq,
-        ))
+        return await run_file_io(lambda: self._reader.inputs(through_seq=self._through_seq))
 
     async def latest_control(self, source: str, action: str) -> Message | None:
         def read() -> Message | None:
