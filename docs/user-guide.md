@@ -82,10 +82,10 @@ Akashic 的记忆怎么记、怎么查、怎么改，见[记忆手册](../_handb
 
 ## 网络代理（含 WSL2）
 
-需要通过代理访问外网（例如 WSL2 `mirrored` 搭配宿主机 mihomo / Clash TUN）时：
+需要通过代理访问外网（例如 WSL2 `mirrored` 搭配宿主机 mihomo / Clash TUN）时，注意区分不同执行位置能连到的代理地址：
 
-- **安装阶段**：在运行安装命令的终端里设置 `HTTP_PROXY` / `HTTPS_PROXY`（如 `http://127.0.0.1:7890`），并确保 Docker daemon 已配置同样的代理。求取扩展包与依赖时会使用宿主网络并自动透传终端里的代理变量。
-- **运行阶段**：`akashic-core` 运行在 Docker bridge 网络内，容器里的 `127.0.0.1` 指向容器自身。需要容器走代理时，在 `~/.config/akashic-container/runtime.env` 中配置可从容器访问的代理地址（例如开启代理的局域网监听或把宿主网桥端口中继到本机代理）：
+- **安装阶段**：在运行安装命令的终端里设置 `HTTP_PROXY` / `HTTPS_PROXY`（如本机 `http://127.0.0.1:7890`），并确保 Docker daemon 已配置可拉取镜像的代理。求取扩展包与依赖时会使用 `--network host` 容器并透传终端里的代理变量（若使用 Docker Desktop，需确认其已开启 host networking 且容器可达该代理地址）。
+- **运行阶段**：`akashic-core` 运行在 Docker bridge 网络内，容器里的 `127.0.0.1` 指向容器自身。需要容器走代理时，在 `~/.config/akashic-container/runtime.env` 中配置**从 Core 容器内实测可达**的代理地址（例如开启代理的局域网监听或把宿主网桥端口中继到本机代理；以下 `172.17.0.1:17890` 仅为示例）：
 
 ```bash
 HTTP_PROXY=http://172.17.0.1:17890
@@ -93,4 +93,4 @@ HTTPS_PROXY=http://172.17.0.1:17890
 NO_PROXY=127.0.0.1,localhost,::1,172.17.0.1
 ```
 
-改完后重启 `akashic-core` 即可生效。内部 workload 容器的健康探活会自动忽略代理环境变量。
+改完后重启 `akashic-core` 即可生效。Core 自身健康检查与内部 workload 容器探活均已禁用环境代理，不会受 `HTTP_PROXY` 影响。

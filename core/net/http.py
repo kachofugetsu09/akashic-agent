@@ -335,6 +335,7 @@ class SharedHttpResources:
         )
         local_client = httpx.AsyncClient(
             verify=ssl_context,
+            trust_env=False,
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
         self._clients = [external_client, local_client]

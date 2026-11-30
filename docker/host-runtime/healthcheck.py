@@ -30,8 +30,10 @@ def main() -> None:
     os.kill(pid, 0)
 
     # 2. Exercise the public Web Shell proxy rather than only checking a PID.
+    #    固定探测本机回环地址，显式禁用环境代理避免被 HTTP_PROXY 劫持导致误判 unhealthy。
     port = int(os.environ.get("AKASHIC_WEB_PORT", "2236"))
-    with urllib.request.urlopen(
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(
         f"http://127.0.0.1:{port}/api/chat/health",
         timeout=3,
     ) as response:

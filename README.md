@@ -36,7 +36,7 @@ Windows 用户请通过 **WSL2**（推荐 Ubuntu 24.04）运行：
    systemd=true
    ```
 2. 在 WSL2 中准备好 **Docker**（Linux 原生 `docker` 或 Docker Desktop 的 WSL2 集成）、`git`、`python3` 与 `mise`，随后按上方 Linux 安装命令执行即可。
-3. **读写 Windows 文件**：Shell 与文件工具运行在 WSL2 宿主内，可通过 `/mnt/c`、`/mnt/d` 等路径直接操作 Windows 宿主机文件；网页在 Windows 浏览器打开 `http://localhost:2236` 即可访问。
+3. **读写 Windows 文件**：Shell 与文件工具运行在 WSL2 宿主内，可通过 `/mnt/c`、`/mnt/d` 等路径直接操作 Windows 宿主机文件；默认发布端口下可在 Windows 浏览器打开 `http://localhost:2236`（如更改过 `AKASHIC_PORT` 或关闭了 WSL 端口转发，请按实际地址访问）。
 4. **网络代理**：若 Windows 侧使用 Clash / mihomo 等代理（尤其是 `networkingMode=mirrored` + TUN 模式），安装与容器运行期的代理配置见[使用手册 · 网络代理（含 WSL2）](./docs/user-guide.md#网络代理含-wsl2)。
 
 ## 第一次打开

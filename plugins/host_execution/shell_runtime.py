@@ -290,7 +290,7 @@ def _write_snapshot(shell: ResolvedShell, key: _SnapshotKey, env: dict[str, str]
     #    编译前先清掉 zsh 默认内置 alias（如 run-help=man），避免解析同名函数定义时触发语法错误。
     if shell.kind is ShellKind.ZSH:
         _ = subprocess.run(
-            [str(shell.path), "-fc", f"unalias -m '*' 2>/dev/null; zcompile {shlex.quote(str(target))}"],
+            [str(shell.path), "-fc", f"builtin unalias -m '*' 2>/dev/null || true; zcompile {shlex.quote(str(target))}"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=_SNAPSHOT_TIMEOUT_S, check=False,
         )
@@ -305,8 +305,8 @@ def _assemble_snapshot(shell: ResolvedShell, parts: dict[str, bytes], env: Mappi
     if shell.kind is ShellKind.ZSH:
         lines.extend(f"setopt {name} 2>/dev/null" for name in options.split() if name not in _ZSH_SKIP_OPTIONS)
         # 清掉新进程默认自带的 alias（如 run-help=man），防止后续函数定义被 alias 展开成语法错误；
-        # 有效 alias 会在紧随其后的 aliases 段完整还原。
-        lines.append("unalias -m '*' 2>/dev/null")
+        # 普通与全局 alias 会在紧随其后的 aliases 段还原（无匹配时 || true 避免退出码为 1）。
+        lines.append("builtin unalias -m '*' 2>/dev/null || true")
     else:
         lines.append(options)
         lines.append("shopt -s expand_aliases")
