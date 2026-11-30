@@ -89,7 +89,7 @@ class MessageReply:
         # 尾部从同来源最近闭合边界开始，与完整前缀投影出的 open Turn 相同。
         after = open_turn_start(self.reader, message.source, message.seq)
         tail = self.reader.committed_snapshot(through_seq=message.seq, after_seq=after)
-        return CallSource(self.call_ref, tuple(tail), _CallHistory(self.reader, message.seq))
+        return CallSource(self.call_ref, tuple(tail), _CallHistory(self.reader, message.seq), after)
 
     def check(self, state: OwnerStore) -> None:
         state.check_access(self.reader, self.writer)

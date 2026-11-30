@@ -76,6 +76,8 @@ class CallSource:
     call_ref: CallRef
     messages: tuple[Message, ...]
     history: CallHistory
+    # messages 之前的闭合边界；投影尾部时作为 after_seq 传入，Turn.after_seq 才与完整前缀一致。
+    after_seq: int = -1
 
     @property
     def effect_key(self) -> str:
