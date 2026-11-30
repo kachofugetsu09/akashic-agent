@@ -69,6 +69,7 @@ core = [
     "sources", "conversation", "reply", "reply_program", "react", "prompt", "compaction",
     "programmatic", "tools", "tool_search", "host_execution", "workloads", "managed_processes",
     "working_directory", "shell", "files", "jobs", "models", "openai_compatible", "ui",
+    "assistant_identity",
     "akashic_clients", "shell_ui", "conversation_ui", "web_auth", "onboarding", "plugin_settings",
     "assets", "gateway", "channels", "delivery", "delivery_policy", "akashic_sender",
     "plugin_update", "skills", "commands", "operations", "self_cli", "chat_ops", "mcp", "codemode", "runtime_inspection",

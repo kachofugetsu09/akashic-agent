@@ -27,6 +27,7 @@ from plugins.ui.contract import (
     WEB_UI,
     Configuration,
     DashboardBinding,
+    UiBranding,
     WebModuleDescriptor,
     WebUiCatalog,
 )
@@ -76,8 +77,36 @@ class Ui:
         self._ctx = ctx
         self._routes = routes
         self._entries: dict[str, Registration] = {}
+        self._brandings: dict[str, tuple[Context, UiBranding]] = {}
         # bootstrap 字节只随目录或 generation 变化；每次请求重编码 1MB JSON 会占住事件循环。
-        self._bootstrap_cache: tuple[tuple[str, str], bytes] | None = None
+        self._bootstrap_cache: tuple[tuple[str, str, str], bytes] | None = None
+
+    def branding(self) -> UiBranding:
+        for _, (owner_ctx, value) in reversed(list(self._brandings.items())):
+            if owner_ctx.fiber.state is FiberState.ACTIVE:
+                return value
+        return UiBranding()
+
+    async def register_branding(
+        self, ctx: Context, *, assistant_name: str, expose_on_login: bool = False,
+    ) -> Effect:
+        if ctx.root_instance_token is not self._ctx.root_instance_token or ctx.require(UI) is not self:
+            raise ValueError("UI branding 注册不能跨 composition Root")
+        clean = assistant_name.strip() or "Akashic"
+        registration_id = uuid4().hex
+        value = UiBranding(assistant_name=clean, expose_on_login=bool(expose_on_login))
+
+        def setup() -> Callable[[], None]:
+            self._brandings[registration_id] = (ctx, value)
+            self._bootstrap_cache = None
+
+            def cleanup() -> None:
+                self._brandings.pop(registration_id, None)
+                self._bootstrap_cache = None
+
+            return cleanup
+
+        return await ctx.effect(setup, label="ui.branding")
 
     def register_configuration(
         self, app: FastAPI, context: RequestContext,
@@ -241,10 +270,13 @@ class Ui:
             self._ctx.require_runtime_identity(WEB_UI, self)
             # catalog 只含已激活并初始化的贡献；无关管理操作不关闭读取。
             catalog = self.catalog()
-            key = (catalog.identity, self._ctx.generation_id)
+            branding = self.branding()
+            key = (catalog.identity, self._ctx.generation_id, branding.assistant_name)
             if self._bootstrap_cache is not None and self._bootstrap_cache[0] == key:
                 return self._bootstrap_cache[1]
-            payload = encode_web_ui_bootstrap(catalog, self._ctx.generation_id)
+            payload = encode_web_ui_bootstrap(
+                catalog, self._ctx.generation_id, assistant_name=branding.assistant_name,
+            )
             self._bootstrap_cache = (key, payload)
             return payload
 
@@ -252,6 +284,7 @@ class Ui:
         async with self._ctx.runtime_scope():
             self._ctx.require_runtime_identity(WEB_UI, self)
             return {"snapshotId": self._ctx.generation_id, "catalogId": self.catalog().identity,
+                    "assistantName": self.branding().assistant_name,
                     "updating": bool(self._ctx.require(RUNTIME_CATALOG)(self._ctx)["updating"])}
 
     async def module_asset(self, plugin_id: str, sha256: str) -> str:
@@ -290,8 +323,13 @@ def _path(root: Path, relative_path: str, suffix: str) -> Path:
 
 
 async def apply(ctx: Context) -> None:
-    app = create_dashboard_app(ctx.runtime.plugin_dir / "static/dashboard")
+    registry_ref: list[Ui] = []
+    app = create_dashboard_app(
+        ctx.runtime.plugin_dir / "static/dashboard",
+        branding=lambda: registry_ref[0].branding() if registry_ref else UiBranding(),
+    )
     registry = Ui(ctx, tuple(app.routes))
+    registry_ref.append(registry)
     app.add_middleware(LiveDashboardMiddleware, context=ctx, registry=registry)
     await ctx.provide(UI, registry, binding_contributors=registry.contributors)
     await ctx.provide(WEB_UI, registry, binding_contributors=registry.contributors)

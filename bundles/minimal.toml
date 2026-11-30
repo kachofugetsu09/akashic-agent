@@ -69,6 +69,10 @@ disabled = true
 plugin = "ui@release"
 disabled = true
 
+[rows."assistant_identity"]
+plugin = "assistant_identity@release"
+disabled = true
+
 [rows."shell-ui"]
 plugin = "shell-ui@release"
 disabled = true

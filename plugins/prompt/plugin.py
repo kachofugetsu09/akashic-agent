@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import cast
 
 from agent.plugin_composition import Context
+from plugins.assistant_identity.contract import ASSISTANT_IDENTITY, DEFAULT_ASSISTANT_NAME
 from plugins.ledger.contract import Input, Message, json_value
 from plugins.context.contract import (
     MATERIALS_V4 as MATERIALS,
@@ -31,26 +32,32 @@ async def apply(ctx: Context) -> None:
     initialize_veda_if_missing(ctx.runtime.workspace)
     await ctx.inject((DOCUMENTS,), publish_documents, name="documents")
 
-    # 路径与固定段落在本 generation 内解析一次；人格文本按文件签名缓存，热更新随 apply 重建。
+    # 路径与固定段落在本 generation 内解析一次；人格文本按文件签名与当前显示名称缓存，改名后下轮立即生效。
     veda_path = ctx.workspace_file("memory/VEDA.md")
-    fixed = (build_identity(workspace=ctx.runtime.workspace), build_behavior_rules())
-    cached: list[tuple[tuple[int, int, int] | None, str]] = []
+    behavior_rules = build_behavior_rules()
+    cached: list[tuple[tuple[tuple[int, int, int] | None, str], str]] = []
 
-    def persona() -> str:
+    def current_name() -> str:
+        with ctx.borrow(ASSISTANT_IDENTITY) as identity:
+            return identity.name() if identity is not None else DEFAULT_ASSISTANT_NAME
+
+    def persona(assistant_name: str) -> str:
         try:
             stat = veda_path.stat()
             signature: tuple[int, int, int] | None = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
         except FileNotFoundError:
             signature = None
-        if cached and cached[0][0] == signature and signature is not None:
+        cache_key = (signature, assistant_name)
+        if cached and cached[0][0] == cache_key and signature is not None:
             return cached[0][1]
-        text = "\n\n".join((read_veda_file(veda_path), *fixed))
-        cached[:] = [(signature, text)]
+        identity_block = build_identity(workspace=ctx.runtime.workspace, assistant_name=assistant_name)
+        text = "\n\n".join((read_veda_file(veda_path), identity_block, behavior_rules))
+        cached[:] = [(cache_key, text)]
         return text
 
     async def prepare(snapshot: tuple[Message, ...], source: str) -> Mapping[str, object]:
         # 1. 文件是人格唯一真源；签名变化时重读，已返回字符串在本次请求中保持不变。
-        prompt = persona()
+        prompt = persona(current_name())
         values: dict[str, object] = {"architecture": platform.machine()}
         latest = next((item for item in reversed(snapshot)
                        if item.source == source and isinstance(item.body, Input)), None)

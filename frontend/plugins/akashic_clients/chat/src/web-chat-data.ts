@@ -1,5 +1,6 @@
 import { readTimelineMessage, type TimelineMessage } from "./message-timeline.ts";
 import type { ComposerFile } from "./desktop-composer";
+import { assistantName } from "./assistant-name";
 
 export interface SessionRow {
   key: string;
@@ -29,6 +30,7 @@ export interface WebShellState {
   status: "needs_setup" | "starting" | "unavailable" | "ready";
   configured: boolean;
   chatReady: boolean;
+  assistantName?: string;
   /** 服务端当前前端的版本；与页面自带的版本不同时页面已过期。 */
   build: string | null;
   /** 服务端当前运行提交；与页面首次连入时不同时说明后端已更新。 */
@@ -51,7 +53,7 @@ export function isAbortError(error: unknown): boolean {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof TypeError && error.message === "Failed to fetch") {
-    return "无法连接 Akashic。请确认服务仍在运行，然后重试。";
+    return `无法连接 ${assistantName()}。请确认服务仍在运行，然后重试。`;
   }
   if (error instanceof DOMException && error.name === "TimeoutError") return "网络太慢，读取超时，请重试。";
   return error instanceof Error ? error.message : String(error);
@@ -295,6 +297,7 @@ export function webShellState(payload: unknown): WebShellState {
     throw new Error("/api/shell/state 返回了无效状态");
   }
   return { status: body.status, configured: body.configured, chatReady: body.chatReady,
+    assistantName: typeof body.assistantName === "string" && body.assistantName.trim() ? body.assistantName.trim() : undefined,
     build: typeof body.build === "string" ? body.build : null,
     commit: typeof body.commit === "string" && body.commit.trim() ? body.commit.trim() : null };
 }

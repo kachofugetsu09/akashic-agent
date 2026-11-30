@@ -1,5 +1,6 @@
 import { Menu } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useAssistantName } from "./assistant-name";
 import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog";
 import { useExitPresence } from "./presence";
 import { DesktopSidebar, type DesktopSidebarProps } from "./desktop-sidebar";
@@ -19,6 +20,7 @@ const COMPACT_INITIAL_SESSION_ROWS = 28;
 
 /** Expose the desktop navigation contract as a modal drawer on narrow viewports. */
 export const CompactNavigation = memo(function CompactNavigation(props: DesktopSidebarProps) {
+  const assistantName = useAssistantName();
   const [open, setOpen] = useState(false);
   const drawer = useExitPresence(open, 260);
   const [formRequest, setFormRequest] = useState<GroupFormRequest | null>(null);
@@ -97,7 +99,7 @@ export const CompactNavigation = memo(function CompactNavigation(props: DesktopS
           returnFocus.current = null;
         }}
       >
-        <DialogTitle className="sr-only">Akashic 导航</DialogTitle>
+        <DialogTitle className="sr-only">{assistantName} 导航</DialogTitle>
         <DesktopSidebar
           {...props}
           initialSessionRows={COMPACT_INITIAL_SESSION_ROWS}

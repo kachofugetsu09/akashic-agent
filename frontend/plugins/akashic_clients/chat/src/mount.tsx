@@ -2,6 +2,7 @@
 import { Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { setAssistantName } from "./assistant-name";
 import { connectHost, setKeyScope, type ChatHandle, type ChatHostLink } from "./chat-host";
 import { observeChatLayout } from "./chat-layout";
 import { exposeChatRuntime } from "./chat-ui-runtime";
@@ -42,6 +43,7 @@ function chatHandle(frame: HTMLElement): ChatHandle {
     setRailActions: setShellRailActions,
     setHeaderActions,
     setWorkbenchIntents,
+    setAssistantName,
     quote(quote) {
       if (typeof quote === "object" && quote !== null) receiveWorkbenchQuote(quote as Record<string, unknown>);
     },

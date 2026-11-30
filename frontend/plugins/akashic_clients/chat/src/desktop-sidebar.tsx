@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useAssistantName } from "./assistant-name";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuTrigger,
@@ -562,6 +563,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
     // 分组已不在的会话也落在这里，同样可以置顶（后端已接受带分组的会话）。
     return row ? [...pinAction({ kind: "session", id: row.id }, false), ...destinationActions(session)] : [];
   }, [pinAction, destinationActions]);
+  const brandName = useAssistantName();
   const railAction = useShellRailActions()[0];
   // 按时间排序时列表按日期分组，"今天/昨天"直接当区标题，不再叠一层"最近会话"。
   const dayGrouped = sessionSort === "activity" || sessionSort === "created";
@@ -590,7 +592,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
         </div> : <div className="chat-sidebar__brand-row">
           <span className="chat-sidebar__brand">
             <span className="chat-sidebar__mark" style={brandMask} aria-hidden="true" />
-            <strong>Akashic</strong>
+            <strong>{brandName}</strong>
           </span>
           {brandActions}
         </div>}

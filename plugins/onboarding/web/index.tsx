@@ -105,7 +105,7 @@ export function activate(ctx: WebHostContextV1): WebUiDisposer {
       // 换代时新模块先激活、旧引导后写续接记录，所以续接要在真正渲染时再看一次。
       const auto = firstRun.pending || hasResume();
       firstRun.pending = false;
-      root.render(<OnboardingSection data={data} navigation={ctx.navigation} renderRoute={renderRoute} close={close} surfaceHost={surfaceHost} auto={auto} />);
+      root.render(<OnboardingSection data={data} navigation={ctx.navigation} branding={ctx.branding} renderRoute={renderRoute} close={close} surfaceHost={surfaceHost} auto={auto} />);
       return () => { root.unmount(); releaseStyle(); surfaceHost.remove(); };
     },
   }));
@@ -158,8 +158,8 @@ function useCatalog(data: WebResource<Snapshot>) {
 }
 
 // 设置里的“新手引导”分节：平时是能力概览，可从这里重走整屏流程；首跑自动进入流程。
-function OnboardingSection({data, navigation, renderRoute, close, surfaceHost, auto}: {
-  data: WebResource<Snapshot>; navigation: Navigation; renderRoute?: RenderSettingsRoute; close?: () => void; surfaceHost: HTMLElement; auto: boolean;
+function OnboardingSection({data, navigation, branding, renderRoute, close, surfaceHost, auto}: {
+  data: WebResource<Snapshot>; navigation: Navigation; branding: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; close?: () => void; surfaceHost: HTMLElement; auto: boolean;
 }) {
   const [running, setRunning] = useState(auto);
   const {catalog, statuses, error, refresh} = useCatalog(data);
@@ -193,13 +193,14 @@ function OnboardingSection({data, navigation, renderRoute, close, surfaceHost, a
         })}
       </ul>}
     </div>
-    {running && <Onboarding data={data} navigation={navigation} renderRoute={renderRoute} exit={exit} surfaceHost={surfaceHost} />}
+    {running && <Onboarding data={data} navigation={navigation} branding={branding} renderRoute={renderRoute} exit={exit} surfaceHost={surfaceHost} />}
   </>;
 }
 
-function Onboarding({data, navigation, renderRoute, exit, surfaceHost}: {
-  data: WebResource<Snapshot>; navigation: Navigation; renderRoute?: RenderSettingsRoute; exit: () => void; surfaceHost: HTMLElement;
+function Onboarding({data, navigation, branding, renderRoute, exit, surfaceHost}: {
+  data: WebResource<Snapshot>; navigation: Navigation; branding: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; exit: () => void; surfaceHost: HTMLElement;
 }) {
+  const assistantName = useSyncExternalStore(branding.subscribe, () => branding.assistantName);
   const {catalog, statuses, chosen, setChosen, error, refresh} = useCatalog(data);
   const [resume] = useState(takeResume);
   const [planned, setPlanned] = useState<Set<string> | null>(() => resume?.planned ? new Set(resume.planned) : null);
@@ -236,12 +237,12 @@ function Onboarding({data, navigation, renderRoute, exit, surfaceHost}: {
   const toggle = (key: string) => setChosen(current => {
     const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next;
   });
-  return createPortal(<Surface onCancel={finish}>
-      <TopBar phases={phases} at={at} onLater={phase.kind === "welcome" || phase.kind === "done" ? undefined : finish} />
+  return createPortal(<Surface assistantName={assistantName} onCancel={finish}>
+      <TopBar assistantName={assistantName} phases={phases} at={at} onLater={phase.kind === "welcome" || phase.kind === "done" ? undefined : finish} />
       <div className="onboarding-scroll">
         <div className="onboarding-column" ref={enterStep} key={`${phase.kind}:${phase.kind === "group" ? phase.key : ""}`}>
           {error && <div className="config-error" role="alert"><p>{error}</p><button type="button" onClick={() => void refresh()}>重试</button></div>}
-          {!catalog ? !error && <p role="status">正在检查已安装的功能…</p> : <PhaseView phase={phase} catalog={catalog} statuses={statuses}
+          {!catalog ? !error && <p role="status">正在检查已安装的功能…</p> : <PhaseView assistantName={assistantName} phase={phase} catalog={catalog} statuses={statuses}
             chosen={chosen ?? new Set()} toggle={toggle} renderRoute={renderRoute} changed={refresh} markDirty={markDirty}
             start={() => move(1)} skipAll={finish} />}
         </div>
@@ -323,18 +324,18 @@ function enterStep(element: HTMLDivElement | null): void {
 }
 
 // 整屏图层：原生模态对话框，压在设置工作区之上；Esc 等同“稍后再说”。
-function Surface({children, onCancel}: {children: React.ReactNode; onCancel: () => void}) {
+function Surface({assistantName, children, onCancel}: {assistantName: string; children: React.ReactNode; onCancel: () => void}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
-  return <dialog ref={ref} className="onboarding-surface" aria-label="Akashic 新手引导"
+  return <dialog ref={ref} className="onboarding-surface" aria-label={`${assistantName} 新手引导`}
     onCancel={event => { event.preventDefault(); onCancel(); }}>{children}</dialog>;
 }
 
-function TopBar({phases, at, onLater}: {phases: Phase[]; at: number; onLater?: () => void}) {
+function TopBar({assistantName, phases, at, onLater}: {assistantName: string; phases: Phase[]; at: number; onLater?: () => void}) {
   const middle = phases.length - 2;
   const showProgress = at > 0 && at < phases.length - 1;
   return <header className="onboarding-top">
-    <span className="onboarding-brand"><i className="onboarding-mark" style={brandMask} aria-hidden="true" /><span>Akashic</span></span>
+    <span className="onboarding-brand"><i className="onboarding-mark" style={brandMask} aria-hidden="true" /><span>{assistantName}</span></span>
     {showProgress ? <div className="onboarding-progress" role="progressbar" aria-label="引导进度" aria-valuemin={1} aria-valuemax={middle} aria-valuenow={at}>
       {Array.from({length: middle}, (_, i) => <i key={i} className={i + 1 < at ? "is-done" : i + 1 === at ? "is-now" : ""} />)}
     </div> : <span />}
@@ -343,14 +344,14 @@ function TopBar({phases, at, onLater}: {phases: Phase[]; at: number; onLater?: (
 }
 
 interface PhaseProps {
-  phase: Phase; catalog: Catalog; statuses: Statuses; chosen: ReadonlySet<string>; toggle: (key: string) => void;
+  assistantName: string; phase: Phase; catalog: Catalog; statuses: Statuses; chosen: ReadonlySet<string>; toggle: (key: string) => void;
   renderRoute?: RenderSettingsRoute; changed: () => void; markDirty: (route: string, value: boolean) => void;
   start: () => void; skipAll: () => void;
 }
 
 function PhaseView(props: PhaseProps) {
   const {phase, catalog} = props;
-  if (phase.kind === "welcome") return <Welcome catalog={catalog} statuses={props.statuses} start={props.start} skip={props.skipAll} />;
+  if (phase.kind === "welcome") return <Welcome assistantName={props.assistantName} catalog={catalog} statuses={props.statuses} start={props.start} skip={props.skipAll} />;
   if (phase.kind === "abilities") return <Abilities {...props} />;
   if (phase.kind === "done") return <Done catalog={catalog} statuses={props.statuses} chosen={props.chosen} />;
   const group = catalog.groups.find(item => item.key === phase.key);
@@ -359,13 +360,13 @@ function PhaseView(props: PhaseProps) {
     renderRoute={props.renderRoute} changed={props.changed} markDirty={props.markDirty} />;
 }
 
-function Welcome({catalog, statuses, start, skip}: {catalog: Catalog; statuses: Statuses; start: () => void; skip: () => void}) {
+function Welcome({assistantName, catalog, statuses, start, skip}: {assistantName: string; catalog: Catalog; statuses: Statuses; start: () => void; skip: () => void}) {
   const optional = catalog.groups.filter(isAbility).length;
   const required = catalog.groups.filter(group => group.required);
   const installs = catalog.groups.filter(group => group.installs && !groupReady(catalog, statuses, group.key));
   return <div className="onboarding-welcome">
     <i className="onboarding-mark is-large" style={brandMask} aria-hidden="true" />
-    <h2 tabIndex={-1}>你好，我是 Akashic</h2>
+    <h2 tabIndex={-1}>你好，我是 {assistantName}</h2>
     <p className="onboarding-lead">先花两三分钟让我能说话，其余能力随时可以再开。</p>
     <ol className="onboarding-promise">
       {required.map(group => <li key={group.key}><span>{group.pitch || group.title}</span><em>必需</em></li>)}

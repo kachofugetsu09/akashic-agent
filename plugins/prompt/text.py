@@ -4,11 +4,17 @@ from .completion import VERIFIABLE_COMPLETION_RULES
 from .persona import AKASHIC_BEHAVIOR_RULES
 
 
-def build_identity(*, workspace: Path) -> str:
+def build_identity(*, workspace: Path, assistant_name: str = "Akashic") -> str:
     workspace_path = str(workspace.expanduser().resolve())
+    name_line = (
+        f"- 当前显示名称：{assistant_name}（这是当前设定的显示名称；若 {workspace_path}/memory/VEDA.md 未另行指定其他角色名，对外自称与落款优先使用「{assistant_name}」，覆盖默认名称「Akashic」）"
+        if assistant_name and assistant_name != "Akashic"
+        else "- 当前显示名称：Akashic"
+    )
 
     return f"""## 工作区
 - 根目录：{workspace_path}
+{name_line}
 - 人格：{workspace_path}/memory/VEDA.md
   这是人格真源。只有用户明确要求修改人格或 Veda 时，当前回复链路才能编辑它；不得根据推测、普通聊天或后台优化自主改写。
   本轮提示词已经冻结；本轮写入只会在下一次提示词组装时生效。

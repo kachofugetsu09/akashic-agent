@@ -34,7 +34,33 @@ interface WebUiBootstrap {
   schemaVersion: 1;
   snapshotId: string;
   catalogId: string;
+  assistantName: string;
   modules: WebModulePayload[];
+}
+
+class BrandingStore {
+  private readonly listeners = new Set<() => void>();
+  private value: string;
+
+  constructor(initial: string) {
+    this.value = initial.trim() || "Akashic";
+  }
+
+  get current(): string {
+    return this.value;
+  }
+
+  set(next: unknown): void {
+    const clean = typeof next === "string" && next.trim() ? next.trim() : "Akashic";
+    if (clean === this.value) return;
+    this.value = clean;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  subscribe(listener: () => void): Disposer {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
 }
 
 interface WebModuleExports {
@@ -97,7 +123,11 @@ class BrowserCatalogSession implements WebHostSession {
   private staleNotice: HTMLElement | null = null;
   private readonly data = new WebDataRegistry();
 
-  constructor(readonly bootstrap: WebUiBootstrap, private readonly navigation: WebNavigation) {
+  constructor(
+    readonly bootstrap: WebUiBootstrap,
+    private readonly navigation: WebNavigation,
+    private readonly branding: BrandingStore,
+  ) {
     this.mounts.set("web.root.v1", {
       id: "web.root.v1",
       cardinality: "single",
@@ -118,6 +148,9 @@ class BrowserCatalogSession implements WebHostSession {
     if (!isRecord(state)
       || typeof state.snapshotId !== "string"
       || typeof state.catalogId !== "string" || typeof state.updating !== "boolean") throw new Error("界面状态格式无效");
+    if (typeof state.assistantName === "string") {
+      this.branding.set(state.assistantName);
+    }
     // 当前 UI 目录由实际贡献方决定，管理操作进行中不使未变目录失效。
     if (state.snapshotId === this.bootstrap.snapshotId
       && state.catalogId === this.bootstrap.catalogId) return "current";
@@ -270,7 +303,12 @@ class BrowserCatalogSession implements WebHostSession {
 
   private contextFor(owner: ModuleActivation): WebHostContextV1 {
     const keys = new Set<string>();
+    const branding = this.branding;
     return {
+      branding: {
+        get assistantName() { return branding.current; },
+        subscribe: (listener) => this.ownEffect(owner, branding.subscribe(listener)),
+      },
       data: {
         resource: (key, load, options) => {
           if (owner.disposed) throw new Error("web module is disposed");
@@ -680,6 +718,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   const runtimeReady = import("./design/runtime").then((runtime) => runtime.exposeRuntime());
   const cached = loadCachedDigests();
   const navigation = new WebNavigation();
+  const branding = new BrandingStore("Akashic");
   const open = async (): Promise<BrowserCatalogSession> => {
     // 消费 index.html 内联脚本的预热请求（一次性钩子，取走即删；重试与无钩子的
     // 夹具/桌面页面自行 fetch）。响应体只读一次，不能共享已消费的 Response。
@@ -692,7 +731,9 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     ]);
     if (response.status === 401) throw new WebHostUnauthorizedError();
     if (!response.ok) throw new Error(`界面目录暂时不可用（${response.status}）`);
-    const next = new BrowserCatalogSession(parseBootstrap(await response.json()), navigation);
+    const bootstrap = parseBootstrap(await response.json());
+    branding.set(bootstrap.assistantName);
+    const next = new BrowserCatalogSession(bootstrap, navigation, branding);
     try {
       await next.activateModules(cached);
       rememberCatalogDigests(next.bootstrap);
@@ -848,7 +889,10 @@ function parseBootstrap(value: unknown): WebUiBootstrap {
   if (new Set(modules.map((item) => item.pluginId)).size !== modules.length) {
     throw new Error("Web UI bootstrap contains duplicate modules");
   }
-  return { schemaVersion: 1, snapshotId: value.snapshotId, catalogId: value.catalogId, modules };
+  const assistantName = typeof value.assistantName === "string" && value.assistantName.trim()
+    ? value.assistantName.trim()
+    : "Akashic";
+  return { schemaVersion: 1, snapshotId: value.snapshotId, catalogId: value.catalogId, assistantName, modules };
 }
 
 function verifyAsset(content: string, bytes: number, digest: string): void {

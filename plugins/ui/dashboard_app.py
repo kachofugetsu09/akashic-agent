@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import html as html_escape
 import logging
+from collections.abc import Callable
 from pathlib import Path
 import re
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from core.common.file_io import run_file_io
-from plugins.ui.contract import CompressedStaticFiles
+from plugins.ui.contract import CompressedStaticFiles, UiBranding
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,7 @@ def _install_dashboard_access_log_filter() -> None:
     access_logger.addFilter(_DashboardAccessLogFilter())
 
 
-def create_dashboard_app(static_dir: Path) -> FastAPI:
+def create_dashboard_app(static_dir: Path, *, branding: Callable[[], UiBranding] | None = None) -> FastAPI:
     """只读取固定代码制品中的构建资产；缺少入口时明确返回不可用。"""
     app = FastAPI(title="Akashic Dashboard API")
 
@@ -99,6 +101,11 @@ def create_dashboard_app(static_dir: Path) -> FastAPI:
                 media_type="text/plain; charset=utf-8",
                 status_code=503,
             )
+        if branding is not None:
+            current = branding()
+            if current.assistant_name and current.assistant_name != "Akashic":
+                safe = html_escape.escape(current.assistant_name, quote=False)
+                html = html.replace("<title>Akashic Dashboard</title>", f"<title>{safe} Dashboard</title>", 1)
         return Response(content=html, media_type="text/html")
 
     return app

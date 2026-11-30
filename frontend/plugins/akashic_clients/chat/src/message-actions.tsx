@@ -1,4 +1,5 @@
 import { Reply, X } from "lucide-react";
+import { useAssistantName } from "./assistant-name";
 
 export type ReplyRole = "user" | "assistant";
 
@@ -17,24 +18,26 @@ export function MessageReplyReference({
   canLoad?: boolean;
   onNavigate: () => void;
 }) {
+  const assistantName = useAssistantName();
+  const label = replyAuthorLabel(author, role, assistantName);
   return (
     <button
       className={`message-reply-reference ${unavailable ? "unavailable" : ""}`}
       type="button"
       onClick={onNavigate}
       disabled={unavailable && !canLoad}
-      aria-label={`查看引用的 ${author ?? (role === "assistant" ? "Akashic" : "你")} 消息`}
+      aria-label={`查看引用的 ${label} 消息`}
     >
-      <span>{author ?? (role === "assistant" ? "Akashic" : "你")}</span>
+      <span>{label}</span>
       <p aria-live="polite">{unavailable ? "原消息不在当前记录中" : preview}</p>
     </button>
   );
 }
 
 // 引用条显示给人看的名字：内部角色名不外露，其它来源（渠道用户名等）原样显示。
-function replyAuthorLabel(author: string | undefined, role: ReplyRole | undefined): string {
+function replyAuthorLabel(author: string | undefined, role: ReplyRole | undefined, assistantName: string): string {
   const who = author ?? role;
-  if (who === "assistant") return "Akashic";
+  if (who === "assistant") return assistantName;
   if (who === "user" || who === undefined) return "你";
   return who;
 }
@@ -50,11 +53,13 @@ export function ComposerReply({
   preview: string;
   onCancel: () => void;
 }) {
+  const assistantName = useAssistantName();
+  const label = replyAuthorLabel(author, role, assistantName);
   return (
-    <div className="composer-reply" data-akashic-private="container" aria-label={`正在回复 ${replyAuthorLabel(author, role)}`}>
+    <div className="composer-reply" data-akashic-private="container" aria-label={`正在回复 ${label}`}>
       <Reply size={18} aria-hidden="true" />
       <div>
-        <strong>回复 {replyAuthorLabel(author, role)}</strong>
+        <strong>回复 {label}</strong>
         <span>{preview}</span>
       </div>
       <button type="button" onClick={onCancel} aria-label="取消引用"><X size={19} /></button>

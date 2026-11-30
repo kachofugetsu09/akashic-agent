@@ -144,13 +144,14 @@ def build_web_ui_catalog(modules: tuple[WebModuleDescriptor, ...]) -> WebUiCatal
     return WebUiCatalog(identity=identity, modules=modules)
 
 
-def encode_web_ui_bootstrap(catalog: WebUiCatalog, snapshot_id: str) -> bytes:
+def encode_web_ui_bootstrap(catalog: WebUiCatalog, snapshot_id: str, *, assistant_name: str = "Akashic") -> bytes:
     """Encode one exact catalog together with every executable byte."""
 
     payload = {
         "schemaVersion": 1,
         "snapshotId": snapshot_id,
         "catalogId": catalog.identity,
+        "assistantName": assistant_name,
         "modules": [
             {
                 "pluginId": item.plugin_id,

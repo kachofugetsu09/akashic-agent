@@ -168,7 +168,13 @@ export interface WebNavigationRequest {
 /** "proceeded": `go` already ran; "held": a guard stopped it; "deferred": a guard will call `go` itself. */
 export type WebNavigationOutcome = "proceeded" | "held" | "deferred";
 
+export interface WebBranding {
+  readonly assistantName: string;
+  subscribe(listener: () => void): WebUiDisposer;
+}
+
 export interface WebHostContextV1 {
+  readonly branding: WebBranding;
   readonly navigation: {
     /** Consulted before every page change and catalog swap; removed with the module. */
     guard(guard: (request: WebNavigationRequest) => void): WebUiDisposer;

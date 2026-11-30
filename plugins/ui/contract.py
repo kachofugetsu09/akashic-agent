@@ -91,6 +91,12 @@ class DashboardBinding:
     navigation_paths: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class UiBranding:
+    assistant_name: str = "Akashic"
+    expose_on_login: bool = False
+
+
 class UiRegistry(Protocol):
     @property
     def root_instance_token(self) -> object: ...
@@ -103,6 +109,12 @@ class UiRegistry(Protocol):
         configuration_key: ServiceKey[Configuration] | None = None,
         configuration_prefix: str | None = None,
     ) -> Effect: ...
+
+    async def register_branding(
+        self, ctx: Context, *, assistant_name: str, expose_on_login: bool = False,
+    ) -> Effect: ...
+
+    def branding(self) -> UiBranding: ...
 
     def register_configuration(
         self, app: FastAPI, context: RequestContext,

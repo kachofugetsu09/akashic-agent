@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from typing import cast, Annotated
 
@@ -47,7 +47,7 @@ def _clip(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else flat[:limit - 1] + "…"
 
 
-def _item(message: Message, entry: SessionEntryPort) -> dict[str, object]:
+def _item(message: Message, entry: SessionEntryPort, *, default_title: str = "Akashic") -> dict[str, object]:
     body = message.body
     assert isinstance(body, Output)
     first = None if entry.first_message is None else entry.first_message.body
@@ -57,7 +57,7 @@ def _item(message: Message, entry: SessionEntryPort) -> dict[str, object]:
         "message_id": message.message_id,
         "seq": message.seq,
         "recorded_at": message.recorded_at.isoformat(),
-        "title": _clip(title, 40) or "Akashic",
+        "title": _clip(title, 40) or default_title,
         "preview": _clip(_text_of(body.parts), 160),
     }
 
@@ -65,9 +65,22 @@ def _item(message: Message, entry: SessionEntryPort) -> dict[str, object]:
 class NotificationFeed:
     """只读现有目录和消息页，每页读取后释放插件作用域。"""
 
-    def __init__(self, open_catalog: CatalogOpener, *, prefix: str) -> None:
+    def __init__(
+        self,
+        open_catalog: CatalogOpener,
+        *,
+        prefix: str,
+        default_title: Callable[[], Awaitable[str]] | None = None,
+    ) -> None:
         self._open_catalog = open_catalog
         self._prefix = prefix
+        self._default_title = default_title
+
+    async def fallback_title(self) -> str:
+        if self._default_title is None:
+            return "Akashic"
+        value = (await self._default_title()).strip()
+        return value or "Akashic"
 
     @property
     def prefix(self) -> str:
@@ -154,6 +167,7 @@ async def notification_events(
 
 # 完整扫目录补发，页大小只控制内存，不裁掉离线消息；别处已读的消息不再提醒。
 async def _replay(feed: NotificationFeed, cursor: Cursor, marks: Mapping[str, int]) -> AsyncGenerator[bytes, None]:
+    fallback = await feed.fallback_title()
     async for entry in feed.sessions():
         after = cursor.get(entry.session_id, -1)
         while after < entry.head_seq:
@@ -162,7 +176,7 @@ async def _replay(feed: NotificationFeed, cursor: Cursor, marks: Mapping[str, in
                 break
             for message in page.messages:
                 if is_notifiable(message) and message.seq > marks.get(entry.session_id, -1):
-                    yield _event("message", _item(await feed.reply(entry, message), entry))
+                    yield _event("message", _item(await feed.reply(entry, message), entry, default_title=fallback))
             after = page.messages[-1].seq if page.has_more else page.through_seq
             cursor[entry.session_id] = after
             yield _event("cursor", {"session_id": entry.session_id, "seq": after})
