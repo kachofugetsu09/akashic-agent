@@ -151,7 +151,7 @@ class ReadSession:
             requested = ReadInput.model_validate(dict(arguments))
         except ValidationError as error:
             return str(error)
-        if requested.session_id not in _referenced(source.messages):
+        if requested.session_id not in _referenced(await source.history.inputs()):
             return "这个会话没有被当前消息引用，不能读取"
         return requested.model_dump()
 

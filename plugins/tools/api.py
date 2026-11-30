@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Literal, cast
 
 from plugins.ledger.contract import MessageReader, MessageWriter, OwnerStore
+from core.common.file_io import run_file_io
 from plugins.ledger.contract import (
     CallRef,
     ContentPart,
     Control,
+    Input,
+    Message,
     Output,
     ToolCall,
     ToolResult,
@@ -78,12 +81,15 @@ class MessageReply:
         return call
 
     def source(self) -> CallSource:
-        """只取实际请求的日志前缀，后来接纳的输入不能改变参数准备。"""
+        """只取调用所在 open Turn 的日志尾部，后来接纳的输入不能改变参数准备。"""
         message = self.reader.get(self.call_ref.message_id)
         if message is None:
             raise ValueError("工具调用消息缺失")
-        # 已提交前缀按 revision 核对并复用共享读面，不再整段重新解码。
-        return CallSource(self.call_ref, tuple(self.reader.committed_snapshot(through_seq=message.seq)))
+        # 长会话的完整前缀解码要数秒、数百 MB，且与回复的窗口读面互相挤掉；
+        # 尾部从同来源最近闭合边界开始，与完整前缀投影出的 open Turn 相同。
+        after = open_turn_start(self.reader, message.source, message.seq)
+        tail = self.reader.committed_snapshot(through_seq=message.seq, after_seq=after)
+        return CallSource(self.call_ref, tuple(tail), _CallHistory(self.reader, message.seq))
 
     def check(self, state: OwnerStore) -> None:
         state.check_access(self.reader, self.writer)
@@ -127,6 +133,53 @@ class MessageReply:
         if not isinstance(body, ToolResult) or body.call_ref != self.call_ref:
             raise ValueError("工具结果不属于原调用")
         return Result(body.outcome, body.parts)
+
+
+def open_turn_start(reader: MessageReader, source: str, call_seq: int) -> int:
+    """返回调用来源 open Turn 之前的最后闭合边界；与 TurnProjection 的闭合规则一致。"""
+    # 1. 终态 Output 闭合它之前的 Turn；调用消息自身不参与。
+    finished = reader.latest_finished_output_seq(source, after_seq=-1, through_seq=call_seq - 1)
+    start = -1 if finished is None else finished
+
+    # 2. 之后的 abandon 把边界推进到它覆盖的 through_seq。
+    def advance(controls: Iterable[tuple[int, Control]]) -> int:
+        boundary = start
+        for _, control in controls:
+            if control.action == "abandon":
+                boundary = max(boundary, control.through_seq)
+        return boundary
+
+    return reader.scan_controls(advance, source=source, after_seq=start, through_seq=call_seq)
+
+
+class _CallHistory:
+    """调用上界内的点查；每次在文件线程读取，不保留会话正文。"""
+
+    def __init__(self, reader: MessageReader, through_seq: int):
+        self._reader = reader
+        self._through_seq = through_seq
+
+    async def get(self, message_id: str) -> Message | None:
+        message = await run_file_io(lambda: self._reader.get(message_id))
+        return message if message is not None and message.seq <= self._through_seq else None
+
+    async def inputs(self) -> tuple[Message, ...]:
+        return await run_file_io(lambda: self._reader.scan(
+            lambda messages: tuple(item for item in messages if isinstance(item.body, Input)),
+            through_seq=self._through_seq,
+        ))
+
+    async def latest_control(self, source: str, action: str) -> Message | None:
+        def read() -> Message | None:
+            seq = self._reader.scan_controls(
+                lambda controls: max((seq for seq, control in controls if control.action == action), default=None),
+                source=source, after_seq=-1, through_seq=self._through_seq,
+            )
+            if seq is None:
+                return None
+            found = self._reader.read(after_seq=seq - 1, through_seq=seq, limit=1)
+            return found[0] if found else None
+        return await run_file_io(read)
 
 
 def display_tool(metadata: Mapping[str, object]) -> ToolDisplay:

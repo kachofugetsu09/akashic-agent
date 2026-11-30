@@ -99,16 +99,20 @@ class ReadContent:
             requested = ReadInput.model_validate(json_value(arguments))
         except ValidationError as error:
             return str(error)
-        messages = {message.message_id: message for message in source.messages}
-        target = messages.get(requested.message_id)
+        # 被引用的结果可以早于当前 Turn；按身份点查调用上界内的日志。
+        target = await source.history.get(requested.message_id)
         if target is None or not isinstance(target.body, ToolResult):
             return "引用不是当前会话中可读的工具结果"
         if requested.part_index >= len(target.body.parts):
             return "引用的内容位置不存在"
+        messages = {target.message_id: target}
         part = target.body.parts[requested.part_index]
         # 1. 允许再次读取先前回读，但直接落回原文，不建立引用链。
         if part.kind == READ_KIND:
             original = ReadReference.model_validate(json_value(part.value))
+            earlier = await source.history.get(original.message_id)
+            if earlier is not None:
+                messages[earlier.message_id] = earlier
             text = read_text(messages, original)
         else:
             text = text_part(messages, target.message_id, requested.part_index)

@@ -21,7 +21,6 @@ from plugins.host_execution.contract import (
 from .shell_backend import format_execution_result
 from plugins.ledger.contract import (
     ContentPart,
-    Control,
     Message,
     json_value,
 )
@@ -157,13 +156,6 @@ def _background_owner(settings: ShellSettings, session_id: str, source: str) -> 
     return json.dumps((_owner_key(settings, session_id, source), "background"), ensure_ascii=False, separators=(",", ":"))
 
 
-def _abandon_before(messages: tuple[Message, ...], source: str, through_seq: int) -> str | None:
-    """只从已持久化边界区分新旧进程集合，暂停和新输入不改变 owner。"""
-    return next((message.message_id for message in reversed(messages)
-                 if message.source == source and message.seq <= through_seq
-                 and isinstance(message.body, Control) and message.body.action == "abandon"), None)
-
-
 class ShellOwners:
     """调用方只释放一个 Shell 作业；实际插件 owner 由此端口固定。"""
 
@@ -201,7 +193,7 @@ class ShellTool:
 
     async def prepare(self, arguments: Mapping[str, object], source: CallSource | None = None) -> Mapping[str, object] | str:
         """校验最终命令并固定进程 owner；恢复不重选目录、shell 或默认参数。"""
-        owner, background_owner, background_source = self._owners(source)
+        owner, background_owner, background_source = await self._owners(source)
         raw = json_value(arguments)
         if isinstance(raw, dict) and self._name != "task_stop":
             fallback = self._defaults.model_dump(include={"max_output_tokens"} if self._name == "write_stdin" else None)
@@ -218,12 +210,14 @@ class ShellTool:
         return await self._prepare_command(command, source, owner, background_owner, background_source)
 
     # 回合分区按会话来源与放弃边界固定；后台分区按 jobs 登记时的原来源固定，没有 jobs 时用当前来源。
-    def _owners(self, source: CallSource | None) -> tuple[str, str | None, str | None]:
+    async def _owners(self, source: CallSource | None) -> tuple[str, str | None, str | None]:
         if source is None:
             return self._settings.owner_key or "standalone", None, None
         latest = source.messages[-1]
+        # 放弃边界可能早于当前 Turn 尾部，按来源读取最后一条 abandon。
+        abandon = await source.history.latest_control(latest.source, "abandon")
         owner = _owner_key(self._settings, latest.session_id, latest.source,
-                           _abandon_before(source.messages, latest.source, latest.seq))
+                           None if abandon is None else abandon.message_id)
         if self._settings.owner_key is not None:
             return owner, None, None
         with self._ctx.borrow(JOB_NOTICES) as notices:
