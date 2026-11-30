@@ -644,35 +644,42 @@ export function SessionReadingMemory({ sessionId, ready }: { sessionId: string; 
   useLayoutEffect(() => {
     const target = restoringRef.current;
     if (!target || !ready) return;
-    restoringRef.current = null;
     applyingRef.current = true;
     // 1. 会话之间切换时滚动区是同一个节点；从首页（还没有对话区）切回时它才挂载，ref 与目标消息都可能晚一帧出现。
     //    每帧重新取滚动区与锚点，找不到就等下一帧，不立即放弃。
     const find = () => {
       const scroller = scrollRef.current;
       if (!scroller?.isConnected) return null;
-      const anchor = target.kind === "saved"
-        ? scroller.querySelector<HTMLElement>(`.web-message-anchor[data-message-id="${CSS.escape(target.position.id)}"]`)
-        : latestTurnStart(scroller) ?? null;
+      if (target.kind === "saved") {
+        const anchor = scroller.querySelector<HTMLElement>(`.web-message-anchor[data-message-id="${CSS.escape(target.position.id)}"]`);
+        return anchor ? { scroller, anchor } : null;
+      }
+      const userInputs = scroller.querySelectorAll<HTMLElement>(".web-message-anchor.timeline-input:not(.timeline-automatic)");
+      const anchor = userInputs.length ? userInputs[userInputs.length - 1] : latestTurnStart(scroller) ?? null;
       return anchor ? { scroller, anchor } : null;
     };
     // 2. 同一次提交里贴底逻辑还拿着"正在贴底"的旧状态会再调一次 scrollToBottom；定位放到之后的帧里逐帧压回。
     let frames = 0;
     let touched = false;
     let cancelled = false;
-    const onInput = () => { touched = true; };
+    const onInput = () => {
+      touched = true;
+      if (restoringRef.current === target) restoringRef.current = null;
+    };
     const inputs = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
     inputs.forEach((type) => window.addEventListener(type, onInput, { passive: true, capture: true }));
     let located = false;
     let frame = 0;
-    const finish = () => {
+    const finish = (done: boolean) => {
       applyingRef.current = false;
+      if (done && restoringRef.current === target) restoringRef.current = null;
       inputs.forEach((type) => window.removeEventListener(type, onInput, { capture: true }));
     };
     const step = () => {
       frame = 0;
       // 3. 用户一有输入就把滚动交还给用户；最多尝试 20 帧。
-      if (cancelled || touched || frames >= 20) return finish();
+      if (cancelled) return finish(false);
+      if (touched || frames >= 20) return finish(true);
       frames += 1;
       const found = find();
       if (found) {
@@ -695,7 +702,7 @@ export function SessionReadingMemory({ sessionId, ready }: { sessionId: string; 
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
-      finish();
+      finish(false);
     };
   }, [contentRef, ready, scrollRef, stopScroll]);
 

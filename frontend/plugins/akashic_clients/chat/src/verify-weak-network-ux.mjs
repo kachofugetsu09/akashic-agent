@@ -613,6 +613,7 @@ try {
     assert.ok(report.checks.toolFoldSwitchBack.maxDirectSteps <= 4, "切回会话工具调用铺开超限: " + JSON.stringify(report.checks.toolFoldSwitchBack));
     assert.equal(report.checks.toolFoldSwitchBack.foldJumps, 0, "切回会话发生工具折叠跳变");
     assert.equal(report.checks.toolFoldSwitchBack.stopButtonFlashedIdle, false, "切回运行中会话时停止按钮闪成发送");
+    assert.equal(report.checks.toolFoldSwitchBack.extraHttpRequests, 0, "命中缓存切回会话不应重复拉取整页 HTTP");
     assert.ok(report.checks.wsDropNoJump.maxDirectStepsDuringDrop <= 4, "WS 断线时工具调用铺开跳变");
     assert.equal(report.checks.wsDropNoJump.draftDropped, false, "WS 断线时实时草稿消失");
     assert.ok(

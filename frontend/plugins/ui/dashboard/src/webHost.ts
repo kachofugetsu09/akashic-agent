@@ -739,9 +739,23 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     if (!response.ok) throw new Error(`界面目录暂时不可用（${response.status}）`);
     const bootstrap = parseBootstrap(await response.json());
     if (bootstrap.hostProtocolVersion > SUPPORTED_HOST_PROTOCOL_VERSION) {
-      window.location.reload();
-      throw new Error("宿主前端版本已更新，正在刷新页面");
+      const marker = `${SUPPORTED_HOST_PROTOCOL_VERSION}->${bootstrap.hostProtocolVersion}`;
+      const reloadKey = "akashic.web-host.protocol-reload";
+      let alreadyReloaded = false;
+      try { alreadyReloaded = sessionStorage.getItem(reloadKey) === marker; } catch { /* ignore */ }
+      if (!alreadyReloaded) {
+        try { sessionStorage.setItem(reloadKey, marker); } catch { /* ignore */ }
+        // 热更新期间走导航守卫（如新手引导未完成时延后刷新）；首次启动无守卫时直接刷新。
+        if (!applyBranding) {
+          void navigation.request("catalog", () => window.location.reload());
+        } else {
+          window.location.reload();
+        }
+        throw new Error("宿主前端版本已更新，正在刷新页面");
+      }
+      throw new Error(`当前页面宿主协议版本（v${SUPPORTED_HOST_PROTOCOL_VERSION}）低于服务端要求（v${bootstrap.hostProtocolVersion}），请强制刷新页面`);
     }
+    try { sessionStorage.removeItem("akashic.web-host.protocol-reload"); } catch { /* ignore */ }
     if (applyBranding) branding.set(bootstrap.assistantName);
     const next = new BrowserCatalogSession(bootstrap, navigation, branding);
     try {

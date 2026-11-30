@@ -871,7 +871,9 @@ class WebChatChannel:
             if type(after_seq) is not int or after_seq < -1:
                 raise ValueError("after_seq 必须是大于等于 -1 的整数")
             async with self._open_message_catalog() as messages:
-                head = await messages.reader(session_id).head_async()
+                reader = messages.reader(session_id)
+                head = await reader.head_async()
+                deleted = await reader.deleted_async()
             if after_seq > head:
                 raise ValueError("after_seq 超过当前消息 head")
         except ValueError as error:
@@ -890,7 +892,8 @@ class WebChatChannel:
             await self._remove_connection_attempt(session_id, websocket)
             return ""
         await websocket.send_json({"type": "session.following", "version": 2,
-                                   "request_id": request_id, "session_id": session_id, "through_seq": head})
+                                   "request_id": request_id, "session_id": session_id,
+                                   "through_seq": head, "deleted": deleted})
         if self._stopping:
             await self._remove_connection_attempt(session_id, websocket)
             return ""

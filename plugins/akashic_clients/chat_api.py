@@ -94,7 +94,7 @@ _JSON_GZIP_MIN_BYTES = 1024
 
 async def _json_response(request: Request, payload: dict[str, object]) -> Response:
     """弱网下会话目录与消息页 JSON 体积较大，客户端声明支持 gzip 时按需压缩。"""
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     headers = {"Vary": "Accept-Encoding"}
     if len(raw) >= _JSON_GZIP_MIN_BYTES and accepts_gzip_header(request.headers.get("accept-encoding", "")):
         body = await run_file_io(lambda: gzip.compress(raw, compresslevel=5, mtime=0))

@@ -114,13 +114,15 @@ function createReconnectScheduler(maxDelayMs: number, signal: AbortSignal): { re
 // 服务端明确拒绝的发送不重试，直接把原因交给用户。
 class SendRejected extends Error {}
 
-function followSession(socket: WebSocket | null, sessionId: string, afterSeq: number): void {
-  if (!sessionId || socket?.readyState !== WebSocket.OPEN) return;
+function followSession(socket: WebSocket | null, sessionId: string, afterSeq: number): string | null {
+  if (!sessionId || socket?.readyState !== WebSocket.OPEN) return null;
+  const requestId = createUuid();
   socket.send(JSON.stringify({
     type: "session.follow", version: 2, after_seq: afterSeq,
-    request_id: createUuid(),
+    request_id: requestId,
     session_id: sessionId,
   }));
+  return requestId;
 }
 
 /** 切换会话只清理一次性路由参数，保留嵌入模式和其他页面选项。 */
@@ -311,6 +313,7 @@ export function useDesktopChatController() {
   const sendRequestRef = useRef<AbortController | null>(null);
   const stopRequestRef = useRef<AbortController | null>(null);
   const ackWaitersRef = useRef(new Map<string, (error?: Error) => void>());
+  const followRequestsRef = useRef(new Map<string, string>());
   const steerResultRef = useRef<(requestId: string, result: SteerResult) => void>(() => undefined);
   const probeRef = useRef<(() => void) | null>(null);
   const [seededTails] = useState(seedTailCache);
@@ -700,6 +703,14 @@ export function useDesktopChatController() {
                   if (frame) {
                     if (frame.session_id !== activeSessionRef.current) return;
                     if (frame.type === "session.following") {
+                      followRequestsRef.current.delete(frame.request_id);
+                      if (typeof frame.deleted === "boolean") {
+                        setActiveSessionDeleted(frame.deleted);
+                        const cached = tailCacheRef.current.get(frame.session_id);
+                        if (cached && cached.deleted !== frame.deleted) {
+                          cacheSessionTail(frame.session_id, { ...cached, deleted: frame.deleted });
+                        }
+                      }
                       setTimelineRefresh((revision) => revision + 1);
                     } else if (frame.type === "messages.appended") {
                       // 历史重载、切换会话和重连都会让同一条会话的旧帧晚到：落后游标的帧已经读过了，
@@ -748,6 +759,17 @@ export function useDesktopChatController() {
                   } else if (other.type === "message.steer.result") {
                     steerResultRef.current(other.request_id, other);
                   } else if (other.type === "error") {
+                    const rejectedFollowSession = other.request_id ? followRequestsRef.current.get(other.request_id) : undefined;
+                    if (rejectedFollowSession && other.request_id) {
+                      followRequestsRef.current.delete(other.request_id);
+                      if (activeSessionRef.current === rejectedFollowSession) {
+                        // 缓存游标落后或超前被服务端拒绝时，淘汰旧缓存并自动回退权威 HTTP 尾页拉取。
+                        tailCacheRef.current.delete(rejectedFollowSession);
+                        setFollowAfter(null);
+                        void loadMessagesSafely(rejectedFollowSession);
+                      }
+                      return;
+                    }
                     const waiter = ackWaitersRef.current.get(other.request_id);
                     if (waiter) {
                       waiter(new SendRejected(other.message));
@@ -791,7 +813,10 @@ export function useDesktopChatController() {
                 const sessionId = activeSessionRef.current;
                 if (sessionId) {
                   if (followAfterRef.current === null) void loadMessagesSafely(sessionId);
-                  else followSession(current, sessionId, followAfterRef.current);
+                  else {
+                    const requestId = followSession(current, sessionId, followAfterRef.current);
+                    if (requestId) followRequestsRef.current.set(requestId, sessionId);
+                  }
                 }
               };
               current.onerror = () => current.close();
@@ -814,8 +839,9 @@ export function useDesktopChatController() {
           }
           console.warn("[chat-ui] ws close", { code: event.code, reason: event.reason });
           // 弱网短暂断线时保留当前界面的回复活动、草稿与停止按钮，重连后的 reply.status 基线帧再对账替换；
-          // 避免断线瞬间把运行中的工具流吐回时间线铺满全屏、或让草稿闪烁消失。
+          // 插件推送仍按连接失效，避免重连后无注册插件时残留旧值。
           disconnectSessionActivity();
+          resetPluginUiEvents();
           if (event.code !== 1000 && event.code !== 1013) setConnectionError(RECONNECTING_NOTICE);
           await reconnect.next();
           // 退避结束后 abort 可能刚好落在微任务间隙：建 socket 前再核一次,避免给已撤销的一代接出活连接。
@@ -826,7 +852,11 @@ export function useDesktopChatController() {
       } catch (error) {
         // 中断记号：连接已被 closeConnection 撤销，对应原 Fiber.interrupt——不走 catchAll，不提示错误。
         if (error === CONNECTION_ABORTED) return;
-        // 对应原 Effect.catchAll：退避预算耗尽等失败统一落到错误行。
+        // 对应原 Effect.catchAll：退避预算耗尽后退出陈旧的活动态，不再长期保留失效的停止按钮与草稿。
+        replyActivitiesRef.current = [];
+        setReplyActivities([]);
+        setReplyAvailable(null);
+        setStatusLive(replyChatStatus([], messagesRef.current.length, timelineRef.current, false));
         setConnectionError("暂时无法连接，请重试");
       }
     };
@@ -1259,7 +1289,6 @@ export function useDesktopChatController() {
     // 连接健康时会话间切换也只换跟随：服务端收到新 session.follow 会先排空上一会话的订阅
     // （web_chat._follow_session），整链重连会把目录刷新、插件基线与活动订阅全部重取一遍。
     if (activeSessionRef.current) {
-      cacheReplySnapshot(activeSessionRef.current, replyActivitiesRef.current, replyAvailableRef.current);
       if (socketRef.current?.readyState === WebSocket.OPEN) invalidatePluginUiSession(activeSessionRef.current);
       else closeConnection();
     }
@@ -1280,20 +1309,19 @@ export function useDesktopChatController() {
       && cached.fetchedAt > 0
       && (knownHead === undefined || knownHead - cached.throughSeq <= 50);
     const cachedReply = replyCacheRef.current.get(sessionId);
+    const replyFresh = cachedReply !== undefined && Date.now() - cachedReply.savedAt < SESSION_TAIL_FRESH_MS * 2;
     const knownRunning = sessionStatusesRef.current.get(sessionId) === "running";
-    const reuseReply = cachedReply !== undefined && (
-      knownRunning
-      || (!cachedReply.activities.some((item) => item.active) && Date.now() - cachedReply.savedAt < SESSION_TAIL_FRESH_MS * 2)
-    );
+    const reuseReply = replyFresh && (knownRunning || !cachedReply.activities.some((item) => item.active));
     const initialActivities = reuseReply ? cachedReply.activities : [];
     const initialAvailable = reuseReply ? cachedReply.available : null;
     replyActivitiesRef.current = initialActivities;
     setStopPending(false);
-    setActiveSessionId(sessionId);
+    // 点击侧栏当帧仅同步更新 pendingSessionId（立即给侧栏加载/选中反馈）并发起网络请求；
+    // activeSessionId 与消息树、replyTarget、deleted、分页游标在同一 transition 原子提交，
+    // 既避免大 DOM 同步卸载阻塞 DIV.onclick（#2317），又确保不会把旧会话操作误发到新会话。
     setPendingSessionId(sessionId);
-    // 重型消息树卸载与挂载让渡到 transition：点击侧栏会话项当帧立即高亮选中态并发出网络请求，
-    // 不在 DIV.onclick 同步帧内卡死主线程（#2317）。
     startTransition(() => {
+      setActiveSessionId(sessionId);
       setFollowAfter(cached?.throughSeq ?? null);
       setReplyActivities(initialActivities);
       setReplyAvailable(initialAvailable);
@@ -1312,8 +1340,11 @@ export function useDesktopChatController() {
         if (activeSessionRef.current === sessionId) setPendingSessionId("");
       });
     // 命中可续读缓存时跳过了整页 HTTP 拉取，立刻恢复 WebSocket 增量跟随与回复状态同步。
-    if (cachedFollowable) followSession(socketRef.current ?? connectRef.current?.() ?? null, sessionId, cached.throughSeq);
-  }, [cacheReplySnapshot, closeConnection, loadMessages, reportError, reportHistoryError, setFollowAfter, setMessages, setTimelineMessages, setReplyAvailable, setStatusLive, surface, sessions, navigationPins.sessions]);
+    if (cachedFollowable) {
+      const requestId = followSession(socketRef.current ?? connectRef.current?.() ?? null, sessionId, cached.throughSeq);
+      if (requestId) followRequestsRef.current.set(requestId, sessionId);
+    }
+  }, [closeConnection, loadMessages, reportError, reportHistoryError, setFollowAfter, setMessages, setTimelineMessages, setReplyAvailable, setStatusLive, surface, sessions, navigationPins.sessions]);
 
   // 有本机快照的直达会话不等 chatReady：先按快照显示，尾页读取已由 prefetchSessionTail 发出。
   useEffect(() => {
@@ -1330,12 +1361,14 @@ export function useDesktopChatController() {
       reportError(error);
       throw error;
     }
+    const cached = tailCacheRef.current.get(sessionId);
+    if (cached) cacheSessionTail(sessionId, { ...cached, deleted: true });
     setSessions((current) => current.filter((session) => session.key !== sessionId));
     void loadSessionsSafely();
     void navigationPins.reload();
     // 删除当前会话等于离开它：回到新会话草稿；消息仍在服务端只读保留。
     if (activeSessionRef.current === sessionId) startNewChat();
-  }, [loadSessionsSafely, navigationPins, reportError, startNewChat]);
+  }, [cacheSessionTail, loadSessionsSafely, navigationPins, reportError, startNewChat]);
 
   const restoreSession = useCallback(async (sessionId: string) => {
     if (restoringSessionIds.has(sessionId)) return;
@@ -1352,10 +1385,12 @@ export function useDesktopChatController() {
         return remaining;
       });
     }
+    const cached = tailCacheRef.current.get(sessionId);
+    if (cached) cacheSessionTail(sessionId, { ...cached, deleted: false });
     void loadSessionsSafely();
     void navigationPins.reload();
     if (activeSessionRef.current === sessionId) setActiveSessionDeleted(false);
-  }, [loadSessionsSafely, navigationPins, reportError, restoringSessionIds]);
+  }, [cacheSessionTail, loadSessionsSafely, navigationPins, reportError, restoringSessionIds]);
 
   /** 标题覆盖：成功后本地行即时更新，再对齐目录与置顶解析；拒绝时向调用者抛出以便行内保留编辑态。 */
   const renameSession = useCallback(async (sessionId: string, title: string) => {
