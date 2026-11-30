@@ -148,12 +148,14 @@ class BrowserCatalogSession implements WebHostSession {
     if (!isRecord(state)
       || typeof state.snapshotId !== "string"
       || typeof state.catalogId !== "string" || typeof state.updating !== "boolean") throw new Error("界面状态格式无效");
-    if (!state.updating && typeof state.assistantName === "string") {
-      this.branding.set(state.assistantName);
-    }
     // 当前 UI 目录由实际贡献方决定，管理操作进行中不使未变目录失效。
     if (state.snapshotId === this.bootstrap.snapshotId
-      && state.catalogId === this.bootstrap.catalogId) return "current";
+      && state.catalogId === this.bootstrap.catalogId) {
+      if (!state.updating && typeof state.assistantName === "string") {
+        this.branding.set(state.assistantName);
+      }
+      return "current";
+    }
     this.markStale();
     return "stale";
   }
