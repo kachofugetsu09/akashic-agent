@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 import { akashicBrandIcon, markup } from "@akashic/plugin-kit/brand";
@@ -130,6 +130,7 @@ export function activate(ctx: WebHostContextV1): WebUiDisposer {
           settingsPlugins={view.child(SETTINGS_PLUGINS_MOUNT)}
           http={ctx.http}
           navigation={ctx.navigation}
+          branding={ctx.branding}
           inventory={inventory}
         />);
         return () => root.unmount();
@@ -149,15 +150,17 @@ export function activate(ctx: WebHostContextV1): WebUiDisposer {
   };
 }
 
-function Shell({ pages, railActions, settings, settingsPlugins, http, navigation, inventory }: {
+function Shell({ pages, railActions, settings, settingsPlugins, http, navigation, branding, inventory }: {
   pages: WebMountView;
   railActions: WebMountView;
   settings: WebMountView;
   settingsPlugins: WebMountView;
   http: WebHostContextV1["http"];
   navigation: WebHostContextV1["navigation"];
+  branding: WebHostContextV1["branding"];
   inventory: InventoryResource;
 }): React.ReactElement {
+  const assistantName = useSyncExternalStore(branding.subscribe, () => branding.assistantName);
   const bandEntries = useMemo(() => checkPages(pages.entries), [pages.entries]);
   const railActionEntries = useMemo(() => checkRailActions(railActions.entries), [railActions.entries]);
   const sectionEntries = useMemo(() => checkSettingsSections(settings.entries), [settings.entries]);
@@ -577,10 +580,10 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
         <span aria-hidden="true" dangerouslySetInnerHTML={markup(CLOSE_ICON)} />
       </button>
     </div>}
-    {showBand && <header className="product-band" aria-label="Akashic 主导航">
-      <div className="product-band__brand" title="Akashic">
+    {showBand && <header className="product-band" aria-label={`${assistantName} 主导航`}>
+      <div className="product-band__brand" title={assistantName}>
         <img src={akashicBrandIcon} alt="" />
-        <strong>Akashic</strong>
+        <strong>{assistantName}</strong>
       </div>
       <nav
         className="product-band__nav"

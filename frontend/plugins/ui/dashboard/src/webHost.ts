@@ -34,7 +34,33 @@ interface WebUiBootstrap {
   schemaVersion: 1;
   snapshotId: string;
   catalogId: string;
+  assistantName: string;
   modules: WebModulePayload[];
+}
+
+class BrandingStore {
+  private readonly listeners = new Set<() => void>();
+  private value: string;
+
+  constructor(initial: string) {
+    this.value = initial.trim() || "Akashic";
+  }
+
+  get current(): string {
+    return this.value;
+  }
+
+  set(next: unknown): void {
+    const clean = typeof next === "string" && next.trim() ? next.trim() : "Akashic";
+    if (clean === this.value) return;
+    this.value = clean;
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  subscribe(listener: () => void): Disposer {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
 }
 
 interface WebModuleExports {
@@ -97,7 +123,11 @@ class BrowserCatalogSession implements WebHostSession {
   private staleNotice: HTMLElement | null = null;
   private readonly data = new WebDataRegistry();
 
-  constructor(readonly bootstrap: WebUiBootstrap, private readonly navigation: WebNavigation) {
+  constructor(
+    readonly bootstrap: WebUiBootstrap,
+    private readonly navigation: WebNavigation,
+    private readonly branding: BrandingStore,
+  ) {
     this.mounts.set("web.root.v1", {
       id: "web.root.v1",
       cardinality: "single",
@@ -120,7 +150,12 @@ class BrowserCatalogSession implements WebHostSession {
       || typeof state.catalogId !== "string" || typeof state.updating !== "boolean") throw new Error("界面状态格式无效");
     // 当前 UI 目录由实际贡献方决定，管理操作进行中不使未变目录失效。
     if (state.snapshotId === this.bootstrap.snapshotId
-      && state.catalogId === this.bootstrap.catalogId) return "current";
+      && state.catalogId === this.bootstrap.catalogId) {
+      if (!state.updating && typeof state.assistantName === "string") {
+        this.branding.set(state.assistantName);
+      }
+      return "current";
+    }
     this.markStale();
     return "stale";
   }
@@ -270,7 +305,12 @@ class BrowserCatalogSession implements WebHostSession {
 
   private contextFor(owner: ModuleActivation): WebHostContextV1 {
     const keys = new Set<string>();
+    const branding = this.branding;
     return {
+      branding: {
+        get assistantName() { return branding.current; },
+        subscribe: (listener) => this.ownEffect(owner, branding.subscribe(listener)),
+      },
       data: {
         resource: (key, load, options) => {
           if (owner.disposed) throw new Error("web module is disposed");
@@ -680,7 +720,8 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   const runtimeReady = import("./design/runtime").then((runtime) => runtime.exposeRuntime());
   const cached = loadCachedDigests();
   const navigation = new WebNavigation();
-  const open = async (): Promise<BrowserCatalogSession> => {
+  const branding = new BrandingStore("Akashic");
+  const open = async (applyBranding = false): Promise<BrowserCatalogSession> => {
     // 消费 index.html 内联脚本的预热请求（一次性钩子，取走即删；重试与无钩子的
     // 夹具/桌面页面自行 fetch）。响应体只读一次，不能共享已消费的 Response。
     const windowWithPrefetch = window as { __akashicWebUiBootstrap?: Promise<Response> };
@@ -692,7 +733,9 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     ]);
     if (response.status === 401) throw new WebHostUnauthorizedError();
     if (!response.ok) throw new Error(`界面目录暂时不可用（${response.status}）`);
-    const next = new BrowserCatalogSession(parseBootstrap(await response.json()), navigation);
+    const bootstrap = parseBootstrap(await response.json());
+    if (applyBranding) branding.set(bootstrap.assistantName);
+    const next = new BrowserCatalogSession(bootstrap, navigation, branding);
     try {
       await next.activateModules(cached);
       rememberCatalogDigests(next.bootstrap);
@@ -706,7 +749,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     catch (error) { next.close(); throw error; }
   };
   let session: BrowserCatalogSession;
-  try { session = await open(); }
+  try { session = await open(true); }
   finally { for (const link of preloads) link.remove(); }
   session.renderRoot(host);
   host.dataset.akashicCatalog = session.bootstrap.catalogId;
@@ -715,8 +758,15 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   // 核对进行中又来了触发（如关闭设置）：当前这次可能读的是旧目录，结束后补查一次。
   let pending = false;
   let timer: number | undefined;
+  let idleTimer: number | undefined;
   let attempts = 0;
   let sawChange = false;
+  const clearFastPoll = (): void => {
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+      timer = undefined;
+    }
+  };
   const notice = document.createElement("div");
   notice.className = "web-host-stale";
   notice.setAttribute("role", "status");
@@ -733,15 +783,15 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     retry.textContent = signIn ? "重新登录" : "重新核对";
     if (!notice.isConnected) document.body.prepend(notice);
   };
-  const check = async (): Promise<void> => {
+  const check = async (silent = false): Promise<void> => {
     if (closed) return;
     if (checking) { pending = true; return; }
     checking = true;
     try {
       const state = await session.checkCurrent();
-      if (state === "current") { if (sawChange || unauthorized) { unauthorized = false; window.clearInterval(timer); notice.remove(); } return; }
+      if (state === "current") { if (sawChange || unauthorized) { unauthorized = false; clearFastPoll(); notice.remove(); } return; }
       sawChange = true;
-      const next = await open();
+      const next = await open(false);
       if (closed) { next.close(); return; }
       let applied = false;
       let available = true;
@@ -749,10 +799,11 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
         if (closed || applied) return;
         if (!available) { window.setTimeout(() => void check(), 0); return; }
         applied = true;
+        branding.set(next.bootstrap.assistantName);
         session.close(); session = next;
         session.renderRoot(host);
         host.dataset.akashicCatalog = session.bootstrap.catalogId;
-        window.clearInterval(timer); notice.remove();
+        clearFastPoll(); notice.remove();
       };
       // 仅在正式目录稳定后更换宿主；保留路由与非敏感回执，不重载浏览器。
       // 拦下换代的一方调 wait() 表示自己会在就绪后调 go()（如安装进行中的引导），这时不弹“暂时阻止切换”。
@@ -761,9 +812,10 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     } catch (error) {
       if (closed) return;
       if (error instanceof WebHostUnauthorizedError) {
-        window.clearInterval(timer);
+        clearFastPoll();
+        window.clearInterval(idleTimer);
         show(error.message, true);
-      } else {
+      } else if (!silent) {
         show(error instanceof Error ? error.message : String(error));
       }
     }
@@ -773,14 +825,20 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     }
   };
   const submitted = (): void => {
-    window.clearInterval(timer); attempts = 0; sawChange = false;
+    clearFastPoll(); attempts = 0; sawChange = false;
     timer = window.setInterval(() => {
       attempts += 1;
       void check();
-      if (attempts >= 60) { window.clearInterval(timer); show("自动核对已结束；操作不因此取消。请点击重新核对查看实际结果。"); }
+      if (attempts >= 60) { clearFastPoll(); show("自动核对已结束；操作不因此取消。请点击重新核对查看实际结果。"); }
     }, 500);
   };
   const focus = (): void => { void check(); };
+  // 持续聚焦的标签页也需要在后台（例如 Agent 通过 self CLI 改名）完成换代后同步名称与目录。
+  idleTimer = window.setInterval(() => {
+    if (!closed && !unauthorized && timer === undefined && document.visibilityState === "visible") {
+      void check(true);
+    }
+  }, 4000);
   retry.onclick = () => {
     if (unauthorized) {
       window.location.assign(loginRedirectUrl());
@@ -795,7 +853,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   window.addEventListener("focus", focus);
   document.addEventListener("visibilitychange", focus);
   return {close: once(() => {
-    closed = true; window.clearInterval(timer); notice.remove();
+    closed = true; clearFastPoll(); window.clearInterval(idleTimer); notice.remove();
     stopSubmitted(); stopReveal();
     window.removeEventListener("focus", focus);
     document.removeEventListener("visibilitychange", focus);
@@ -848,7 +906,10 @@ function parseBootstrap(value: unknown): WebUiBootstrap {
   if (new Set(modules.map((item) => item.pluginId)).size !== modules.length) {
     throw new Error("Web UI bootstrap contains duplicate modules");
   }
-  return { schemaVersion: 1, snapshotId: value.snapshotId, catalogId: value.catalogId, modules };
+  const assistantName = typeof value.assistantName === "string" && value.assistantName.trim()
+    ? value.assistantName.trim()
+    : "Akashic";
+  return { schemaVersion: 1, snapshotId: value.snapshotId, catalogId: value.catalogId, assistantName, modules };
 }
 
 function verifyAsset(content: string, bytes: number, digest: string): void {

@@ -1,5 +1,6 @@
 import { readTimelineMessage, type TimelineMessage } from "./message-timeline.ts";
 import type { ComposerFile } from "./desktop-composer";
+import { assistantName } from "./assistant-name";
 
 export interface SessionRow {
   key: string;
@@ -51,7 +52,7 @@ export function isAbortError(error: unknown): boolean {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof TypeError && error.message === "Failed to fetch") {
-    return "无法连接 Akashic。请确认服务仍在运行，然后重试。";
+    return `无法连接 ${assistantName()}。请确认服务仍在运行，然后重试。`;
   }
   if (error instanceof DOMException && error.name === "TimeoutError") return "网络太慢，读取超时，请重试。";
   return error instanceof Error ? error.message : String(error);

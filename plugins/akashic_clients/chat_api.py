@@ -225,6 +225,16 @@ def create_chat_app(
     register_chat_assets(app, static_dir)
     register_client_diagnostics(app, workspace)
 
+    async def current_assistant_name() -> str:
+        if web_ui_provider is None:
+            return "Akashic"
+        try:
+            state = await web_ui_provider.state()
+        except RuntimeError:
+            return "Akashic"
+        raw_name = state.get("assistantName")
+        return raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else "Akashic"
+
     @app.get("/api/shell/state")
     async def client_state() -> dict[str, object]:
         try:
@@ -348,7 +358,7 @@ def create_chat_app(
 
     @app.post("/api/chat/notifications/stream")
     async def notification_stream(payload: NotificationRequest) -> StreamingResponse:
-        feed = NotificationFeed(open_message_catalog, prefix=f"{channel.name}:")
+        feed = NotificationFeed(open_message_catalog, prefix=f"{channel.name}:", default_title=current_assistant_name)
         cursor = await feed.baseline() if payload.cursor is None else payload.cursor
         marks = await ready_read_marks()
         return StreamingResponse(

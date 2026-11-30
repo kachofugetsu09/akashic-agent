@@ -52,6 +52,9 @@ plugin = "chat_ops@release"
 [rows."ui"]
 plugin = "ui@release"
 
+[rows."assistant_identity"]
+plugin = "assistant_identity@release"
+
 [rows."web-auth"]
 plugin = "web-auth@release"
 

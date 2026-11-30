@@ -1,7 +1,9 @@
 """入口守卫与登录接口：Web Shell 每个请求先问 /_guard/check，登录页与接口在 /_auth 下。"""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+import html as html_escape
+import json
 import logging
 from pathlib import Path
 import secrets
@@ -62,7 +64,31 @@ def _peer(headers: Mapping[str, str]) -> str:
     return headers.get("x-akashic-peer", "") or "unknown"
 
 
-def create_app(auth: OwnerAuth, page: Path) -> FastAPI:
+def _apply_branding(html: str, assistant_name: str) -> str:
+    if not assistant_name or assistant_name == "Akashic":
+        return html
+    safe = html_escape.escape(assistant_name, quote=False)
+    def js_str(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+    for old, new in (
+        ("<title>登录 · Akashic</title>", f"<title>登录 · {safe}</title>"),
+        ('<div class="brand"><i></i>Akashic</div>', f'<div class="brand"><i></i>{safe}</div>'),
+        ("这台 Akashic 只对主人开放。", f"这台 {safe} 只对主人开放。"),
+        ("在运行 Akashic 的机器上运行下面的命令", f"在运行 {safe} 的机器上运行下面的命令"),
+        ("也可以在 Telegram/QQ 里让 Akashic 帮你重置网页密码。", f"也可以在 Telegram/QQ 里让 {safe} 帮你重置网页密码。"),
+        ('showBooting("正在进入 Akashic…")', f'showBooting({js_str(f"正在进入 {assistant_name}…")})'),
+        ('show("login", "无法连接 Akashic，请稍后刷新。")', f'show("login", {js_str(f"无法连接 {assistant_name}，请稍后刷新。")})'),
+    ):
+        html = html.replace(old, new)
+    return html
+
+
+def create_app(
+    auth: OwnerAuth,
+    page: Path,
+    *,
+    branding_name: Callable[[], str | None] | None = None,
+) -> FastAPI:
     """本机 Bearer 读同一份密钥文件；能读到它的进程就是主人。"""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     throttle = _Throttle()
@@ -111,9 +137,13 @@ def create_app(auth: OwnerAuth, page: Path) -> FastAPI:
     def render_login_html(initial: str) -> str:
         rendered = html.replace('data-initial="login"', f'data-initial="{initial}"', 1)
         if initial == "login":
-            return rendered.replace('<form id="login" hidden>', '<form id="login">', 1)
-        if initial == "change":
-            return rendered.replace('<form id="change" hidden>', '<form id="change">', 1)
+            rendered = rendered.replace('<form id="login" hidden>', '<form id="login">', 1)
+        elif initial == "change":
+            rendered = rendered.replace('<form id="change" hidden>', '<form id="change">', 1)
+        if branding_name is not None:
+            custom_name = branding_name()
+            if custom_name:
+                rendered = _apply_branding(rendered, custom_name)
         return rendered
 
     @app.get("/_auth/login")

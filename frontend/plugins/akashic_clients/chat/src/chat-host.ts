@@ -15,6 +15,7 @@ export interface ChatHandle {
   setRailActions(actions: unknown): void;
   setHeaderActions(actions: unknown): void;
   setWorkbenchIntents(names: unknown): void;
+  setAssistantName?(name: unknown): void;
   quote(quote: unknown): void;
   shown(): void;
   // 标题行上某个宿主动作的按钮；紧凑外壳里动作收进「⋯」菜单时给菜单按钮。宿主收起面板后把焦点还给它。

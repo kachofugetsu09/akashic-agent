@@ -13,6 +13,7 @@ import uvicorn
 from agent.plugin_composition import Context
 from core.common.file_io import run_file_io
 from core.common.unix_socket import prepare_unix_socket, socket_alias_path
+from plugins.assistant_identity.contract import ASSISTANT_IDENTITY
 
 from .app import create_app
 from .state import USERNAME, OwnerAuth
@@ -52,7 +53,13 @@ async def apply(ctx: Context) -> None:
     if initial is not None:
         logger.warning("[web.auth] 尚无账号，已创建 %s。初始密码 %s（首次登录后需要改成自己的；"
                        "也可在本机运行 web-login 免密进入）", USERNAME, initial)
-    app = create_app(auth, Path(__file__).with_name("login.html"))
+    def exposed_name() -> str | None:
+        with ctx.borrow(ASSISTANT_IDENTITY) as identity:
+            if identity is not None and identity.expose_on_login():
+                return identity.name()
+        return None
+
+    app = create_app(auth, Path(__file__).with_name("login.html"), branding_name=exposed_name)
     path = socket_alias_path(ctx.runtime.workspace / "runtime", "web-auth.sock")
     server = _Server(uvicorn.Config(app, log_level="warning", lifespan="off",
                                     timeout_keep_alive=30, timeout_graceful_shutdown=5))

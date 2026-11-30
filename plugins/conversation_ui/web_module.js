@@ -62,7 +62,7 @@ function recordWidthSample(samples, width, at, t = SNAP_TUNING) {
 }
 
 // 聊天由 Host SDK 挂进同一文档（ADR 0126）。聊天发来的事件经 hooks 转给工作台，没有工作台时取默认值。
-function connectChat(chatHost, railActions) {
+function connectChat(chatHost, railActions, initialAssistantName) {
   const hooks = { session() {}, overlay() {}, headerAction() {}, intent: async () => "unhandled" };
   const handle = mountChat(chatHost, {
     activateRailAction: (id) => railActions.find((entry) => entry.id === id)?.onActivate(),
@@ -72,6 +72,9 @@ function connectChat(chatHost, railActions) {
     requestIntent: (name, session, payload) => hooks.intent(name, session, payload),
   });
   handle.setRailActions(railActions.map(({ id, order, label, iconSvg }) => ({ id, order, label, iconSvg })));
+  if (typeof initialAssistantName === "string" && initialAssistantName) {
+    handle.setAssistantName?.(initialAssistantName);
+  }
   return {
     handle,
     hooks,
@@ -1363,7 +1366,10 @@ function renderConversation(ctx, host, view, props) {
   const chatHost = element("div", "conversation-page-chat");
   root.appendChild(chatHost);
   host.replaceChildren(root);
-  const chat = connectChat(chatHost, railActions);
+  const chat = connectChat(chatHost, railActions, ctx.branding?.assistantName);
+  const stopBranding = ctx.branding?.subscribe
+    ? ctx.branding.subscribe(() => chat.handle.setAssistantName?.(ctx.branding.assistantName))
+    : () => {};
   const workbench = entries.length ? mountTools(root, chat, tools, entries) : null;
   // 页面隐藏后再返回时告诉聊天"重新显示了"，由聊天通知各插件重读；不重建聊天、不清空编辑器。
   const visibility = new IntersectionObserver((records) => {
@@ -1375,6 +1381,7 @@ function renderConversation(ctx, host, view, props) {
   const stopReveal = ctx.navigation.onReveal(settingsClosed);
   workbench?.start();
   return () => {
+    stopBranding();
     stopReveal();
     visibility.disconnect();
     workbench?.dispose();
