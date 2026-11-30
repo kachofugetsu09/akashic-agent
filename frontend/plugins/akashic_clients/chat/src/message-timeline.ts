@@ -588,6 +588,16 @@ export function timelineReplyGroups(messages: TimelineMessage[], activities: Rep
     completed.delete(id); moved.delete(id); hiddenBodies.delete(id);
   }
   for (const [handle, members] of active) active.set(handle, members.filter(item => !inline.outputs.has(item.id)));
+  // 未被实时活动接管的未收尾输出（如弱网切回会话、reply.status 尚未到达，或异常中断的旧轮次）：
+  // 仍把同来源连续的多条 output 归并到末条上，首帧即按单一过程流折叠最近 3 步，避免先铺满全屏再跳变。
+  for (const members of pending.values()) {
+    const remaining = members.filter((item) => !inline.outputs.has(item.id) && !moved.has(item.id));
+    if (remaining.length <= 1) continue;
+    const tail = remaining.at(-1)!;
+    completed.set(tail.id, remaining);
+    hiddenBodies.delete(tail.id);
+    for (const earlier of remaining.slice(0, -1)) moved.add(earlier.id);
+  }
   // 轮次还没结束（末条输出 finish=continue，之后没有输入或控制收尾）的输出：本会话的回复状态还没同步到时按原位显示，
   // 不能当成已落定的一轮收进摘要。状态同步后，仍在运行的轮次由实时活动接管（moved）；没有活动说明它已不会再继续
   // （异常中断、没有收尾记录的旧轮次），照常收起并挂上时间与操作。

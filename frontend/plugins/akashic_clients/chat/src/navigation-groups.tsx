@@ -9,6 +9,7 @@ import { IconSwap } from "./icon-swap";
 import { SessionStatusLabel, SessionStatusMark, summarizeStatus, type SessionStatus } from "./session-status-mark";
 import { MarqueeText } from "./marquee-text";
 import { followingInView, motionTiming, settle, slideClose, slideOpen } from "./motion";
+import { keepAt } from "./tool-result-view";
 import { NavigationGroupMount, PluginUiSlot, navigationGroupSources, navigationGroupsPending, onPageShown, onPluginUiSlotInvalidated, usePluginUiCatalogVersion, type NavigationGroupSource } from "./plugin-ui-runtime";
 import { InvokePluginRender, SafePluginBoundary } from "./chat-kernel-react";
 import { createScopeFields } from "./scope-fields";
@@ -403,6 +404,7 @@ export function GroupNavigationRow({
   // 收起时下方项目用 transform 盖上来，动画结束才卸载，卸载的同一次提交里撤掉 transform，位置与终点重合。
   const hostRef = useRef<HTMLDivElement>(null);
   const disclosureRef = useRef<HTMLDivElement>(null);
+  const collapseAnchorRef = useRef<number | null>(null);
   const motionRef = useRef<Animation[]>([]);
   const previousOpen = useRef(open);
   useLayoutEffect(() => {
@@ -425,11 +427,13 @@ export function GroupNavigationRow({
     const boundary = host.closest(".chat-sidebar__navigation") ?? document.body;
     const followers = followingInView(host, boundary, height);
     if (open) {
+      collapseAnchorRef.current = null;
       motionRef.current = slideOpen(host, followers, content, height, motionTiming(host, "open"));
       return;
     }
-    // 2. 滚到底时收起，卸载后 scrollTop 会被钳制、整列下移，固定上移 height 的终点对不上：这种情况直接落位。
-    const clamped = boundary.scrollTop > Math.max(0, boundary.scrollHeight - height - boundary.clientHeight) + 1;
+    // 2. 滚到底或从吸顶行收起时，直接落位并由 keepAt 把标题行留在点击处，不做整段超长列表的位移覆盖。
+    const clamped = collapseAnchorRef.current !== null
+      || boundary.scrollTop > Math.max(0, boundary.scrollHeight - height - boundary.clientHeight) + 1;
     const animations = clamped ? [] : slideClose(host, followers, content, height, motionTiming(host, "close"));
     motionRef.current = animations;
     if (!animations.length) setClosing(false);
@@ -439,6 +443,12 @@ export function GroupNavigationRow({
     if (open || closing) return;
     settle(motionRef.current);
     motionRef.current = [];
+    const anchor = collapseAnchorRef.current;
+    collapseAnchorRef.current = null;
+    if (anchor !== null) {
+      const row = hostRef.current?.querySelector<HTMLElement>(":scope > .navigation-group__row") ?? null;
+      keepAt(row, anchor);
+    }
   }, [open, closing]);
   useEffect(() => () => settle(motionRef.current), []);
   // 项目内默认只铺前几条：一个项目攒下几十支会话时，全铺会把侧栏占满。
@@ -504,14 +514,25 @@ export function GroupNavigationRow({
   }, [hoverCard, clearHoverCard]);
   useEffect(() => () => clearHoverCard(), [clearHoverCard]);
 
-  return <div ref={hostRef} className={`navigation-group ${active ? "active" : ""}`} data-group-key={groupKey(groupRef)}>
+  return <div ref={hostRef} className={`navigation-group${active ? " active" : ""}${open || closing ? " is-open" : ""}`} data-group-key={groupKey(groupRef)}>
     <NavigationRowMenu title={group.label} className="navigation-group__row" actions={[
       { label: "新建对话", icon: <Plus size={18} aria-hidden="true" />, onSelect: onNewChat },
       ...(actions ?? []),
     ]}>
       {/* 搜索时只停用折叠，不禁用按钮：它是这一行唯一的键盘入口，行菜单（含"新建对话"）要靠它 Shift+F10 打开。 */}
       <button ref={openButtonRef} type="button" className="navigation-group__open" data-row-primary=""
-        onClick={searching ? undefined : () => { clearHoverCard(); onToggle(); }}
+        onClick={searching ? undefined : () => {
+          clearHoverCard();
+          if (open) {
+            const host = hostRef.current;
+            const row = host?.querySelector<HTMLElement>(":scope > .navigation-group__row") ?? null;
+            const stuck = Boolean(host && row && row.getBoundingClientRect().top - host.getBoundingClientRect().top > 1);
+            collapseAnchorRef.current = stuck && row ? row.getBoundingClientRect().top : null;
+          } else {
+            collapseAnchorRef.current = null;
+          }
+          onToggle();
+        }}
         onPointerEnter={(event) => scheduleHoverCard(event.pointerType)}
         onPointerLeave={clearHoverCard}
         onPointerDown={clearHoverCard}

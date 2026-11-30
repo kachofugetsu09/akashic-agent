@@ -89,6 +89,20 @@ def _gzip_cached(payload_sha256: str, payload: bytes) -> bytes:
     return body
 
 
+_JSON_GZIP_MIN_BYTES = 1024
+
+
+async def _json_response(request: Request, payload: dict[str, object]) -> Response:
+    """弱网下会话目录与消息页 JSON 体积较大，客户端声明支持 gzip 时按需压缩。"""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    headers = {"Vary": "Accept-Encoding"}
+    if len(raw) >= _JSON_GZIP_MIN_BYTES and accepts_gzip_header(request.headers.get("accept-encoding", "")):
+        body = await run_file_io(lambda: gzip.compress(raw, compresslevel=5, mtime=0))
+        headers["Content-Encoding"] = "gzip"
+        return Response(content=body, media_type="application/json", headers=headers)
+    return Response(content=raw, media_type="application/json", headers=headers)
+
+
 class ReadMarkUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     session_id: str = Field(min_length=1, max_length=512)
@@ -333,11 +347,13 @@ def create_chat_app(
 
     @app.get("/api/chat/sessions")
     async def list_sessions(
+        request: Request,
         page_size: int = Query(50, ge=1, le=200),
         after_time: str | None = Query(default=None),
         after_key: str | None = Query(default=None),
-    ) -> dict[str, object]:
-        return await service.list_sessions(page_size=page_size, after_time=after_time, after_key=after_key)
+    ) -> Response:
+        payload = await service.list_sessions(page_size=page_size, after_time=after_time, after_key=after_key)
+        return await _json_response(request, payload)
 
     @app.post("/api/chat/sessions/{session_key:path}/delete")
     async def delete_session(session_key: str) -> dict[str, object]:
@@ -550,23 +566,32 @@ def create_chat_app(
     @app.get("/api/chat/sessions/{session_key:path}/messages")
     async def list_messages(
         session_key: str,
+        request: Request,
         page_size: int = Query(50, ge=1, le=200),
         before_seq: int | None = Query(default=None, ge=0),
         through_seq: int | None = Query(default=None, ge=-1),
         after_seq: int | None = Query(default=None, ge=-1),
-    ) -> dict[str, object]:
-        return await service.list_messages(session_key, page_size=page_size, before_seq=before_seq,
-                                           through_seq=through_seq, after_seq=after_seq)
+    ) -> Response:
+        payload = await service.list_messages(
+            session_key,
+            page_size=page_size,
+            before_seq=before_seq,
+            through_seq=through_seq,
+            after_seq=after_seq,
+        )
+        return await _json_response(request, payload)
 
     # 会话内查找：服务端按完整历史匹配正文，返回命中消息的位置与摘要，前端据此预览并跳转。
     # 空查询只建好索引（打开查找框时预热，长会话首建约半秒，输入完成前就绪）。
     @app.get("/api/chat/sessions/{session_key:path}/search")
     async def search_messages(
         session_key: str,
+        request: Request,
         q: str = Query(default="", max_length=200),
         limit: int = Query(200, ge=1, le=500),
-    ) -> dict[str, object]:
-        return await service.search_messages(session_key, q=q, limit=limit)
+    ) -> Response:
+        payload = await service.search_messages(session_key, q=q, limit=limit)
+        return await _json_response(request, payload)
 
     @app.websocket("/ws")
     async def chat_ws(websocket: WebSocket, watch_sessions: bool = False) -> None:
