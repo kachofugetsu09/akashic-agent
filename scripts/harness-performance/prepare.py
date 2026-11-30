@@ -79,7 +79,7 @@ def _extra_arguments(ensure_bundle: Any) -> dict[str, str]:
 
 
 # 只通过正式安装链与模型设置命令写入状态，不直接改数据库。
-async def install_and_configure(side: Side) -> None:
+async def install_and_configure(side: Side, *, context_window: int = 1_000_000) -> None:
     from agent.config import Config
     from agent.plugin_composition.config_input import save_config
     from bootstrap.app import AppRuntime
@@ -121,7 +121,7 @@ async def install_and_configure(side: Side) -> None:
         revision = await command({
             "type": "add_model", "expected_revision": revision, "model_id": "mock", "connection_id": "mock",
             "kind": "chat", "model": "llm-mock",
-            "capabilities": {"context_window": 1_000_000, "max_output_tokens": 16384, "supports_tool_calls": True},
+            "capabilities": {"context_window": context_window, "max_output_tokens": 16384, "supports_tool_calls": True},
             "capability_sources": {},
         })
         _ = await command({"type": "set_default", "expected_revision": revision, "role": "default", "model_id": "mock"})
