@@ -36,6 +36,21 @@ def _remember(ids: tuple[str, ...]) -> None:
     _CHECKED_IDS[id(ids)] = ids
 
 
+# 同一代摘要的覆盖集合与声明位置：每轮组装都要查，按元组身份缓存，不必每轮重建上万项。
+_COVERAGE: dict[int, tuple[tuple[str, ...], frozenset[str], Mapping[str, int]]] = {}
+
+
+def summary_coverage(ids: tuple[str, ...]) -> tuple[frozenset[str], Mapping[str, int]]:
+    known = _COVERAGE.get(id(ids))
+    if known is not None and known[0] is ids:
+        return known[1], known[2]
+    entry = (ids, frozenset(ids), MappingProxyType({identity: index for index, identity in enumerate(ids)}))
+    if len(_COVERAGE) >= _CHECKED_IDS_SIZE:
+        _COVERAGE.clear()
+    _COVERAGE[id(ids)] = entry
+    return entry[1], entry[2]
+
+
 def settled_prefixes(messages: Sequence[Message]) -> tuple[int, ...]:
     """返回工具已结算或被明确放弃的前缀长度；不伪造任何工具结果。"""
     pending: dict[CallRef, Message] = {}

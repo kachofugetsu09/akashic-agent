@@ -30,6 +30,7 @@ from .api import (
     check_summary,
     check_notice,
     decode_material,
+    summary_coverage,
     settled_prefixes,
     summary_indexes,
 )
@@ -83,14 +84,14 @@ def _summary_ids(snapshot: Sequence[Message], summary: Summary | None, history_a
         if history_after >= 0:
             raise ValueError("窗口读面需要覆盖省略前缀的摘要")
         return frozenset()
-    covered = frozenset(summary.source_message_ids)
+    covered, declared = summary_coverage(summary.source_message_ids)
     if history_after < 0:
         _ = summary_indexes(snapshot, summary.source_message_ids)
     else:
         # 窗口内仍可能有被覆盖的消息（空洞之后或更新一代摘要）；它们保持摘要声明的顺序。
-        present = tuple(message.message_id for message in snapshot if message.message_id in covered)
-        visible = frozenset(present)
-        if tuple(identity for identity in summary.source_message_ids if identity in visible) != present:
+        # 摘要身份不重复，按声明位置严格递增即与实际顺序一致；只走窗口，不扫全部覆盖。
+        present = [declared[message.message_id] for message in snapshot if message.message_id in covered]
+        if any(left >= right for left, right in zip(present, present[1:], strict=False)):
             raise ValueError("摘要来源必须按实际消息顺序排列且不能重复")
     # 2. 覆盖与原文两边都必须保留完整工具配对；明确 abandon 的迟到结果沿原规则处理。
     pending: dict[CallRef, Message] = {}
