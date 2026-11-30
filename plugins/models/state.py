@@ -268,7 +268,9 @@ class _BoundChat:
             return response
         try:
             parts = measure(request)
+            log_timing("model.compose.measured", operation_id=call_id)
             await run_file_io(lambda: log.put(call_id, parts))
+            log_timing("model.compose.put", operation_id=call_id)
         except (sqlite3.Error, OSError, ValueError, TypeError):
             logger.warning("context composition record failed call=%s", call_id, exc_info=True)
         return response
