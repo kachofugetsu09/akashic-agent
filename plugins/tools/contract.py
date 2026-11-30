@@ -55,12 +55,29 @@ class ResultLike(Protocol):
     def parts(self) -> tuple[ContentPart, ...]: ...
 
 
+class CallHistory(Protocol):
+    """调用消息及其之前的已提交日志；只读查询，上界固定为调用消息。"""
+
+    async def get(self, message_id: str) -> Message | None: ...
+
+    async def inputs(self) -> tuple[Message, ...]: ...
+
+    async def latest_control(self, source: str, action: str) -> Message | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class CallSource:
-    """实际调用的不可变消息前缀；不携带 reader 或任何写入能力。"""
+    """实际调用的不可变日志尾部；不携带 reader 或任何写入能力。
+
+    messages 从调用来源最近一次闭合 Turn 的边界之后开始（含交错的其他来源），
+    末条是调用消息，足以投影调用所在的 open Turn；更早的记录经 history 点查。
+    """
 
     call_ref: CallRef
     messages: tuple[Message, ...]
+    history: CallHistory
+    # messages 之前的闭合边界；投影尾部时作为 after_seq 传入，Turn.after_seq 才与完整前缀一致。
+    after_seq: int = -1
 
     @property
     def effect_key(self) -> str:

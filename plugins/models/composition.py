@@ -89,25 +89,48 @@ class CompositionLog:
         self._path = path
         self._lock = threading.Lock()
         self._pruned: float | None = None
+        self._writer: sqlite3.Connection | None = None
 
     # 每次连接都确认表在：文件被删掉后下次写入原地重建，不靠进程内的「已建表」标记。
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path)
+    def _connect(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
+        connection = sqlite3.connect(self._path, check_same_thread=check_same_thread)
         _ = connection.execute(
             "CREATE TABLE IF NOT EXISTS composition (call_id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, parts TEXT NOT NULL)")
         _ = connection.execute("CREATE INDEX IF NOT EXISTS composition_recorded ON composition (recorded_at)")
         return connection
 
+    # 每次模型调用都写一行：常驻 WAL 连接、NORMAL 同步，提交不等 fsync；丢最后几行构成只少几轮统计。
+    # 文件被删掉时重开连接，原地重建。调用方持有 _lock。
+    def _write_connection(self) -> sqlite3.Connection:
+        if self._writer is not None and not self._path.exists():
+            self._writer.close()
+            self._writer = None
+        if self._writer is None:
+            connection = self._connect(check_same_thread=False)
+            _ = connection.execute("PRAGMA journal_mode=WAL")
+            _ = connection.execute("PRAGMA synchronous=NORMAL")
+            self._writer = connection
+        return self._writer
+
     # 写入时每小时最多清一次超出保留期的行；失败由调用方记日志，不影响调用本身。
     def put(self, call_id: str, parts: Parts) -> None:
         now = datetime.now(UTC)
-        with self._lock, closing(self._connect()) as connection, connection:
-            _ = connection.execute("INSERT OR REPLACE INTO composition VALUES (?, ?, ?)",
-                                   (call_id, now.isoformat(), json.dumps(parts, ensure_ascii=False)))
-            if self._pruned is None or time.monotonic() - self._pruned >= _PRUNE_SECONDS:
-                _ = connection.execute("DELETE FROM composition WHERE recorded_at < ?",
-                                       ((now - timedelta(days=_KEEP_DAYS)).isoformat(),))
-                self._pruned = time.monotonic()
+        with self._lock:
+            connection = self._write_connection()
+            with connection:
+                _ = connection.execute("INSERT OR REPLACE INTO composition VALUES (?, ?, ?)",
+                                       (call_id, now.isoformat(), json.dumps(parts, ensure_ascii=False)))
+                if self._pruned is None or time.monotonic() - self._pruned >= _PRUNE_SECONDS:
+                    _ = connection.execute("DELETE FROM composition WHERE recorded_at < ?",
+                                           ((now - timedelta(days=_KEEP_DAYS)).isoformat(),))
+                    self._pruned = time.monotonic()
+
+    # 随模型 store 退役关闭常驻写连接。
+    def close(self) -> None:
+        with self._lock:
+            if self._writer is not None:
+                self._writer.close()
+                self._writer = None
 
     # 整个文件里最早一条的时间：界面据此说明从何时开始有构成。
     def first(self) -> str | None:

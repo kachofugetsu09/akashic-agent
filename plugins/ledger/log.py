@@ -1525,8 +1525,13 @@ class MessageReader:
     def source_names(self) -> frozenset[str]:
         """只读取本 Session 中出现过的来源，不解码消息正文。"""
         with self._log._read(snapshot=False):
+            # 逐个跳到下一个来源名：每个来源一次索引查找；DISTINCT 会扫遍整个 Session 的索引项。
             rows = self._log._connection.execute(
-                "SELECT DISTINCT source FROM messages WHERE session_key=?", (self._session_id,),
+                "WITH RECURSIVE names(source) AS ("
+                "SELECT (SELECT source FROM messages WHERE session_key=?1 ORDER BY source LIMIT 1) "
+                "UNION ALL SELECT (SELECT source FROM messages WHERE session_key=?1 AND source>names.source "
+                "ORDER BY source LIMIT 1) FROM names WHERE names.source IS NOT NULL) "
+                "SELECT source FROM names WHERE source IS NOT NULL", (self._session_id,),
             ).fetchall()
         return frozenset(row[0] for row in rows)
 
@@ -1539,6 +1544,21 @@ class MessageReader:
                 (self._session_id, source, through_seq),
             ).fetchone()
             return None if row is None else self._log._decode(row)
+
+    # 前缀里全部 Input（按 seq）：逐来源走 kind 索引，只解码 Input，不扫其余正文。
+    def inputs(self, *, through_seq: int) -> tuple[Message, ...]:
+        with self._log._read(snapshot=False):
+            rows = self._log._connection.execute(
+                "WITH RECURSIVE names(source) AS ("
+                "SELECT (SELECT source FROM messages WHERE session_key=?1 ORDER BY source LIMIT 1) "
+                "UNION ALL SELECT (SELECT source FROM messages WHERE session_key=?1 AND source>names.source "
+                "ORDER BY source LIMIT 1) FROM names WHERE names.source IS NOT NULL) "
+                "SELECT m.* FROM names CROSS JOIN messages m ON m.session_key=?1 AND m.source=names.source "
+                "AND json_extract(m.body,'$.kind')='input' AND m.seq<=?2 "
+                "WHERE names.source IS NOT NULL ORDER BY m.seq",
+                (self._session_id, through_seq),
+            ).fetchall()
+            return tuple(self._log._decode(row) for row in rows)
 
     def message_ids(self) -> tuple[str, ...]:
         """按 seq 列出本 Session 全部消息身份；在调用者的读面内执行，不解码正文。"""
@@ -1646,14 +1666,17 @@ class MessageReader:
                 raise TypeError("Control scan callback must be synchronous")
             return result
 
-    def latest_control(self, source: str, *, through_seq: int) -> Message | None:
-        """读取固定前缀内最后一条同来源 Control，不解码较早的正文。"""
+    def latest_control(self, source: str, *, through_seq: int, action: str | None = None) -> Message | None:
+        """读取固定前缀内最后一条同来源（可限定动作）的 Control，不解码较早的正文。"""
+        sql = ("SELECT * FROM messages WHERE session_key=? AND source=? AND seq<=? "
+               "AND json_extract(body,'$.kind')='control'")
+        values: list[object] = [self._session_id, source, through_seq]
+        if action is not None:
+            # 动作在库内过滤：沿 kind 索引倒序找到第一条匹配即停，不在 Python 里解码其余 Control。
+            sql += " AND json_extract(body,'$.action')=?"
+            values.append(action)
         with self._log._read():
-            row = self._log._connection.execute(
-                "SELECT * FROM messages WHERE session_key=? AND source=? AND seq<=? "
-                "AND json_extract(body,'$.kind')='control' ORDER BY seq DESC LIMIT 1",
-                (self._session_id, source, through_seq),
-            ).fetchone()
+            row = self._log._connection.execute(sql + " ORDER BY seq DESC LIMIT 1", values).fetchone()
             return None if row is None else self._log._decode(row)
 
     def scan(
@@ -1806,12 +1829,14 @@ class MessageReader:
         missing = tuple(identity for identity in identities if identity not in resolved)
         if missing:
             with log._read():
+                # CROSS JOIN 固定从缺失 ID 出发走主键；按 session_key 驱动会逐行读遍整个 Session。
                 rows = log._connection.execute(
-                    "SELECT m.id,ma.ordinal,a.* FROM messages m "
+                    "SELECT m.id,ma.ordinal,a.* FROM json_each(?) j "
+                    "CROSS JOIN messages m ON m.id=j.value "
                     "LEFT JOIN message_attachments ma ON ma.message_id=m.id "
                     "LEFT JOIN attachments a ON a.artifact_id=ma.artifact_id "
-                    "WHERE m.session_key=? AND m.id IN (SELECT value FROM json_each(?)) "
-                    "ORDER BY m.seq,ma.ordinal", (self._session_id, json.dumps(missing)),
+                    "WHERE m.session_key=? "
+                    "ORDER BY m.seq,ma.ordinal", (json.dumps(missing), self._session_id),
                 ).fetchall()
             refs: dict[str, list[AttachmentRef]] = {}
             for row in rows:

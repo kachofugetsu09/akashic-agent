@@ -18,6 +18,38 @@ from plugins.ledger.contract import (
 )
 from plugins.context.contract import MaterialData
 
+# 已核对过的摘要覆盖元组：摘要记录不可变且每轮复用同一元组，同一对象不必每轮重扫上万条 ID。
+# 持有元组本身（而非 id）防止回收后 id 复用；只保留最近几代。
+_CHECKED_IDS: dict[int, tuple[str, ...]] = {}
+_CHECKED_IDS_SIZE = 8
+
+
+def _checked(ids: object) -> tuple[str, ...] | None:
+    known = _CHECKED_IDS.get(id(ids))
+    return known if known is ids else None
+
+
+# 材料可能在多个文件线程里解码；超量时整表清空，避免并发淘汰同一键。
+def _remember(ids: tuple[str, ...]) -> None:
+    if len(_CHECKED_IDS) >= _CHECKED_IDS_SIZE:
+        _CHECKED_IDS.clear()
+    _CHECKED_IDS[id(ids)] = ids
+
+
+# 同一代摘要的覆盖集合与声明位置：每轮组装都要查，按元组身份缓存，不必每轮重建上万项。
+_COVERAGE: dict[int, tuple[tuple[str, ...], frozenset[str], Mapping[str, int]]] = {}
+
+
+def summary_coverage(ids: tuple[str, ...]) -> tuple[frozenset[str], Mapping[str, int]]:
+    known = _COVERAGE.get(id(ids))
+    if known is not None and known[0] is ids:
+        return known[1], known[2]
+    entry = (ids, frozenset(ids), MappingProxyType({identity: index for index, identity in enumerate(ids)}))
+    if len(_COVERAGE) >= _CHECKED_IDS_SIZE:
+        _COVERAGE.clear()
+    _COVERAGE[id(ids)] = entry
+    return entry[1], entry[2]
+
 
 def settled_prefixes(messages: Sequence[Message]) -> tuple[int, ...]:
     """返回工具已结算或被明确放弃的前缀长度；不伪造任何工具结果。"""
@@ -79,10 +111,12 @@ class Summary:
         ids = tuple(self.source_message_ids)
         if not self.reference or not isinstance(self.reference, str):
             raise ValueError("摘要必须有持久来源引用")
-        if not ids or any(not isinstance(item, str) or not item for item in ids):
-            raise ValueError("摘要必须声明覆盖的消息")
-        if len(set(ids)) != len(ids):
-            raise ValueError("摘要消息引用不能重复")
+        if _checked(ids) is None:
+            if not ids or any(not isinstance(item, str) or not item for item in ids):
+                raise ValueError("摘要必须声明覆盖的消息")
+            if len(set(ids)) != len(ids):
+                raise ValueError("摘要消息引用不能重复")
+            _remember(ids)
         if not isinstance(self.content, str) or not self.content:
             raise ValueError("摘要正文不能为空")
         object.__setattr__(self, "source_message_ids", ids)
@@ -179,10 +213,14 @@ def _summary(value: object) -> Summary | None:
     content = data["content"]
     if not isinstance(reference, str) or not isinstance(content, str):
         raise TypeError("summary 的 reference/content 必须是字符串")
-    source_ids = _sequence(data["source_message_ids"], "summary.source_message_ids")
-    if any(not isinstance(item, str) for item in source_ids):
-        raise TypeError("summary.source_message_ids 必须是字符串数组")
-    return Summary(reference, cast(tuple[str, ...], source_ids), content)
+    raw_ids = data["source_message_ids"]
+    source_ids = _checked(raw_ids)
+    if source_ids is None:
+        items = _sequence(raw_ids, "summary.source_message_ids")
+        if any(not isinstance(item, str) for item in items):
+            raise TypeError("summary.source_message_ids 必须是字符串数组")
+        source_ids = cast(tuple[str, ...], items)
+    return Summary(reference, source_ids, content)
 
 
 def _reminder(value: object) -> Reminder:

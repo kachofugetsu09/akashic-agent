@@ -261,14 +261,13 @@ class _BoundChat:
         finally:
             live_runs.pop(run_key, None)
 
-    # 成功调用记下各部分份额；纯估算加一次小写入，失败只记日志，不影响回答。
+    # 成功调用记下各部分份额：估算与写入都在文件线程，写入走常驻 WAL 连接不等 fsync；失败只记日志，不影响回答。
     async def _composed(self, request: ModelRequest, response: LLMResponse) -> LLMResponse:
         log, call_id = self._store.composition, response.call_record_id
         if log is None or call_id is None:
             return response
         try:
-            parts = measure(request)
-            await run_file_io(lambda: log.put(call_id, parts))
+            await run_file_io(lambda: log.put(call_id, measure(request)))
         except (sqlite3.Error, OSError, ValueError, TypeError):
             logger.warning("context composition record failed call=%s", call_id, exc_info=True)
         return response

@@ -331,6 +331,10 @@ class SummaryRecords:
         record = self._read_record(reference)
         if record is None:
             return None
+        # 读到的就是调用方已核对的那一代：记录不可变，内容一致即整条父链已核对过。
+        trusted = None if known is None else known(reference)
+        if trusted is not None and trusted == record:
+            return record
         return _check_lineage(record, self._read_record, record.session_id, known)
 
     def head(
@@ -380,7 +384,9 @@ class SummaryRecords:
                 if existing != record:
                     raise ValueError("同一摘要出处的内容发生漂移")
                 return cast(SummaryRecord, existing)
-            current = self.head(record.session_id)
+            # parent 由调用方从已核对的 head 读出；写锁内只核对新增一代，不再逐代重走父链。
+            known = None if parent is None else {parent.reference: parent}.get
+            current = self.head(record.session_id, known=known)
             if current != parent:
                 raise MessageConflict("摘要 parent 已被其他发布推进")
             generation = 1 if parent is None else parent.generation + 1
@@ -393,7 +399,7 @@ class SummaryRecords:
                              if identity in parent_ids) != parent.source_message_ids):
                 raise ValueError("后续摘要不能撤回已有来源")
 
-            _check_lineage(record, self._read_record, record.session_id)
+            _check_lineage(record, self._read_record, record.session_id, known)
 
             # 2. 源消息身份与顺序在同一 authority 的事务中校验；只读身份序列，不在写锁内解码整段正文。
             indexes = _source_indexes(reader.message_ids(), record.source_message_ids)

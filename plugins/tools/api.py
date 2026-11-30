@@ -7,14 +7,17 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 from plugins.ledger.contract import MessageReader, MessageWriter, OwnerStore
+from core.common.file_io import run_file_io
 from plugins.ledger.contract import (
     CallRef,
     ContentPart,
     Control,
+    Message,
     Output,
     ToolCall,
     ToolResult,
 )
+from plugins.turn_projection.contract import open_turn_start
 from plugins.tools.contract import (
     BoundTool as BoundTool,
     CallSource as CallSource,
@@ -78,12 +81,15 @@ class MessageReply:
         return call
 
     def source(self) -> CallSource:
-        """只取实际请求的日志前缀，后来接纳的输入不能改变参数准备。"""
+        """只取调用所在 open Turn 的日志尾部，后来接纳的输入不能改变参数准备。"""
         message = self.reader.get(self.call_ref.message_id)
         if message is None:
             raise ValueError("工具调用消息缺失")
-        # 已提交前缀按 revision 核对并复用共享读面，不再整段重新解码。
-        return CallSource(self.call_ref, tuple(self.reader.committed_snapshot(through_seq=message.seq)))
+        # 长会话的完整前缀解码要数秒、数百 MB，且与回复的窗口读面互相挤掉；
+        # 尾部从同来源最近闭合边界开始，与完整前缀投影出的 open Turn 相同。
+        after = open_turn_start(self.reader, message.source, message.seq)
+        tail = self.reader.committed_snapshot(through_seq=message.seq, after_seq=after)
+        return CallSource(self.call_ref, tuple(tail), _CallHistory(self.reader, message.seq), after)
 
     def check(self, state: OwnerStore) -> None:
         state.check_access(self.reader, self.writer)
@@ -127,6 +133,26 @@ class MessageReply:
         if not isinstance(body, ToolResult) or body.call_ref != self.call_ref:
             raise ValueError("工具结果不属于原调用")
         return Result(body.outcome, body.parts)
+
+
+class _CallHistory:
+    """调用上界内的点查；每次在文件线程读取，不保留会话正文。"""
+
+    def __init__(self, reader: MessageReader, through_seq: int):
+        self._reader = reader
+        self._through_seq = through_seq
+
+    async def get(self, message_id: str) -> Message | None:
+        message = await run_file_io(lambda: self._reader.get(message_id))
+        return message if message is not None and message.seq <= self._through_seq else None
+
+    async def inputs(self) -> tuple[Message, ...]:
+        return await run_file_io(lambda: self._reader.inputs(through_seq=self._through_seq))
+
+    async def latest_control(self, source: str, action: str) -> Message | None:
+        return await run_file_io(
+            lambda: self._reader.latest_control(source, through_seq=self._through_seq, action=action),
+        )
 
 
 def display_tool(metadata: Mapping[str, object]) -> ToolDisplay:
