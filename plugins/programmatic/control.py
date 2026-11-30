@@ -107,6 +107,10 @@ class Programmatic:
             return reader.head(source=source), tuple(ended)
         # 2. 读取期间可能恢复同一 Input；旧前缀不能结束后来建立的回传通道。
         head, ended = await reader.read_async(read)
+        # 3. 无结束项时水位照记，读期间新写入交给下次增量判定；否则快速工具循环里 head 总在前移，每轮都会全量重读。
+        if not ended:
+            self._settled[reader.session_id] = (head, frozenset(input_ids))
+            return
         if reader.head(source=source) != head:
             return
         self._settled[reader.session_id] = (head, frozenset(input_ids))
