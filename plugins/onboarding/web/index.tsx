@@ -159,7 +159,7 @@ function useCatalog(data: WebResource<Snapshot>) {
 
 // 设置里的“新手引导”分节：平时是能力概览，可从这里重走整屏流程；首跑自动进入流程。
 function OnboardingSection({data, navigation, branding, renderRoute, close, surfaceHost, auto}: {
-  data: WebResource<Snapshot>; navigation: Navigation; branding: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; close?: () => void; surfaceHost: HTMLElement; auto: boolean;
+  data: WebResource<Snapshot>; navigation: Navigation; branding?: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; close?: () => void; surfaceHost: HTMLElement; auto: boolean;
 }) {
   const [running, setRunning] = useState(auto);
   const {catalog, statuses, error, refresh} = useCatalog(data);
@@ -198,9 +198,13 @@ function OnboardingSection({data, navigation, branding, renderRoute, close, surf
 }
 
 function Onboarding({data, navigation, branding, renderRoute, exit, surfaceHost}: {
-  data: WebResource<Snapshot>; navigation: Navigation; branding: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; exit: () => void; surfaceHost: HTMLElement;
+  data: WebResource<Snapshot>; navigation: Navigation; branding?: WebHostContextV1["branding"]; renderRoute?: RenderSettingsRoute; exit: () => void; surfaceHost: HTMLElement;
 }) {
-  const assistantName = useSyncExternalStore(branding.subscribe, () => branding.assistantName);
+  const subscribeBranding = useCallback(
+    (listener: () => void) => branding?.subscribe ? branding.subscribe(listener) : () => undefined,
+    [branding],
+  );
+  const assistantName = useSyncExternalStore(subscribeBranding, () => branding?.assistantName ?? "Akashic");
   const {catalog, statuses, chosen, setChosen, error, refresh} = useCatalog(data);
   const [resume] = useState(takeResume);
   const [planned, setPlanned] = useState<Set<string> | null>(() => resume?.planned ? new Set(resume.planned) : null);

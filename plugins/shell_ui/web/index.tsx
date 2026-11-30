@@ -157,10 +157,15 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
   settingsPlugins: WebMountView;
   http: WebHostContextV1["http"];
   navigation: WebHostContextV1["navigation"];
-  branding: WebHostContextV1["branding"];
+  branding?: WebHostContextV1["branding"];
   inventory: InventoryResource;
 }): React.ReactElement {
-  const assistantName = useSyncExternalStore(branding.subscribe, () => branding.assistantName);
+  // 旧版宿主在 Core 升级后原地激活新版模块时可能缺少 ctx.branding，做兜底防止整页崩溃。
+  const subscribeBranding = useCallback(
+    (listener: () => void) => branding?.subscribe ? branding.subscribe(listener) : () => undefined,
+    [branding],
+  );
+  const assistantName = useSyncExternalStore(subscribeBranding, () => branding?.assistantName ?? "Akashic");
   const bandEntries = useMemo(() => checkPages(pages.entries), [pages.entries]);
   const railActionEntries = useMemo(() => checkRailActions(railActions.entries), [railActions.entries]);
   const sectionEntries = useMemo(() => checkSettingsSections(settings.entries), [settings.entries]);

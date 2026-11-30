@@ -30,8 +30,12 @@ interface WebModulePayload {
   contractSha256: string;
 }
 
+/** 当前宿主运行时支持的最高 WebHostContext 能力版本；服务端要求更高版本时整页刷新而非原地注入不兼容模块。 */
+const SUPPORTED_HOST_PROTOCOL_VERSION = 2;
+
 interface WebUiBootstrap {
   schemaVersion: 1;
+  hostProtocolVersion: number;
   snapshotId: string;
   catalogId: string;
   assistantName: string;
@@ -734,6 +738,10 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
     if (response.status === 401) throw new WebHostUnauthorizedError();
     if (!response.ok) throw new Error(`界面目录暂时不可用（${response.status}）`);
     const bootstrap = parseBootstrap(await response.json());
+    if (bootstrap.hostProtocolVersion > SUPPORTED_HOST_PROTOCOL_VERSION) {
+      window.location.reload();
+      throw new Error("宿主前端版本已更新，正在刷新页面");
+    }
     if (applyBranding) branding.set(bootstrap.assistantName);
     const next = new BrowserCatalogSession(bootstrap, navigation, branding);
     try {
@@ -909,7 +917,10 @@ function parseBootstrap(value: unknown): WebUiBootstrap {
   const assistantName = typeof value.assistantName === "string" && value.assistantName.trim()
     ? value.assistantName.trim()
     : "Akashic";
-  return { schemaVersion: 1, snapshotId: value.snapshotId, catalogId: value.catalogId, assistantName, modules };
+  const hostProtocolVersion = typeof value.hostProtocolVersion === "number" && Number.isSafeInteger(value.hostProtocolVersion) && value.hostProtocolVersion >= 1
+    ? value.hostProtocolVersion
+    : 1;
+  return { schemaVersion: 1, hostProtocolVersion, snapshotId: value.snapshotId, catalogId: value.catalogId, assistantName, modules };
 }
 
 function verifyAsset(content: string, bytes: number, digest: string): void {

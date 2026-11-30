@@ -1,6 +1,6 @@
 import { useHistoryWindow } from "./history-window";
 import { mergeTimelineMessages, readMessageLogFrame, type ReplyActivity, type TimelineMessage, type TimelineReply } from "./message-timeline";
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { createUuid, createUuidV7 } from "./browser-uuid.ts";
 import type { ChatMessage } from "./chat-message";
 import type { ComposerFile } from "./desktop-composer";
@@ -1287,21 +1287,25 @@ export function useDesktopChatController() {
     );
     const initialActivities = reuseReply ? cachedReply.activities : [];
     const initialAvailable = reuseReply ? cachedReply.available : null;
-    setFollowAfter(cached?.throughSeq ?? null);
     replyActivitiesRef.current = initialActivities;
-    setReplyActivities(initialActivities);
-    setReplyAvailable(initialAvailable);
-    setStatusLive(replyChatStatus(initialActivities, 0, cached?.items ?? [], initialAvailable));
     setStopPending(false);
     setActiveSessionId(sessionId);
     setPendingSessionId(sessionId);
-    setTimelineMessages(cached?.items ?? []);
-    setActiveSessionDeleted(cached?.deleted ?? false);
-    setMessages([]);
-    setHistoryThroughSeq(cached?.throughSeq ?? null);
-    setHistoryBeforeSeq(cached?.beforeSeq ?? null);
-    setHistoryHasMore(cached?.hasMore ?? false);
-    setReplyTarget(replyTargetsRef.current.get(sessionId) ?? null);
+    // 重型消息树卸载与挂载让渡到 transition：点击侧栏会话项当帧立即高亮选中态并发出网络请求，
+    // 不在 DIV.onclick 同步帧内卡死主线程（#2317）。
+    startTransition(() => {
+      setFollowAfter(cached?.throughSeq ?? null);
+      setReplyActivities(initialActivities);
+      setReplyAvailable(initialAvailable);
+      setStatusLive(replyChatStatus(initialActivities, 0, cached?.items ?? [], initialAvailable));
+      setTimelineMessages(cached?.items ?? []);
+      setActiveSessionDeleted(cached?.deleted ?? false);
+      setMessages([]);
+      setHistoryThroughSeq(cached?.throughSeq ?? null);
+      setHistoryBeforeSeq(cached?.beforeSeq ?? null);
+      setHistoryHasMore(cached?.hasMore ?? false);
+      setReplyTarget(replyTargetsRef.current.get(sessionId) ?? null);
+    });
     void (cachedFollowable ? Promise.resolve() : loadMessages(sessionId))
       .catch(reportHistoryError)
       .finally(() => {
