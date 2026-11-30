@@ -1210,9 +1210,10 @@ function mountTools(root, chat, tools, entries) {
     event.preventDefault();
   }
 
+  // 聊天模态层只影响 reveal 是否自动打开工作台，界面无需重画；不调 update()，
+  // 否则 paintStrips 的 scrollIntoView 会在抽屉关闭当帧强制整页同步布局（#2311）。
   function followChatOverlay(open) {
     state.chatOverlay = open === true;
-    update();
   }
 
   // 标签条的指针与键盘：点选、⌘/Ctrl/Shift 多选成组、中键关闭、关闭按钮；方向键与 Home/End 在本组里换标签。
