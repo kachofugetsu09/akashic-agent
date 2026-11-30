@@ -86,7 +86,7 @@ export interface ReplyActivity {
 }
 
 export type MessageLogFrame =
-  | { type: "session.following"; version: 2; session_id: string; through_seq: number; request_id: string }
+  | { type: "session.following"; version: 2; session_id: string; through_seq: number; request_id: string; deleted?: boolean }
   | { type: "messages.appended"; version: 2; session_id: string; after_seq: number; through_seq: number;
       next_after_seq: number; has_more: boolean; items: TimelineMessage[] }
   | { type: "reply.status"; version: 2; session_id: string; snapshot_id: string | null;
@@ -588,6 +588,37 @@ export function timelineReplyGroups(messages: TimelineMessage[], activities: Rep
     completed.delete(id); moved.delete(id); hiddenBodies.delete(id);
   }
   for (const [handle, members] of active) active.set(handle, members.filter(item => !inline.outputs.has(item.id)));
+  // 未被实时活动接管的未收尾输出（如弱网切回会话、reply.status 尚未到达，或异常中断的旧轮次）：
+  // 仅归并全部部件均可由 timelineFlow 完整投影的连续纯过程/旁白输出，遇到含 reply_ref 或自定义正文部件的输出时断开，
+  // 避免吞掉可见部件或丢掉原始锚点。
+  const canFoldPendingOutput = (message: TimelineMessage): boolean => {
+    if (message.body.kind !== "output" || message.attachments.length > 0) return false;
+    return message.body.parts.every((part) => {
+      if (!isTimelinePartVisible(part)) return true;
+      if ("display" in part) return part.display === "thinking";
+      return part.kind === "tool_call" || part.kind === "text" || part.kind === "context.notice" || part.kind === "history.transcript";
+    });
+  };
+  for (const members of pending.values()) {
+    let run: TimelineMessage[] = [];
+    const flushRun = () => {
+      if (run.length > 1) {
+        const tail = run.at(-1)!;
+        completed.set(tail.id, run);
+        hiddenBodies.delete(tail.id);
+        for (const earlier of run.slice(0, -1)) moved.add(earlier.id);
+      }
+      run = [];
+    };
+    for (const item of members) {
+      if (inline.outputs.has(item.id) || moved.has(item.id) || !canFoldPendingOutput(item)) {
+        flushRun();
+      } else {
+        run.push(item);
+      }
+    }
+    flushRun();
+  }
   // 轮次还没结束（末条输出 finish=continue，之后没有输入或控制收尾）的输出：本会话的回复状态还没同步到时按原位显示，
   // 不能当成已落定的一轮收进摘要。状态同步后，仍在运行的轮次由实时活动接管（moved）；没有活动说明它已不会再继续
   // （异常中断、没有收尾记录的旧轮次），照常收起并挂上时间与操作。

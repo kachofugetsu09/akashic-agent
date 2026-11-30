@@ -677,6 +677,14 @@ input {
     animation-timeline: scroll(self), scroll(self);
     animation-range: 0 24px, calc(100% - 24px) 100%;
   }
+
+  /* 有展开的吸顶项目行时取消顶部渐隐，避免吸顶的项目标题上半截被遮罩淡化；底部渐隐保留。 */
+  .chat-sidebar__navigation[data-has-sticky-group] {
+    mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--nav-fade-bottom)), transparent);
+    animation: nav-fade-bottom linear both;
+    animation-timeline: scroll(self);
+    animation-range: calc(100% - 24px) 100%;
+  }
 }
 
 /* motion-exempt: 滚动驱动的侧栏渐隐遮罩：滚动本身在合成线程，只是遮罩边缘逐帧重画，ADR 0166 已知限制 */
@@ -949,6 +957,18 @@ input {
 }
 
 .navigation-group { min-width: 0; }
+
+/* 展开项目包含大量会话时标题行吸顶，滚动到任意位置点击即可收起，不必滚回顶部。 */
+.navigation-group.is-open > .navigation-group__row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ak-color-bg-canvas);
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--ak-color-text-primary) 7%, transparent);
+}
+.navigation-group.is-open.active > .navigation-group__row {
+  background: color-mix(in oklab, var(--chat-chip) 100%, var(--ak-color-bg-canvas));
+}
 
 .navigation-group__open {
   width: auto;

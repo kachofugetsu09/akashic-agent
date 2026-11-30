@@ -641,7 +641,9 @@ export const DesktopSidebar = memo(function DesktopSidebar({
         </div>
       </div>
 
-      <div className="chat-sidebar__navigation" data-searching={searching || undefined} onKeyDown={(event) => moveSessionFocus(event, completeRowsForEnd)}>
+      <div className="chat-sidebar__navigation" data-searching={searching || undefined}
+        data-has-sticky-group={searching || navigationPins.expandedGroups.size > 0 || undefined}
+        onKeyDown={(event) => moveSessionFocus(event, completeRowsForEnd)}>
       {searching && !hasMatches ? <p className="navigation-search-empty" role="status">没有匹配的会话或分组</p> : null}
       {navigationPins.error ? <div className="navigation-pins-error" role="alert">
         <span>{navigationPins.error}</span>
