@@ -1525,8 +1525,13 @@ class MessageReader:
     def source_names(self) -> frozenset[str]:
         """只读取本 Session 中出现过的来源，不解码消息正文。"""
         with self._log._read(snapshot=False):
+            # 逐个跳到下一个来源名：每个来源一次索引查找；DISTINCT 会扫遍整个 Session 的索引项。
             rows = self._log._connection.execute(
-                "SELECT DISTINCT source FROM messages WHERE session_key=?", (self._session_id,),
+                "WITH RECURSIVE names(source) AS ("
+                "SELECT (SELECT source FROM messages WHERE session_key=?1 ORDER BY source LIMIT 1) "
+                "UNION ALL SELECT (SELECT source FROM messages WHERE session_key=?1 AND source>names.source "
+                "ORDER BY source LIMIT 1) FROM names WHERE names.source IS NOT NULL) "
+                "SELECT source FROM names WHERE source IS NOT NULL", (self._session_id,),
             ).fetchall()
         return frozenset(row[0] for row in rows)
 
