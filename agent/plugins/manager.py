@@ -2860,7 +2860,14 @@ class PluginManager:
             await asyncio.wait((previous.task,))
         if self._handoffs:
             _ = await asyncio.wait(tuple(self._handoffs.values()))
-        await self._terminate_all()
+        # 各 Fiber 的在途调用排空共用本次关闭的期限，不各自从头等满上限；
+        # 容器停止宽限按这一个期限配置，超时走既有的代清理交接。
+        operation = current_operation.get()
+        token = drain_deadline.set(None if operation is None else operation.deadline)
+        try:
+            await self._terminate_all()
+        finally:
+            drain_deadline.reset(token)
 
     async def _terminate_all(self) -> None:
         """Close the one live Root and each retained resource owner."""
