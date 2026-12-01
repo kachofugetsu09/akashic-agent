@@ -171,6 +171,9 @@ const INTENT_TIMEOUT_MS = 10_000;
 const QUOTE_LIMIT = 8 * 1024;
 const SOURCE_LIMIT = 200;
 const LAYOUT_KEY = "akashic.conversation.tools.layout.v2.";
+const LAYOUTS_KEY = "akashic.conversation.tools.layouts.v3";
+const MAX_STORED_SESSIONS = 64;
+const MAX_PARKED_INSTANCES = 6;
 const TITLE_LIMIT = 80;
 const DETAIL_LIMIT = 24;
 const HINT_LIMIT = 40;
@@ -229,18 +232,95 @@ function readIntent(name, session, payload, current) {
   return valid ? { id: newInstanceId(), name, session, payload: payload ?? null } : null;
 }
 
-// 每个会话各记一份分组（上下最多两组，每组的标签与当前标签）与展开状态；只是视图偏好，读写失败时退回新标签页。
-function readLayout(session) {
+// 每个会话各记一份分组（上下最多两组，每组的标签与当前标签）与展开状态，统一收进单键 LRU 表（上限 64 条）。
+// 主存储用 sessionStorage（多开浏览器标签页互不覆盖），冷启动从 localStorage seed 并静默镜像，刷新或新标签页可恢复。
+let layoutStoreCache = null;
+
+function normalizeLayout(value) {
+  if (!value || typeof value !== "object") return null;
+  const groups = (Array.isArray(value.groups) ? value.groups : [value]).slice(0, 2).map(readGroup).filter(Boolean);
+  if (!groups.length) return null;
+  return { open: value.open === true, groups, focus: value.focus === 1 && groups.length > 1 ? 1 : 0 };
+}
+
+function loadLayoutStore() {
+  if (layoutStoreCache) return layoutStoreCache;
+  let raw = null;
   try {
-    const value = JSON.parse(window.sessionStorage.getItem(LAYOUT_KEY + session) ?? "null");
-    if (!value || typeof value !== "object") return null;
-    const groups = (Array.isArray(value.groups) ? value.groups : [value]).slice(0, 2).map(readGroup).filter(Boolean);
-    if (!groups.length) return null;
-    return { open: value.open === true, groups, focus: value.focus === 1 && groups.length > 1 ? 1 : 0 };
+    raw = window.sessionStorage.getItem(LAYOUTS_KEY);
+    if (raw === null) {
+      const seed = window.localStorage.getItem(LAYOUTS_KEY);
+      if (seed !== null) {
+        raw = seed;
+        try { window.sessionStorage.setItem(LAYOUTS_KEY, seed); } catch { /* quota */ }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+  const map = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [session, entry] of Object.entries(parsed)) {
+          const normalized = normalizeLayout(entry);
+          if (normalized) {
+            map[session] = { ...normalized, at: Number.isFinite(entry.at) ? entry.at : 0 };
+          }
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  layoutStoreCache = map;
+  return map;
+}
+
+function persistLayoutStore(store) {
+  const keys = Object.keys(store);
+  if (keys.length > MAX_STORED_SESSIONS) {
+    keys
+      .sort((a, b) => (store[a].at ?? 0) - (store[b].at ?? 0))
+      .slice(0, keys.length - MAX_STORED_SESSIONS)
+      .forEach((key) => { delete store[key]; });
+  }
+  const serialized = JSON.stringify(store);
+  let sessionSaved = false;
+  try {
+    window.sessionStorage.setItem(LAYOUTS_KEY, serialized);
+    sessionSaved = true;
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+  try { window.localStorage.setItem(LAYOUTS_KEY, serialized); } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+  return sessionSaved;
+}
+
+function readLayout(session) {
+  const store = loadLayoutStore();
+  if (store[session]) {
+    store[session].at = Date.now();
+    const { at: _at, ...layout } = store[session];
+    return layout;
+  }
+  // 兼容旧版按会话散存的 v2 key：仅在 v3 成功写入 sessionStorage 后才清理旧键，防止配额满时丢数据。
+  try {
+    const legacy = normalizeLayout(JSON.parse(window.sessionStorage.getItem(LAYOUT_KEY + session) ?? "null"));
+    if (legacy) {
+      store[session] = { ...legacy, at: Date.now() };
+      if (persistLayoutStore(store)) {
+        try { window.sessionStorage.removeItem(LAYOUT_KEY + session); } catch { /* ignore */ }
+      }
+      return legacy;
+    }
   } catch (error) {
     if (!(error instanceof DOMException) && !(error instanceof SyntaxError)) throw error;
-    return null;
   }
+  return null;
 }
 
 function readGroup(value) {
@@ -255,11 +335,19 @@ function readGroup(value) {
 }
 
 function saveLayout(session, layout) {
-  try {
-    window.sessionStorage.setItem(LAYOUT_KEY + session, JSON.stringify(layout));
-  } catch (error) {
-    if (!(error instanceof DOMException)) throw error;
+  const store = loadLayoutStore();
+  const prev = store[session];
+  const nextJson = JSON.stringify(layout);
+  if (prev) {
+    const { at: _at, ...prevLayout } = prev;
+    if (JSON.stringify(prevLayout) === nextJson) {
+      prev.at = Date.now();
+      return;
+    }
   }
+  // 存入深拷贝，避免后续原地修改 group.clusters 等字段污染缓存里的旧快照。
+  store[session] = { ...JSON.parse(nextJson), at: Date.now() };
+  persistLayoutStore(store);
 }
 
 function clearWidth() {
@@ -527,6 +615,7 @@ function createSizing(root, splitter) {
 function createTabLifecycle(tools, isActive, currentSession, hooks) {
   const mounted = new Map();
   const reported = new Map();
+  const reportedSession = new Map();
   const listeners = { active: new Map(), session: new Map(), intent: new Map(), close: new Map() };
   const listenersOf = (kind, key) => {
     if (!listeners[kind].has(key)) listeners[kind].set(key, new Set());
@@ -569,6 +658,7 @@ function createTabLifecycle(tools, isActive, currentSession, hooks) {
     if (mounted.has(record.key)) return;
     mounted.set(record.key, () => {});
     reported.set(record.key, isActive(record.key));
+    reportedSession.set(record.key, sessionOf(record));
     const fail = (error) => {
       forget(record.key);
       record.panel.textContent = `${record.entry.label}没能加载：${error instanceof Error ? error.message : String(error)}`;
@@ -589,8 +679,17 @@ function createTabLifecycle(tools, isActive, currentSession, hooks) {
     const stop = mounted.get(key);
     mounted.delete(key);
     reported.delete(key);
+    reportedSession.delete(key);
     forget(key);
     try { stop?.(); } catch (error) { console.error("[conversation-ui] tab dispose failed", error); }
+  }
+
+  function syncSession(record) {
+    if (!mounted.has(record.key) || record.instance) return;
+    const value = currentSession();
+    if (reportedSession.get(record.key) === value) return;
+    reportedSession.set(record.key, value);
+    for (const listener of [...listenersOf("session", record.key)]) listener(value);
   }
 
   function report(record) {
@@ -601,10 +700,16 @@ function createTabLifecycle(tools, isActive, currentSession, hooks) {
     for (const listener of [...listenersOf("active", record.key)]) listener(active);
   }
 
-  // 只有跟随当前会话的单开标签收到会话变化；实例属于创建它的会话。
+  // 只有跟随当前会话的单开标签收到会话变化；非 background 且此刻隐藏的标签推迟到再次激活时再补发，
+  // 避免后台不可见面板在切会话时发无效请求或重置阅读状态。
   function session(records, value) {
-    for (const record of records)
+    for (const record of records) {
+      if (!mounted.has(record.key)) continue;
+      if (!record.entry?.background && !isActive(record.key)) continue;
+      if (reportedSession.get(record.key) === value) continue;
+      reportedSession.set(record.key, value);
       for (const listener of [...listenersOf("session", record.key)]) listener(value);
+    }
   }
 
   // 意图只交给该标签最先登记的监听，不广播。
@@ -613,10 +718,12 @@ function createTabLifecycle(tools, isActive, currentSession, hooks) {
   function dispose() {
     for (const stop of [...mounted.values()].reverse()) stop();
     mounted.clear();
+    reported.clear();
+    reportedSession.clear();
     for (const kind of Object.keys(listeners)) listeners[kind].clear();
   }
 
-  return { mount, unmount, report, session, intentListener, isMounted: (key) => mounted.has(key), dispose };
+  return { mount, unmount, report, syncSession, session, intentListener, isMounted: (key) => mounted.has(key), dispose };
 }
 
 // 标签记录：单开工具一份，跨会话复用；多开工具每个实例一份，属于创建它的会话；新标签页由宿主自己画。
@@ -708,7 +815,27 @@ function mountTools(root, chat, tools, entries) {
       record.indicator = readIndicator(value);
       update();
     },
-    instances: (record) => allTabs().filter((item) => item.entry === record.entry && item.instance).map((item) => item.instance),
+    instances: (record) => {
+      if (!record.instance) return [];
+      if (record.session === state.session) {
+        return allTabs().filter((item) => item.entry === record.entry && item.instance).map((item) => item.instance);
+      }
+      // 停放实例按其所属会话返回实例 ID（含未渲染），绝不读到当前另一个会话的列表。
+      const ids = new Set();
+      const saved = record.session ? readLayout(record.session) : null;
+      if (saved) {
+        for (const group of saved.groups) {
+          for (const tab of group.tabs) {
+            if (tab.tool === record.entry?.id && tab.instance) ids.add(tab.instance);
+          }
+        }
+      }
+      for (const parked of parkedInstances.values()) {
+        if (parked.session === record.session && parked.entry === record.entry && parked.instance) ids.add(parked.instance);
+      }
+      ids.add(record.instance);
+      return [...ids];
+    },
   });
   let disposed = false;
   let dragging = null;
@@ -888,13 +1015,15 @@ function mountTools(root, chat, tools, entries) {
   }
 
   // 2. 面板挂在所在那组的内容区（见 placePanel）；首次被选中才渲染，声明 background 的单开标签挂载即渲染，
-  //    以便在未打开时提示活动。
+  //    以便在未打开时提示活动。激活前先补发延迟的会话变更，保证标签在 onActiveChange(true) 前读到最新 session。
   function paintPanel(record) {
     const group = groupOf(record);
     record.panel.hidden = group?.activeKey !== record.key;
     if (!record.entry) return paintLaunch(record);
+    const active = isActive(record.key);
+    if (active) lifecycle.syncSession(record);
     lifecycle.report(record);
-    if (isActive(record.key)) lifecycle.mount(record);
+    if (active) lifecycle.mount(record);
   }
 
   // 新标签页只在刚变成当前标签、或工具状态变了时重画，其余更新不动 DOM；
@@ -1093,26 +1222,100 @@ function mountTools(root, chat, tools, entries) {
     activate(record.key);
   }
 
-  // 6. 换会话：上一个会话的实例与新标签页卸下，单开工具留着并跟随新会话；没去过的会话沿用当前打开的单开工具。
+  // 6. 换会话：按会话独立恢复布局；多开实例进入 LRU 隐藏保活池（不立即卸载），切回原会话 O(1) 复用；
+  //    未记录过布局的新会话干净复位为收起态，不把上一会话的工作台带过去、也不污染存储。
+  const parkedInstances = new Map();
+
+  function parkInstance(record) {
+    record.clusterId = null;
+    record.panel.hidden = true;
+    selectedKeys.delete(record.key);
+    if (!lifecycle.isMounted(record.key)) {
+      records.drop(record);
+      return false;
+    }
+    parkedInstances.delete(record.key);
+    parkedInstances.set(record.key, record);
+    return true;
+  }
+
+  function evictParkedInstances() {
+    while (parkedInstances.size > MAX_PARKED_INSTANCES) {
+      const oldestKey = parkedInstances.keys().next().value;
+      const oldest = parkedInstances.get(oldestKey);
+      parkedInstances.delete(oldestKey);
+      if (oldest) {
+        lifecycle.unmount(oldest.key, false);
+        records.drop(oldest);
+      }
+    }
+  }
+
+  function clearParkedInstances() {
+    for (const record of parkedInstances.values()) {
+      lifecycle.unmount(record.key, false);
+      records.drop(record);
+    }
+    parkedInstances.clear();
+  }
+
   function applySession(session) {
     if (session === state.session) return;
-    for (const record of allTabs()) if (record.instance || !record.entry) removeTab(record, false);
-    state.session = session;
+    // 先读取目标会话布局并预取出将要复用的停放实例，避免离开的实例入池时把待恢复实例提前淘汰。
     const layout = session ? readLayout(session) : null;
-    if (layout) adoptLayout(layout);
+    const reclaimed = new Map();
+    if (layout) {
+      for (const spec of layout.groups) {
+        for (const item of spec.tabs) {
+          if (item.tool && item.instance) {
+            const parkedKey = `${item.tool}--${item.instance}`;
+            const hit = parkedInstances.get(parkedKey);
+            if (hit && hit.session === session) {
+              parkedInstances.delete(parkedKey);
+              reclaimed.set(parkedKey, hit);
+            }
+          }
+        }
+      }
+    }
+    const newlyParked = [];
+    for (const record of [...allTabs()]) {
+      if (!record.entry) removeTab(record, false);
+      else if (record.instance) {
+        const group = groupOf(record);
+        if (group) {
+          const index = group.tabs.indexOf(record);
+          if (index >= 0) group.tabs.splice(index, 1);
+        }
+        if (parkInstance(record)) newlyParked.push(record);
+      }
+    }
+    state.session = session;
+    if (layout) {
+      adoptLayout(layout, reclaimed);
+    } else {
+      state.groups = [newGroup([records.launch()])];
+      state.focus = 0;
+      state.held = false;
+      state.open = false;
+      state.maximized = false;
+    }
+    // 未被 adoptLayout 消费的预取实例放回池尾
+    for (const record of reclaimed.values()) parkInstance(record);
     if (!allTabs().length) state.groups = [newGroup([records.launch()])];
     for (const group of state.groups) if (!activeOf(group)) group.activeKey = group.tabs[0]?.key ?? null;
-    if (!layout) remember();
+    for (const record of newlyParked) lifecycle.report(record);
+    evictParkedInstances();
     update();
     lifecycle.session(records.singles(), session);
   }
 
-  function adoptLayout(layout) {
+  function adoptLayout(layout, reclaimed = new Map()) {
     const used = new Set();
     const groups = layout.groups.map((spec) => {
       // 当前标签按存下时的下标取，再滤掉恢复不了的标签，下标不会错位。
       const restored = spec.tabs.map((item) => {
-        const tab = restoreTab(item, used);
+        const tab = restoreTab(item, used, reclaimed);
         if (tab && typeof item.clusterId === "string") tab.clusterId = item.clusterId;
         return tab;
       });
@@ -1129,10 +1332,21 @@ function mountTools(root, chat, tools, entries) {
     if (!state.open) state.maximized = false;
   }
 
-  function restoreTab(item, used) {
+  function restoreTab(item, used, reclaimed = new Map()) {
     const entry = entries.find((candidate) => candidate.id === item.tool);
     if (item.tool === null) return records.launch();
-    if (entry?.multiple && item.instance) return records.instance(entry, item.instance, state.session);
+    if (entry?.multiple && item.instance) {
+      const parkedKey = `${entry.id}--${item.instance}`;
+      if (used.has(parkedKey)) return null;
+      used.add(parkedKey);
+      const hit = reclaimed.get(parkedKey) ?? parkedInstances.get(parkedKey);
+      if (hit && hit.session === state.session) {
+        reclaimed.delete(parkedKey);
+        parkedInstances.delete(parkedKey);
+        return hit;
+      }
+      return records.instance(entry, item.instance, state.session);
+    }
     if (!entry || entry.multiple || used.has(entry)) return null;
     used.add(entry);
     return records.single(entry);
@@ -1354,6 +1568,7 @@ function mountTools(root, chat, tools, entries) {
       narrow.removeEventListener("change", onNarrow);
       root.removeEventListener("keydown", onKeydown);
       window.removeEventListener("resize", sizing.fit);
+      clearParkedInstances();
       lifecycle.dispose();
     },
   };
