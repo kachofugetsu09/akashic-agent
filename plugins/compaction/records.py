@@ -1,13 +1,13 @@
 """摘要与当前引用同事务发布；旧 generation 始终保留。"""
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Mapping
-from typing import Annotated, Literal, Self, TypeAlias, cast
+from typing import Annotated, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from plugins.context.contract import SummaryCoverage, extend_coverage
 from plugins.ledger.contract import (
     MessageConflict,
     MessageReader,
@@ -21,198 +21,81 @@ from plugins.compaction.contract import (
 )
 
 Text = Annotated[str, Field(min_length=1)]
-Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+# v4 记录与 head 用新键；迁移前的 summary:/head: 记录原样保留，回退旧版本仍读得到。
+SUMMARY_KEY = "summary4:"
+HEAD_KEY = "head4:"
 
 
-# 与 context.summary_indexes 同一规则：允许跳过未覆盖消息，但不能重排、重复或引用不存在的消息。
-def _source_indexes(message_ids: tuple[str, ...], source_message_ids: tuple[str, ...]) -> tuple[int, ...]:
-    positions = {identity: index for index, identity in enumerate(message_ids)}
-    if not source_message_ids or any(identity not in positions for identity in source_message_ids):
-        raise ValueError("摘要来源缺少实际消息")
-    indexes = tuple(positions[identity] for identity in source_message_ids)
-    if any(left >= right for left, right in zip(indexes, indexes[1:], strict=False)):
-        raise ValueError("摘要来源必须按实际消息顺序排列且不能重复")
-    return indexes
-
-
-class _SummaryIdentity(BaseModel):
-    """迁入摘要与新摘要共享的身份及来源。"""
+class SummaryRecord(BaseModel):
+    """一代摘要：覆盖范围（边界 + 空洞）、本代真实输入与生成条件。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    version: Literal[4] = 4
     reference: Text
     session_id: Text
     generation: Annotated[int, Field(ge=1)]
     parent: Text | None
-    source_message_ids: tuple[Text, ...] = Field(min_length=1)
     content: Text
-
-    @model_validator(mode="after")
-    def check_shared_identity(self) -> Self:
-        if self.parent == self.reference:
-            raise ValueError("摘要不能以自己为 parent")
-        if len(set(self.source_message_ids)) != len(self.source_message_ids):
-            raise ValueError("摘要来源消息不能重复")
-        return self
-
-
-class NativeSummaryRecordV1(_SummaryIdentity):
-    """旧原生摘要记录；其覆盖范围同时充当模型输入范围。"""
-
-    version: Literal[1] = 1
-    model_call_ids: tuple[Text, ...] = Field(min_length=1)
-    trigger: Literal["soft_limit", "context_overflow"]
-    context_window: Annotated[int, Field(gt=0)]
-    max_output_tokens: Annotated[int, Field(gt=0)]
-    keep_recent_tokens: Annotated[int, Field(gt=0)]
-    tokens_before: Annotated[int, Field(ge=0)]
-    tokens_after: Annotated[int, Field(ge=0)]
-
-    @model_validator(mode="after")
-    def check_native_identity(self) -> Self:
-        if (self.generation == 1) != (self.parent is None):
-            raise ValueError("摘要首代必须没有 parent，后续代必须声明 parent")
-        if len(set(self.model_call_ids)) != len(self.model_call_ids):
-            raise ValueError("摘要模型调用不能重复")
-        return self
-
-
-class SummaryRecord(_SummaryIdentity):
-    """一次单窗口压缩的覆盖范围、真实输入与生成条件。"""
-
-    # v2 为连续前缀；v3 以消息身份累计覆盖，旧记录只读保留。
-    version: Literal[2, 3] = 3
-    # 空表示本代只重写父摘要（覆盖范围与父代相同）。
+    through_seq: Annotated[int, Field(ge=0)]
+    anchor: Text
+    count: Annotated[int, Field(ge=1)]
+    holes: tuple[int, ...] = ()
+    # 本代新增覆盖的分区：进入摘要请求的与放不下而省略的；空表示本代只重写父摘要。
     summary_message_ids: tuple[Text, ...] = ()
     omitted_message_ids: tuple[Text, ...] = ()
-    # 一次生成，加上过长时的一次缩写。
-    model_call_ids: tuple[Text, ...] = Field(min_length=1, max_length=2)
-    trigger: Literal["soft_limit", "context_overflow", "idle"]
-    context_window: Annotated[int, Field(gt=0)]
-    max_output_tokens: Annotated[int, Field(gt=0)]
-    keep_recent_tokens: Annotated[int, Field(gt=0)]
+    # 迁入的更早格式没有模型调用出处：trigger 记为 imported，生成条件为 0。
+    # 旧 v1 可能把积压拆成多次调用，历史出处原样保留；新发布由生成流程限定为生成 + 至多一次缩写。
+    model_call_ids: tuple[Text, ...] = ()
+    trigger: Literal["soft_limit", "context_overflow", "idle", "imported"]
+    context_window: Annotated[int, Field(ge=0)]
+    max_output_tokens: Annotated[int, Field(ge=0)]
+    keep_recent_tokens: Annotated[int, Field(ge=0)]
     tokens_before: Annotated[int, Field(ge=0)]
     tokens_after: Annotated[int, Field(ge=0)]
+    _coverage: SummaryCoverage = PrivateAttr()
 
     @model_validator(mode="after")
-    def check_native_identity(self) -> Self:
-        if (self.generation == 1) != (self.parent is None):
+    def check_identity(self) -> Self:
+        if self.parent == self.reference:
+            raise ValueError("摘要不能以自己为 parent")
+        if self.trigger != "imported" and (self.generation == 1) != (self.parent is None):
             raise ValueError("摘要首代必须没有 parent，后续代必须声明 parent")
+        if (self.trigger == "imported") == bool(self.model_call_ids):
+            raise ValueError("只有迁入摘要可以没有模型调用出处")
+        if self.trigger != "imported" and min(self.context_window, self.max_output_tokens, self.keep_recent_tokens) <= 0:
+            raise ValueError("摘要生成条件必须为正")
+        if len(set(self.model_call_ids)) != len(self.model_call_ids):
+            raise ValueError("摘要模型调用不能重复")
         if len(set(self.summary_message_ids)) != len(self.summary_message_ids):
             raise ValueError("摘要模型输入消息不能重复")
         if len(set(self.omitted_message_ids)) != len(self.omitted_message_ids):
             raise ValueError("摘要省略消息不能重复")
         if set(self.summary_message_ids) & set(self.omitted_message_ids):
             raise ValueError("摘要模型输入与省略消息不能重叠")
-        source = set(self.source_message_ids)
-        summarized = set(self.summary_message_ids)
-        omitted = set(self.omitted_message_ids)
-        if not (summarized | omitted) <= source:
-            raise ValueError("摘要分区包含覆盖范围外的消息")
-        if (tuple(item for item in self.source_message_ids if item in summarized)
-                != self.summary_message_ids
-                or tuple(item for item in self.source_message_ids if item in omitted)
-                != self.omitted_message_ids):
-            raise ValueError("摘要分区顺序与覆盖范围不一致")
-        if self.parent is None and len(self.source_message_ids) != len(summarized) + len(omitted):
-            raise ValueError("首代摘要覆盖没有被模型输入与省略消息完整分区")
+        self._coverage = SummaryCoverage(self.through_seq, self.anchor, self.count, self.holes)
         return self
 
-
-class LegacySummaryRow(BaseModel):
-    """完整保留旧摘要账本的标量字段。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    session_key: str
-    generation: int
-    parent_generation: int
-    created_at: str
-    trigger: str
-    summary_format_version: int
-    summary: str
-    source_ref: str
-    source_plan_digest: str
-    source_from_seq: int
-    consolidated_through_seq: int
-    source_message_ids_json: str
-    retained_tail_json: str
-    model_runtime_id: str
-    model: str
-    context_window: int
-    threshold_tokens: int
-    hard_input_tokens: int
-    keep_recent_tokens: int
-    tokens_before: int
-    tokens_after: int
-    summary_usage_json: str
-    invalidated_at: str | None
-    invalidated_reason: str | None
+    @property
+    def coverage(self) -> SummaryCoverage:
+        return self._coverage
 
 
-class LegacySummarySource(BaseModel):
-    """不可变旧行及其内容摘要。"""
-
-    model_config = ConfigDict(
-        extra="forbid", frozen=True, strict=True, serialize_by_alias=True,
-        validate_by_alias=True, validate_by_name=False,
-    )
-    legacy_schema: Literal["sessions.session_compactions.v1"] = Field(alias="schema")
-    row: LegacySummaryRow
-    sha256: Digest
-
-    @model_validator(mode="after")
-    def check_digest(self) -> Self:
-        raw = json.dumps(
-            self.row.model_dump(mode="json"), sort_keys=True, ensure_ascii=False,
-            separators=(",", ":"), allow_nan=False,
-        )
-        if hashlib.sha256(raw.encode()).hexdigest() != self.sha256:
-            raise ValueError("旧摘要 row digest 不匹配")
-        return self
+StoredSummary = SummaryRecord
 
 
-class ImportedSummaryRecord(_SummaryIdentity):
-    """读取迁入摘要，不补造缺失的模型调用出处。"""
-
-    version: Literal[0]
-    legacy: LegacySummarySource
-
-    @model_validator(mode="after")
-    def check_legacy_projection(self) -> Self:
-        row = self.legacy.row
-        if (row.session_key != self.session_id or row.generation != self.generation
-                or row.summary != self.content):
-            raise ValueError("旧摘要投影与原始 row 不一致")
-        if row.invalidated_at is not None or row.invalidated_reason is not None:
-            raise ValueError("已失效的旧摘要不能成为可用记录")
-        try:
-            raw_ids = json.loads(row.source_message_ids_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError("旧摘要 source_message_ids_json 损坏") from exc
-        if not isinstance(raw_ids, list):
-            raise ValueError("旧摘要 source_message_ids_json 无效")
-        raw_items = cast(list[object], raw_ids)
-        if not raw_items or any(not isinstance(item, str) or not item for item in raw_items):
-            raise ValueError("旧摘要 source_message_ids_json 无效")
-        own_ids = tuple(cast(list[str], raw_items))
-        if len(own_ids) > len(self.source_message_ids) or self.source_message_ids[-len(own_ids):] != own_ids:
-            raise ValueError("旧摘要来源不是累计来源的末尾")
-        if self.parent is None and (row.parent_generation != 0 or own_ids != self.source_message_ids):
-            raise ValueError("旧摘要根仍声明 parent generation")
-        if self.parent is not None and row.parent_generation >= row.generation:
-            raise ValueError("旧摘要 parent generation 无效")
-        return self
-
-
-StoredSummary: TypeAlias = SummaryRecord | NativeSummaryRecordV1 | ImportedSummaryRecord
+def coverage_fields(coverage: SummaryCoverage) -> dict[str, object]:
+    return {"through_seq": coverage.through_seq, "anchor": coverage.anchor,
+            "count": coverage.count, "holes": coverage.holes}
 
 
 def _check_lineage(
-    record: StoredSummary,
-    read: Callable[[str], StoredSummary | None],
+    record: SummaryRecord,
+    read: Callable[[str], SummaryRecord | None],
     session_id: str,
-    known: Callable[[str], StoredSummary | None] | None = None,
-) -> StoredSummary:
-    """核对完整父链，以及每代分区记录对新增覆盖的精确分区。
+    known: Callable[[str], SummaryRecord | None] | None = None,
+) -> SummaryRecord:
+    """核对完整父链：每代覆盖只扩大，新增条数恰好被本代模型输入与省略消息分区。
 
     记录不可变：known 给出的父代已核对过它自己往上的父链，这里仍核对当前一代与它的父子边，只是不再往上走。
     """
@@ -225,28 +108,14 @@ def _check_lineage(
             parent = trusted if trusted is not None else read(current.parent)
             if parent is None or parent.session_id != session_id:
                 raise ValueError("摘要父链缺失或跨 Session")
-            generation_matches = (
-                parent.generation == current.legacy.row.parent_generation
-                if isinstance(current, ImportedSummaryRecord)
-                else parent.generation + 1 == current.generation
-            )
-            parent_ids = set(parent.source_message_ids)
-            inherited = (current.source_message_ids[:len(parent.source_message_ids)] if current.version < 3 else
-                         tuple(identity for identity in current.source_message_ids if identity in parent_ids))
-            if (not generation_matches
-                    or len(parent.source_message_ids) > len(current.source_message_ids)
-                    or inherited != parent.source_message_ids):
+            generation_matches = (parent.generation < current.generation if current.trigger == "imported"
+                                  else parent.generation + 1 == current.generation)
+            if not generation_matches or not current.coverage.extends(parent.coverage):
                 raise ValueError("摘要父链的 generation 或累计来源不连续")
-        if isinstance(current, SummaryRecord):
-            parent_ids = set() if parent is None else set(parent.source_message_ids)
-            added = tuple(identity for identity in current.source_message_ids if identity not in parent_ids)
-            summarized = set(current.summary_message_ids)
-            omitted = set(current.omitted_message_ids)
-            if ((parent is None or added) and not summarized
-                    or len(added) != len(summarized) + len(omitted)
-                    or tuple(item for item in added if item in summarized) != current.summary_message_ids
-                    or tuple(item for item in added if item in omitted) != current.omitted_message_ids):
-                raise ValueError("摘要本代覆盖没有被模型输入与省略消息完整分区")
+        added = current.count - (0 if parent is None else parent.count)
+        if ((parent is None or added) and not current.summary_message_ids
+                or added != len(current.summary_message_ids) + len(current.omitted_message_ids)):
+            raise ValueError("摘要本代覆盖没有被模型输入与省略消息完整分区")
         if parent is None or trusted is not None:
             return record
         current = parent
@@ -272,13 +141,13 @@ class SummaryLookup:
     """
 
     def __init__(
-        self, read: Callable[[str], StoredSummary | None],
-        head: Callable[[str], StoredSummary | None],
+        self, read: Callable[[str], SummaryRecord | None],
+        head: Callable[[str], SummaryRecord | None],
     ):
         self._read = read
         self._head = head
 
-    def head(self, session_id: str) -> StoredSummary | None:
+    def head(self, session_id: str) -> SummaryRecord | None:
         """读取当前已发布摘要；状态面板不取得发布或模型调用权限。"""
         return self._head(session_id)
 
@@ -289,7 +158,7 @@ class SummaryLookup:
             raise ValueError("摘要 binding 不属于当前 Session")
         return reference.record_ref
 
-    def resolve(self, metadata: Mapping[str, object], *, session_id: str) -> StoredSummary:
+    def resolve(self, metadata: Mapping[str, object], *, session_id: str) -> SummaryRecord:
         """只解析 binding 固定的原始记录；读取口已核对完整父链，这里不再逐代重读。"""
         record = self._read(self.reference(metadata, session_id=session_id))
         if record is None or record.session_id != session_id:
@@ -303,31 +172,18 @@ class SummaryRecords:
     def __init__(self, state: OwnerStore):
         self._state = state
 
-    def _read_record(self, reference: str) -> StoredSummary | None:
-        row = self._state.read("summary:" + reference)
+    def _read_record(self, reference: str) -> SummaryRecord | None:
+        row = self._state.read(SUMMARY_KEY + reference)
         if row is None:
             return None
-        raw = json.dumps(json_value(row.value))
-        value = json.loads(raw)
-        if not isinstance(value, dict):
-            raise ValueError("摘要记录必须是对象")
-        record_value = cast(dict[str, object], value)
-        version = record_value.get("version")
-        if version == 0:
-            record: StoredSummary = ImportedSummaryRecord.model_validate_json(raw)
-        elif version == 1:
-            record = NativeSummaryRecordV1.model_validate_json(raw)
-        elif version in (2, 3):
-            record = SummaryRecord.model_validate_json(raw)
-        else:
-            raise ValueError("摘要记录 version 无效")
+        record = SummaryRecord.model_validate_json(json.dumps(json_value(row.value)))
         if record.reference != reference or row.version != 0:
             raise ValueError("摘要记录的身份或不可变版本损坏")
         return record
 
     def read(
-        self, reference: str, *, known: Callable[[str], StoredSummary | None] | None = None,
-    ) -> StoredSummary | None:
+        self, reference: str, *, known: Callable[[str], SummaryRecord | None] | None = None,
+    ) -> SummaryRecord | None:
         record = self._read_record(reference)
         if record is None:
             return None
@@ -338,9 +194,9 @@ class SummaryRecords:
         return _check_lineage(record, self._read_record, record.session_id, known)
 
     def head(
-        self, session_id: str, *, known: Callable[[str], StoredSummary | None] | None = None,
-    ) -> StoredSummary | None:
-        row = self._state.read("head:" + session_id)
+        self, session_id: str, *, known: Callable[[str], SummaryRecord | None] | None = None,
+    ) -> SummaryRecord | None:
+        row = self._state.read(HEAD_KEY + session_id)
         if row is None:
             return None
         head = _Head.model_validate_json(json.dumps(json_value(row.value)))
@@ -350,14 +206,14 @@ class SummaryRecords:
         return record
 
     def read_head(
-        self, session_id: str, *, known: tuple[int, StoredSummary] | None = None,
-    ) -> tuple[int, StoredSummary] | None:
+        self, session_id: str, *, known: tuple[int, SummaryRecord] | None = None,
+    ) -> tuple[int, SummaryRecord] | None:
         """读取 head 行版本；known 版本一致时复用已核对记录，跳过完整父链核对。
 
         摘要记录只增且不可变，head 行版本随发布单调递增，版本一致即内容一致；
         新 head 只核对到 known 为止，新增的几代逐代核对。
         """
-        row = self._state.read("head:" + session_id)
+        row = self._state.read(HEAD_KEY + session_id)
         if row is None:
             return None
         if known is not None and known[0] == row.version:
@@ -367,7 +223,7 @@ class SummaryRecords:
         return (row.version, record)
 
     async def publish(
-        self, record: SummaryRecord, reader: MessageReader, *, parent: StoredSummary | None,
+        self, record: SummaryRecord, reader: MessageReader, *, parent: SummaryRecord | None,
         boundary: PreparedAppend | None = None,
     ) -> SummaryRecord:
         """原子检查 parent 与精确消息覆盖，再只增摘要并推进本 Session 指针。"""
@@ -393,21 +249,26 @@ class SummaryRecords:
             reference = None if parent is None else parent.reference
             if record.generation != generation or record.parent != reference:
                 raise ValueError("摘要 generation 与 parent 不连续")
-            parent_ids = set() if parent is None else set(parent.source_message_ids)
-            if parent is not None and (len(record.source_message_ids) < len(parent.source_message_ids)
-                    or tuple(identity for identity in record.source_message_ids
-                             if identity in parent_ids) != parent.source_message_ids):
+            if parent is not None and not record.coverage.extends(parent.coverage):
                 raise ValueError("后续摘要不能撤回已有来源")
 
             _check_lineage(record, self._read_record, record.session_id, known)
 
-            # 2. 源消息身份与顺序在同一 authority 的事务中校验；只读身份序列，不在写锁内解码整段正文。
-            indexes = _source_indexes(reader.message_ids(), record.source_message_ids)
-            if record.version == 2 and indexes != tuple(range(indexes[0], indexes[-1] + 1)):
-                raise ValueError("v2 摘要来源必须连续")
-            _ = tx.save("summary:" + record.reference,
+            # 2. 覆盖在同一 authority 的事务中按账本核对：只读父代窗口起点之后的 (seq, 身份)，
+            # 读取量与本代新增成正比，不随会话长度增长。父代之前的前缀由读侧按前缀版本核对（history_start）。
+            coverage = record.coverage
+            rows = reader.seq_ids(after_seq=-1 if parent is None else parent.coverage.window_after,
+                                  through_seq=coverage.through_seq)
+            expected = extend_coverage(None if parent is None else parent.coverage, rows,
+                                       (*record.summary_message_ids, *record.omitted_message_ids))
+            summarized, omitted = set(record.summary_message_ids), set(record.omitted_message_ids)
+            if (expected != coverage
+                    or tuple(identity for _, identity in rows if identity in summarized) != record.summary_message_ids
+                    or tuple(identity for _, identity in rows if identity in omitted) != record.omitted_message_ids):
+                raise ValueError("摘要覆盖与账本消息不一致")
+            _ = tx.save(SUMMARY_KEY + record.reference,
                         cast(Mapping[str, object], record.model_dump(mode="json")), expected_version=None)
-            key = "head:" + record.session_id
+            key = HEAD_KEY + record.session_id
             previous = tx.read(key)
             _ = tx.save(key, {"reference": record.reference},
                         expected_version=None if previous is None else previous.version)

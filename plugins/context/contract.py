@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from agent.plugin_composition import Context, Effect, ServiceKey
 from plugins.models.contract import ModelRequest
@@ -23,10 +24,97 @@ Prepare = Callable[[tuple[Message, ...], str], Awaitable[MaterialData]]
 HistoryStart = Callable[[str], Awaitable[HistoryWindow | None]]
 
 
+@dataclass(frozen=True, slots=True)
+class SummaryCoverage:
+    """摘要覆盖 seq 不超过 through_seq 且不在 holes 里的消息。
+
+    消息按会话 seq 只追加，覆盖因此只需记边界与少数空洞，大小与会话长度无关；
+    anchor 是 through_seq 上的消息身份，count 是覆盖条数，读者用它们核对账本前缀没被改写。
+    """
+
+    through_seq: int
+    anchor: str
+    count: int
+    holes: tuple[int, ...] = ()
+    _hole_set: frozenset[int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if type(self.through_seq) is not int or self.through_seq < 0:
+            raise ValueError("摘要覆盖边界必须是非负 seq")
+        if not isinstance(self.anchor, str) or not self.anchor:
+            raise ValueError("摘要覆盖必须给出边界消息身份")
+        if type(self.count) is not int or self.count < 1:
+            raise ValueError("摘要覆盖条数必须为正")
+        holes = tuple(self.holes)
+        if any(type(item) is not int or item < 0 for item in holes):
+            raise ValueError("摘要空洞必须是非负 seq")
+        if any(left >= right for left, right in zip(holes, holes[1:], strict=False)) or (holes and holes[-1] >= self.through_seq):
+            raise ValueError("摘要空洞必须严格递增且在覆盖边界之前")
+        object.__setattr__(self, "holes", holes)
+        object.__setattr__(self, "_hole_set", frozenset(holes))
+
+    def covers(self, message: Message) -> bool:
+        return message.seq <= self.through_seq and message.seq not in self._hole_set
+
+    # 窗口读面的起点：第一个空洞之前全部被覆盖。
+    @property
+    def window_after(self) -> int:
+        return self.holes[0] - 1 if self.holes else self.through_seq
+
+    # 新一代只能扩大覆盖：父代已覆盖的 seq 不能变回空洞。
+    def extends(self, parent: SummaryCoverage) -> bool:
+        return (self.through_seq >= parent.through_seq and self.count >= parent.count
+                and all(item in parent._hole_set for item in self.holes if item <= parent.through_seq))
+
+    def data(self) -> dict[str, object]:
+        return {"through_seq": self.through_seq, "anchor": self.anchor, "count": self.count, "holes": self.holes}
+
+    @classmethod
+    def decode(cls, value: object) -> SummaryCoverage:
+        if not isinstance(value, Mapping):
+            raise TypeError("摘要覆盖必须是对象")
+        data = cast(Mapping[str, object], value)
+        if set(data) != {"through_seq", "anchor", "count", "holes"}:
+            raise ValueError("摘要覆盖字段无效")
+        holes = data["holes"]
+        if isinstance(holes, (str, bytes)) or not isinstance(holes, Sequence):
+            raise TypeError("摘要空洞必须是数组")
+        return cls(cast(int, data["through_seq"]), cast(str, data["anchor"]), cast(int, data["count"]),
+                   tuple(cast(Sequence[int], holes)))
+
+
+def extend_coverage(
+    parent: SummaryCoverage | None, rows: Sequence[tuple[int, str]], added: Collection[str],
+) -> SummaryCoverage:
+    """在父代覆盖上加入 added；rows 是 (seq, 身份)，须包含父代窗口起点之后到新边界的全部消息。"""
+    # 1. 新增消息必须都在 rows 里，且父代尚未覆盖。
+    seqs = {identity: seq for seq, identity in rows}
+    if any(identity not in seqs for identity in added):
+        raise ValueError("摘要新增消息不在账本读面里")
+    added_seqs = frozenset(seqs[identity] for identity in added)
+    base = -1 if parent is None else parent.through_seq
+    old_holes = frozenset(() if parent is None else parent.holes)
+    if any(seq <= base and seq not in old_holes for seq in added_seqs):
+        raise ValueError("摘要新增消息已被父代覆盖")
+    # 2. 边界取父边界与新增消息的最大 seq（只补旧空洞时不动）；其间未加入的消息成为空洞，父代空洞被补上的移除。
+    through = max((base, *added_seqs))
+    if through < 0 or parent is None and not added_seqs:
+        raise ValueError("首代摘要必须覆盖消息")
+    if parent is not None and through == parent.through_seq:
+        anchor = parent.anchor
+    else:
+        anchor = next(identity for seq, identity in rows if seq == through)
+    holes = {seq for seq in old_holes if seq not in added_seqs}
+    holes.update(seq for seq, _ in rows if base < seq < through and seq not in added_seqs)
+    count = (0 if parent is None else parent.count) + len(added_seqs)
+    return SummaryCoverage(through, anchor, count, tuple(sorted(holes)))
+
+
 class SummaryReducer(Protocol):
     """摘要 owner 先持久发布再返回；None 表示保留已有摘要，不做缩减。
 
     summary_limit 限定只有 snapshot 前若干条能进摘要；之后的消息仍属于请求视图，原文保留。
+    history_after >= 0 时 snapshot 是窗口读面：seq 不超过它的消息已被当前摘要覆盖而省略。
     force bypasses the soft trigger. required=False allows a failed optimization to
     keep the original request only while it still fits the hard capacity.
     """
@@ -44,6 +132,7 @@ class SummaryReducer(Protocol):
         required: bool = True,
         on_status: ReductionStatus | None = None,
         summary_limit: int | None = None,
+        history_after: int = -1,
     ) -> SummaryData | None: ...
 
 
@@ -53,9 +142,6 @@ class SummaryReducer(Protocol):
 class ContextBuilder(Protocol):
     def check_summary(self, part: ContentPart) -> ContentReferences: ...
     def check_notice(self, part: ContentPart) -> ContentReferences: ...
-    def summary_indexes(
-        self, snapshot: tuple[Message, ...], source_message_ids: tuple[str, ...]
-    ) -> tuple[int, ...]: ...
     def settled_prefixes(self, messages: tuple[Message, ...]) -> tuple[int, ...]: ...
     def reminder_content(self, materials: MaterialData) -> str | None: ...
     def build(
@@ -115,6 +201,7 @@ class MaterialView(Protocol):
         required: bool = True,
         on_status: ReductionStatus | None = None,
         summary_limit: int | None = None,
+        history_after: int = -1,
     ) -> SummaryData | None: ...
 
 

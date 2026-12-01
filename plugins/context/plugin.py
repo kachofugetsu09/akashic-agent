@@ -30,9 +30,7 @@ from .api import (
     check_summary,
     check_notice,
     decode_material,
-    summary_coverage,
     settled_prefixes,
-    summary_indexes,
 )
 from .materials import ContextMaterials
 
@@ -69,7 +67,7 @@ def _summary_ids(snapshot: Sequence[Message], summary: Summary | None, history_a
     """摘要只代替声明覆盖的消息；空洞保持原文，并校验工具配对不被切开。
 
     history_after >= 0 时快照是窗口读面：seq 不超过它的消息已省略，由摘要 owner 证明全部被覆盖；
-    窗口内的覆盖与原文判定和完整读面相同。
+    窗口内的覆盖与原文判定和完整读面相同。完整读面按边界身份与覆盖条数核对。
     """
     # 1. 在快照输入边界拒绝混合 Session、重排与重复身份。
     if snapshot and type(snapshot) is not MessageSnapshot:
@@ -84,15 +82,17 @@ def _summary_ids(snapshot: Sequence[Message], summary: Summary | None, history_a
         if history_after >= 0:
             raise ValueError("窗口读面需要覆盖省略前缀的摘要")
         return frozenset()
-    covered, declared = summary_coverage(summary.source_message_ids)
+    coverage = summary.coverage
+    covered = frozenset(message.message_id for message in snapshot if coverage.covers(message))
+    anchor = next((message for message in snapshot if message.message_id == coverage.anchor), None)
+    if anchor is not None and anchor.seq != coverage.through_seq:
+        raise ValueError("摘要覆盖边界与实际消息不一致")
     if history_after < 0:
-        _ = summary_indexes(snapshot, summary.source_message_ids)
-    else:
-        # 窗口内仍可能有被覆盖的消息（空洞之后或更新一代摘要）；它们保持摘要声明的顺序。
-        # 摘要身份不重复，按声明位置严格递增即与实际顺序一致；只走窗口，不扫全部覆盖。
-        present = [declared[message.message_id] for message in snapshot if message.message_id in covered]
-        if any(left >= right for left, right in zip(present, present[1:], strict=False)):
-            raise ValueError("摘要来源必须按实际消息顺序排列且不能重复")
+        if anchor is None or len(covered) != coverage.count:
+            raise ValueError("摘要覆盖与实际消息不一致")
+    elif history_after > coverage.window_after:
+        # 窗口省略的前缀必须整段被覆盖；更新一代的摘要只会扩大覆盖。
+        raise ValueError("窗口读面省略了摘要没有覆盖的消息")
     # 2. 覆盖与原文两边都必须保留完整工具配对；明确 abandon 的迟到结果沿原规则处理。
     pending: dict[CallRef, Message] = {}
     for message in snapshot:
@@ -130,7 +130,6 @@ def _sources(materials: Materials, summary: tuple[Mapping[str, Any], ...],
 class ContextBuilder:
     check_summary = staticmethod(check_summary)
     check_notice = staticmethod(check_notice)
-    summary_indexes = staticmethod(summary_indexes)
     settled_prefixes = staticmethod(settled_prefixes)
 
     @staticmethod

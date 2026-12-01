@@ -186,6 +186,11 @@ class _Gateway:
                 return str(json.loads(line)["session_id"])
         raise RuntimeError("exec 输出里没有会话 ID")
 
+    # gateway 进程（含已回收子进程）累计 CPU 秒：延迟会被并行与等待掩盖，CPU 直接反映每轮做了多少功。
+    def cpu_seconds(self) -> float:
+        fields = Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return sum(int(value) for value in fields[11:15]) / os.sysconf("SC_CLK_TCK")
+
     def close(self) -> None:
         self.process.send_signal(signal.SIGTERM)
         _ = self.process.wait(timeout=60)
@@ -198,8 +203,8 @@ class _Size:
     seed_rounds: int
 
 
-# 先灌出指定长度的会话，再在同一会话上测一段工具循环；返回每轮间隔（毫秒）。
-def _measure(side: Side, mock: _Mock, work: Path, size: _Size, rounds: int, warmup: int) -> list[float]:
+# 先灌出指定长度的会话，再在同一会话上测一段工具循环；返回每轮间隔（毫秒）与 gateway 每轮 CPU（毫秒）。
+def _measure(side: Side, mock: _Mock, work: Path, size: _Size, rounds: int, warmup: int) -> tuple[list[float], float]:
     workspace = work / size.name
     _remove(workspace)
     _ = shutil.copytree(side.template, workspace)
@@ -208,10 +213,12 @@ def _measure(side: Side, mock: _Mock, work: Path, size: _Size, rounds: int, warm
         session = gateway.loop(size.seed_rounds, None)
         _ = gateway.loop(warmup, session)
         mock.reset()
+        cpu = gateway.cpu_seconds()
         _ = gateway.loop(rounds, session)
+        cpu = gateway.cpu_seconds() - cpu
         if mock.failures:
             raise RuntimeError(f"{size.name} 有 {len(mock.failures)} 次工具调用没有成功结果：\n" + "\n".join(mock.failures[:5]))
-        return [gap * 1000 for gap in mock.gaps]
+        return [gap * 1000 for gap in mock.gaps], cpu * 1000 / rounds
     finally:
         gateway.close()
 
@@ -220,22 +227,24 @@ def _head(root: Path) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def _summary(name: str, gaps: list[float]) -> dict[str, float | str | int]:
-    ordered = sorted(gaps)
-    return {"name": name, "rounds": len(gaps), "p50_ms": statistics.median(ordered),
-            "p90_ms": ordered[int(len(ordered) * 0.9)], "mean_ms": statistics.fmean(ordered)}
+def _summary(name: str, measured: tuple[list[float], float]) -> dict[str, float | str | int]:
+    ordered = sorted(measured[0])
+    return {"name": name, "rounds": len(ordered), "p50_ms": statistics.median(ordered),
+            "p90_ms": ordered[int(len(ordered) * 0.9)], "mean_ms": statistics.fmean(ordered), "cpu_ms": measured[1]}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     _ = parser.add_argument("--root", type=Path, required=True)
     _ = parser.add_argument("--work", type=Path, required=True)
-    _ = parser.add_argument("--small", type=int, default=300, help="短会话预灌工具轮数")
-    _ = parser.add_argument("--large", type=int, default=3000, help="长会话预灌工具轮数")
+    # 两档都要超过上下文窗口：只有长会话触发压缩时，摊销 CPU 之比量到的是有无压缩而不是长度。
+    _ = parser.add_argument("--small", type=int, default=800, help="短会话预灌工具轮数")
+    _ = parser.add_argument("--large", type=int, default=4000, help="长会话预灌工具轮数")
     _ = parser.add_argument("--rounds", type=int, default=120)
     _ = parser.add_argument("--warmup", type=int, default=20)
     _ = parser.add_argument("--context-window", type=int, default=64_000)
     _ = parser.add_argument("--max-ratio", type=float, default=1.3)
+    _ = parser.add_argument("--max-cpu-ratio", type=float, default=1.3)
     _ = parser.add_argument("--report", type=Path)
     args = parser.parse_args()
 
@@ -268,18 +277,23 @@ def main() -> int:
         server.shutdown()
 
     # 3. 中位数之比衡量规模相关性；绝对值随机器变化，只看比值。
+    # 每轮 CPU 按整段摊销，包含压缩等偶发重活：延迟中位数看不到的按长度计费由它判定。
     ratio = float(results[1]["p50_ms"]) / float(results[0]["p50_ms"])
-    verdict = "通过" if ratio <= args.max_ratio else "失败：每轮开销随会话长度增长"
+    cpu_ratio = float(results[1]["cpu_ms"]) / float(results[0]["cpu_ms"])
+    passed = ratio <= args.max_ratio and cpu_ratio <= args.max_cpu_ratio
+    verdict = "通过" if passed else "失败：每轮开销随会话长度增长"
     lines = ["<!-- harness-scaling -->", "### 会话规模探测", "",
-             f"长会话（预灌 {args.large} 轮）与短会话（预灌 {args.small} 轮）每轮工具循环开销之比："
-             f"**{ratio:.2f}**（上限 {args.max_ratio}），{verdict}", "",
-             "| 会话 | 轮数 | p50 ms | p90 ms | 均值 ms |", "|---|---|---|---|---|"]
-    lines += [f"| {r['name']} | {r['rounds']} | {r['p50_ms']:.1f} | {r['p90_ms']:.1f} | {r['mean_ms']:.1f} |" for r in results]
+             f"长会话（预灌 {args.large} 轮）与短会话（预灌 {args.small} 轮）每轮工具循环之比："
+             f"延迟 p50 **{ratio:.2f}**（上限 {args.max_ratio}），gateway CPU **{cpu_ratio:.2f}**"
+             f"（上限 {args.max_cpu_ratio}），{verdict}", "",
+             "| 会话 | 轮数 | p50 ms | p90 ms | 均值 ms | CPU ms/轮 |", "|---|---|---|---|---|---|"]
+    lines += [f"| {r['name']} | {r['rounds']} | {r['p50_ms']:.1f} | {r['p90_ms']:.1f} | {r['mean_ms']:.1f} | {r['cpu_ms']:.1f} |"
+              for r in results]
     report = "\n".join(lines) + "\n"
     print(report)
     if args.report is not None:
         _ = Path(args.report).write_text(report)
-    return 0 if ratio <= args.max_ratio else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

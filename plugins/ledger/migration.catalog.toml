@@ -51,3 +51,9 @@ id = "20261201_01_drop_generation_preparations"
 path = "20261201_01_drop_generation_preparations.py"
 depends = ["20261019_01_working_directory_owner"]
 transactional = true
+
+[[migrations]]
+id = "20261201_02_summary_coverage"
+path = "20261201_02_summary_coverage.py"
+depends = ["20261201_01_drop_generation_preparations"]
+transactional = true

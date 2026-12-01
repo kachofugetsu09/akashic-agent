@@ -18,7 +18,7 @@ from plugins.models.contract import (
     ChatModels,
 )
 from agent.plugin_composition.tasks import Task
-from plugins.context.contract import MaterialView, ReductionStatus, summary_due
+from plugins.context.contract import MaterialView, ReductionStatus, SummaryCoverage
 from plugins.models.contract import ContentTransform, PrepareContent, ReadMessage, rejected_segments
 from plugins.ledger.contract import CallRef, ContentPart, Control, HistoryWindow, Input, Message, MessageSnapshot, Output, ToolCall, ToolResult
 
@@ -203,7 +203,8 @@ async def run_reply(
                 result = {key: value for key, value in result.items() if key != "summary"}
             if render_content is None:
                 summary = cast(SummaryData | None, result.get("summary"))
-                covered = set() if summary is None else set(cast(tuple[str, ...], summary["source_message_ids"]))
+                coverage = None if summary is None else SummaryCoverage.decode(summary["coverage"])
+                covered = set() if coverage is None else {message.message_id for message in messages if coverage.covers(message)}
                 # 附件关系逐条查库，留在 worker 内，不占事件循环。
                 # 已从模型视图隐藏的内容不会渲染，它的附件不占本次视图预算。
                 rejected = rejected_segments(messages)
@@ -232,15 +233,8 @@ async def run_reply(
             model: BoundChatModel, projection: ContextModel, *, source: str, force: bool,
             required: bool = True,
             on_status: ReductionStatus | None = None, summary_limit: int | None = None,
+            history_after: int = -1,
         ) -> SummaryData | None:
-            # 压缩要在完整历史上选择覆盖范围；窗口只在确实会压缩时换成同一上界的完整读面。
-            if window is not None and projection.context_window is not None:
-                estimated = projection.estimate(request)
-                if summary_due(estimated, projection.context_window, force=force):
-                    full = tuple(await reader.committed_snapshot_async(through_seq=snapshot[-1].seq))
-                    if summary_limit is not None:
-                        summary_limit += len(full) - len(snapshot)
-                    snapshot = full
             # 未完成的其他来源仍不进入摘要；覆盖按真实消息身份记录，不再阻挡后续已结算批次。
             hidden = hidden_indexes(snapshot, source)
             if summary_limit is not None:
@@ -248,7 +242,7 @@ async def run_reply(
             snapshot = tuple(message for index, message in enumerate(snapshot) if index not in hidden)
             result = await material_view.reduce(snapshot, prepared, request, model, projection,
                                                 source=source, force=force, required=required, on_status=on_status,
-                                                summary_limit=summary_limit)
+                                                summary_limit=summary_limit, history_after=history_after)
             check()
             return result
 
@@ -364,7 +358,6 @@ class RequestHistory:
         self._own = own
         self.check_summary = context.check_summary
         self.check_notice = context.check_notice
-        self.summary_indexes = context.summary_indexes
         self.settled_prefixes = context.settled_prefixes
         self.reminder_content = context.reminder_content
 

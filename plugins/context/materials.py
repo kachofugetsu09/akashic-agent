@@ -163,7 +163,7 @@ class MaterialView:
         self, snapshot: tuple[Message, ...], materials: MaterialData,
         request: ModelRequest, model: BoundChatModel, projection: ContextModel,
         *, source: str, force: bool, required: bool = True, on_status: ReductionStatus | None = None,
-        summary_limit: int | None = None,
+        summary_limit: int | None = None, history_after: int = -1,
     ) -> SummaryData | None:
         """只有同一个摘要 owner 能缩减；其余已取得材料保持原样。"""
         self._check_active()
@@ -178,6 +178,8 @@ class MaterialView:
                     options["on_status"] = on_status
                 if summary_limit is not None:
                     options["summary_limit"] = summary_limit
+                if history_after >= 0:
+                    options["history_after"] = history_after
                 async with owner.context.runtime_scope():
                     summary_value = await owner.reduce(
                         snapshot, material_data(current), request, model, projection,
@@ -191,14 +193,13 @@ class MaterialView:
                 if previous is not None:
                     if summary.reference == previous.reference and summary != previous:
                         raise ValueError("同一持久摘要引用的内容不能改变")
-                    previous_ids = set(previous.source_message_ids)
-                    if tuple(identity for identity in summary.source_message_ids if identity in previous_ids) != previous.source_message_ids:
+                    if not summary.coverage.extends(previous.coverage):
                         raise ValueError("缩减不能撤回已覆盖的摘要来源")
-                    if (summary.source_message_ids, summary.content) == (previous.source_message_ids, previous.content):
+                    if (summary.coverage, summary.content) == (previous.coverage, previous.content):
                         return None
                 return {
                     "reference": summary.reference,
-                    "source_message_ids": summary.source_message_ids,
+                    "coverage": summary.coverage.data(),
                     "content": summary.content,
                 }
         return None
@@ -208,6 +209,7 @@ class _ReduceOptions(TypedDict, total=False):
     required: bool
     on_status: ReductionStatus
     summary_limit: int
+    history_after: int
 
 
 class ContextMaterials:

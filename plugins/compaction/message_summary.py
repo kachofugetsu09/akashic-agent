@@ -212,18 +212,21 @@ def _without_rejected(message: Message, hidden: frozenset[str]) -> Message:
 
 def summary_groups(groups: tuple[tuple[Message, ...], ...],
                    snapshot: tuple[Message, ...]) -> tuple[tuple[Message, ...], ...]:
-    """摘要不重新引入已放弃调用的迟到正文；调用归属从完整日志确定。"""
-    # 1. abandon 可能早于上一份摘要，不能只检查本次增量。
+    """摘要不重新引入已放弃调用的迟到正文；调用归属从读面确定。"""
+    # 1. abandon 可能早于上一份摘要，不能只检查本次增量。窗口读面里调用已在窗口前被覆盖的迟到结果
+    # 没有可配对的调用，同样不进摘要正文。
     pending: dict[CallRef, Message] = {}
     abandoned: set[CallRef] = set()
     excluded: set[str] = set()
+    outputs: set[str] = set()
     for message in snapshot:
         body = message.body
         if isinstance(body, Output):
+            outputs.add(message.message_id)
             pending.update((CallRef(message.message_id, index), message)
                            for index, part in enumerate(body.parts) if isinstance(part, ToolCall))
         elif isinstance(body, ToolResult):
-            if body.call_ref in abandoned:
+            if body.call_ref in abandoned or body.call_ref.message_id not in outputs:
                 excluded.add(message.message_id)
             _ = pending.pop(body.call_ref, None)
         elif isinstance(body, Control) and body.action == "abandon":
