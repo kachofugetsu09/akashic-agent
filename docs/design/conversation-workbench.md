@@ -61,7 +61,7 @@ type QuoteStatus = "inserted" | "stale" | "rejected";
 - **会话**：聊天 iframe 在会话切换时发 `akashic.chat-session {sessionId|null}`；宿主只转交，不缓存业务数据。
   两端都核对 `event.origin` 与 `event.source`，沿用现有 `akashic.rail-action-activate` 的做法。
 - **懒挂载**：标签首次被选中才 `render`；之后切走只发 `onActiveChange(false)`，标签自行暂停后台工作。
-- **按会话记忆**：当前标签和展开状态按会话 ID 记在 `sessionStorage`；宽度仍全局一份，双击分隔条恢复默认。
+- **按会话记忆与轻量保活**：当前标签和展开状态按会话 ID 统一收进单键 LRU 表（上限 64 会话），主存储走 `sessionStorage` 并以 `localStorage` 作为新标签页冷启动 seed；切到未记录过布局的新会话时干净复位为收起态且不写入存储。多开实例切会话时进入 LRU 隐藏保活池（上限 6 个）不立即卸载，切回原会话 O(1) 复用；非 `background` 的单开标签隐藏时延迟派发 `onSessionChange`，仅在再次激活前按需补发。宽度仍全局一份，双击分隔条恢复默认。
 - **启动器与铺满**：顶栏右侧依次为"+"（列出全部标签与图标）、铺满/还原、关闭。铺满时对话列收起，`Esc` 或再次点击还原。
   可见按钮 28px，窄屏触控热区 44px（0051）。
 
