@@ -16,10 +16,13 @@ from ledger_migrations.helpers.timing import measure
 __depends__ = {"20261019_01_working_directory_owner"}
 
 _SUFFIX = ":generation"
+# 只认 #1165 删除的 ReAct writer 的完整形态（v3 + 全部必需字段），其他插件在 generation 作用域的记录不动。
 _PREDICATE = (
     "substr(owner, 1, 7) = 'plugin:' AND substr(owner, -?) = ? "
-    "AND json_valid(value) AND json_extract(value, '$.attempts') IS NOT NULL "
-    "AND json_extract(value, '$.request_keys') IS NOT NULL AND json_extract(value, '$.base_seq') IS NOT NULL"
+    "AND json_valid(value) AND json_extract(value, '$.version') = 3 "
+    "AND json_type(value, '$.attempts') IS NOT NULL AND json_type(value, '$.request_keys') IS NOT NULL "
+    "AND json_type(value, '$.base_seq') = 'integer' AND json_type(value, '$.output_id') = 'text' "
+    "AND json_type(value, '$.binding_id') = 'text'"
 )
 
 
