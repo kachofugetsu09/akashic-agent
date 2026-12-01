@@ -287,12 +287,17 @@ function persistLayoutStore(store) {
       .forEach((key) => { delete store[key]; });
   }
   const serialized = JSON.stringify(store);
-  try { window.sessionStorage.setItem(LAYOUTS_KEY, serialized); } catch (error) {
+  let sessionSaved = false;
+  try {
+    window.sessionStorage.setItem(LAYOUTS_KEY, serialized);
+    sessionSaved = true;
+  } catch (error) {
     if (!(error instanceof DOMException)) throw error;
   }
   try { window.localStorage.setItem(LAYOUTS_KEY, serialized); } catch (error) {
     if (!(error instanceof DOMException)) throw error;
   }
+  return sessionSaved;
 }
 
 function readLayout(session) {
@@ -302,13 +307,14 @@ function readLayout(session) {
     const { at: _at, ...layout } = store[session];
     return layout;
   }
-  // 兼容旧版按会话散存的 v2 key
+  // 兼容旧版按会话散存的 v2 key：仅在 v3 成功写入 sessionStorage 后才清理旧键，防止配额满时丢数据。
   try {
     const legacy = normalizeLayout(JSON.parse(window.sessionStorage.getItem(LAYOUT_KEY + session) ?? "null"));
     if (legacy) {
       store[session] = { ...legacy, at: Date.now() };
-      persistLayoutStore(store);
-      try { window.sessionStorage.removeItem(LAYOUT_KEY + session); } catch { /* ignore */ }
+      if (persistLayoutStore(store)) {
+        try { window.sessionStorage.removeItem(LAYOUT_KEY + session); } catch { /* ignore */ }
+      }
       return legacy;
     }
   } catch (error) {
@@ -339,7 +345,8 @@ function saveLayout(session, layout) {
       return;
     }
   }
-  store[session] = { ...layout, at: Date.now() };
+  // 存入深拷贝，避免后续原地修改 group.clusters 等字段污染缓存里的旧快照。
+  store[session] = { ...JSON.parse(nextJson), at: Date.now() };
   persistLayoutStore(store);
 }
 
@@ -808,7 +815,27 @@ function mountTools(root, chat, tools, entries) {
       record.indicator = readIndicator(value);
       update();
     },
-    instances: (record) => allTabs().filter((item) => item.entry === record.entry && item.instance).map((item) => item.instance),
+    instances: (record) => {
+      if (!record.instance) return [];
+      if (record.session === state.session) {
+        return allTabs().filter((item) => item.entry === record.entry && item.instance).map((item) => item.instance);
+      }
+      // 停放实例按其所属会话返回实例 ID（含未渲染），绝不读到当前另一个会话的列表。
+      const ids = new Set();
+      const saved = record.session ? readLayout(record.session) : null;
+      if (saved) {
+        for (const group of saved.groups) {
+          for (const tab of group.tabs) {
+            if (tab.tool === record.entry?.id && tab.instance) ids.add(tab.instance);
+          }
+        }
+      }
+      for (const parked of parkedInstances.values()) {
+        if (parked.session === record.session && parked.entry === record.entry && parked.instance) ids.add(parked.instance);
+      }
+      ids.add(record.instance);
+      return [...ids];
+    },
   });
   let disposed = false;
   let dragging = null;
@@ -1205,10 +1232,14 @@ function mountTools(root, chat, tools, entries) {
     selectedKeys.delete(record.key);
     if (!lifecycle.isMounted(record.key)) {
       records.drop(record);
-      return;
+      return false;
     }
     parkedInstances.delete(record.key);
     parkedInstances.set(record.key, record);
+    return true;
+  }
+
+  function evictParkedInstances() {
     while (parkedInstances.size > MAX_PARKED_INSTANCES) {
       const oldestKey = parkedInstances.keys().next().value;
       const oldest = parkedInstances.get(oldestKey);
@@ -1230,6 +1261,23 @@ function mountTools(root, chat, tools, entries) {
 
   function applySession(session) {
     if (session === state.session) return;
+    // 先读取目标会话布局并预取出将要复用的停放实例，避免离开的实例入池时把待恢复实例提前淘汰。
+    const layout = session ? readLayout(session) : null;
+    const reclaimed = new Map();
+    if (layout) {
+      for (const spec of layout.groups) {
+        for (const item of spec.tabs) {
+          if (item.tool && item.instance) {
+            const parkedKey = `${item.tool}--${item.instance}`;
+            const hit = parkedInstances.get(parkedKey);
+            if (hit && hit.session === session) {
+              parkedInstances.delete(parkedKey);
+              reclaimed.set(parkedKey, hit);
+            }
+          }
+        }
+      }
+    }
     const newlyParked = [];
     for (const record of [...allTabs()]) {
       if (!record.entry) removeTab(record, false);
@@ -1239,14 +1287,12 @@ function mountTools(root, chat, tools, entries) {
           const index = group.tabs.indexOf(record);
           if (index >= 0) group.tabs.splice(index, 1);
         }
-        parkInstance(record);
-        if (parkedInstances.has(record.key)) newlyParked.push(record);
+        if (parkInstance(record)) newlyParked.push(record);
       }
     }
     state.session = session;
-    const layout = session ? readLayout(session) : null;
     if (layout) {
-      adoptLayout(layout);
+      adoptLayout(layout, reclaimed);
     } else {
       state.groups = [newGroup([records.launch()])];
       state.focus = 0;
@@ -1254,19 +1300,22 @@ function mountTools(root, chat, tools, entries) {
       state.open = false;
       state.maximized = false;
     }
+    // 未被 adoptLayout 消费的预取实例放回池尾
+    for (const record of reclaimed.values()) parkInstance(record);
     if (!allTabs().length) state.groups = [newGroup([records.launch()])];
     for (const group of state.groups) if (!activeOf(group)) group.activeKey = group.tabs[0]?.key ?? null;
     for (const record of newlyParked) lifecycle.report(record);
+    evictParkedInstances();
     update();
     lifecycle.session(records.singles(), session);
   }
 
-  function adoptLayout(layout) {
+  function adoptLayout(layout, reclaimed = new Map()) {
     const used = new Set();
     const groups = layout.groups.map((spec) => {
       // 当前标签按存下时的下标取，再滤掉恢复不了的标签，下标不会错位。
       const restored = spec.tabs.map((item) => {
-        const tab = restoreTab(item, used);
+        const tab = restoreTab(item, used, reclaimed);
         if (tab && typeof item.clusterId === "string") tab.clusterId = item.clusterId;
         return tab;
       });
@@ -1283,15 +1332,18 @@ function mountTools(root, chat, tools, entries) {
     if (!state.open) state.maximized = false;
   }
 
-  function restoreTab(item, used) {
+  function restoreTab(item, used, reclaimed = new Map()) {
     const entry = entries.find((candidate) => candidate.id === item.tool);
     if (item.tool === null) return records.launch();
     if (entry?.multiple && item.instance) {
       const parkedKey = `${entry.id}--${item.instance}`;
-      const parked = parkedInstances.get(parkedKey);
-      if (parked && parked.session === state.session) {
+      if (used.has(parkedKey)) return null;
+      used.add(parkedKey);
+      const hit = reclaimed.get(parkedKey) ?? parkedInstances.get(parkedKey);
+      if (hit && hit.session === state.session) {
+        reclaimed.delete(parkedKey);
         parkedInstances.delete(parkedKey);
-        return parked;
+        return hit;
       }
       return records.instance(entry, item.instance, state.session);
     }
