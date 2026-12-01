@@ -1560,45 +1560,37 @@ class MessageReader:
             ).fetchall()
             return tuple(self._log._decode(row) for row in rows)
 
-    def message_ids(self) -> tuple[str, ...]:
-        """按 seq 列出本 Session 全部消息身份；在调用者的读面内执行，不解码正文。"""
+    def seq_ids(self, *, after_seq: int, through_seq: int) -> tuple[tuple[int, str], ...]:
+        """按 seq 列出 (after_seq, through_seq] 内的 (seq, 身份)；只走 seq 索引，不解码正文。"""
         with self._log._read() as connection:
-            return tuple(row[0] for row in connection.execute(
-                "SELECT id FROM messages WHERE session_key=? ORDER BY seq", (self._session_id,),
+            return tuple(connection.execute(
+                "SELECT seq, id FROM messages WHERE session_key=? AND seq>? AND seq<=? ORDER BY seq",
+                (self._session_id, after_seq, through_seq),
             ))
 
-    def covered_window(self, message_ids: Sequence[str]) -> HistoryWindow:
-        """按 seq 顺序给出的身份从会话开头连续覆盖到的最后一条 seq（首条就不属于时为 -1），
-        与账本前缀版本取自同一读事务；不解码正文。"""
+    def covered_window(
+        self, *, through_seq: int, anchor: str, count: int, holes: Sequence[int],
+    ) -> HistoryWindow | None:
+        """核对摘要覆盖仍与账本一致（边界身份、空洞存在、条数），给出第一个空洞之前的窗口起点；
+        与账本前缀版本取自同一读事务。不一致时为 None，读者改用完整历史并按完整读面核对。"""
         log = self._log
         with log._read() as connection:
             revision = None if not log._has_prefix_revision else connection.execute(
                 "SELECT revision FROM message_prefix_revision WHERE singleton=1"
             ).fetchone()[0]
-            return HistoryWindow(self._covered_through(connection, message_ids), revision)
-
-    def _covered_through(self, connection: sqlite3.Connection, message_ids: Sequence[str]) -> int:
-        if not message_ids:
-            return -1
-        # 1. 常见无空洞：身份都在本会话、且末位之前恰好就是这些消息，集合相等即连续覆盖；只走索引。
-        count, last = connection.execute(
-            "SELECT COUNT(*), MAX(seq) FROM messages WHERE session_key=? "
-            "AND id IN (SELECT value FROM json_each(?))", (self._session_id, json.dumps(list(message_ids))),
-        ).fetchone()
-        if count == len(message_ids) and connection.execute(
-            "SELECT COUNT(*) FROM messages WHERE session_key=? AND seq<=?", (self._session_id, last),
-        ).fetchone()[0] == count:
-            return last
-        # 2. 有空洞或身份被改写时按 seq 找到第一条未覆盖消息。
-        covered = frozenset(message_ids)
-        through = -1
-        for identity, seq in connection.execute(
-            "SELECT id, seq FROM messages WHERE session_key=? ORDER BY seq", (self._session_id,),
-        ):
-            if identity not in covered:
-                break
-            through = seq
-        return through
+            row = connection.execute(
+                "SELECT seq FROM messages WHERE session_key=? AND id=?", (self._session_id, anchor),
+            ).fetchone()
+            total = connection.execute(
+                "SELECT COUNT(*) FROM messages WHERE session_key=? AND seq<=?", (self._session_id, through_seq),
+            ).fetchone()[0]
+            present = 0 if not holes else connection.execute(
+                "SELECT COUNT(*) FROM messages WHERE session_key=? AND seq IN (SELECT value FROM json_each(?))",
+                (self._session_id, json.dumps(list(holes))),
+            ).fetchone()[0]
+        if row is None or row[0] != through_seq or present != len(holes) or total - present != count:
+            return None
+        return HistoryWindow(holes[0] - 1 if holes else through_seq, revision)
 
     def latest_input_seq(self, source: str, *, through_seq: int) -> int | None:
         """Read the last Input position without loading its content or metadata."""

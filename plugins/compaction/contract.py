@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal, Protocol
+from typing import Protocol
 
 from agent.plugin_composition import ServiceKey
+from plugins.context.contract import SummaryCoverage
 from plugins.ledger.contract import Message
 from plugins.turn_projection.contract import TurnProjection
 
 
 class StoredSummary(Protocol):
+    """一代已发布摘要；覆盖是边界 + 空洞（见 SummaryCoverage），本代新增覆盖分为模型输入与省略。"""
+
     @property
     def version(self) -> int: ...
 
@@ -27,23 +30,16 @@ class StoredSummary(Protocol):
     def parent(self) -> str | None: ...
 
     @property
-    def source_message_ids(self) -> tuple[str, ...]: ...
-
-    @property
-    def content(self) -> str: ...
-
-
-class PartitionedSummary(StoredSummary, Protocol):
-    """compaction v2/v3 的结构化分区；不依赖 compaction 的 class identity。"""
-
-    @property
-    def version(self) -> Literal[2, 3]: ...
+    def coverage(self) -> SummaryCoverage: ...
 
     @property
     def summary_message_ids(self) -> tuple[str, ...]: ...
 
     @property
     def omitted_message_ids(self) -> tuple[str, ...]: ...
+
+    @property
+    def content(self) -> str: ...
 
 
 class SummaryLookup(Protocol):
@@ -68,5 +64,5 @@ class CompactionReader(Protocol):
     ) -> tuple[tuple[Message, ...], ...]: ...
 
 
-COMPACTION_SUMMARIES = ServiceKey[SummaryLookup]("compaction.summaries.v1")
+COMPACTION_SUMMARIES = ServiceKey[SummaryLookup]("compaction.summaries.v2")
 COMPACTION_READER = ServiceKey[CompactionReader]("compaction.reader.v1")

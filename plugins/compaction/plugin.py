@@ -33,7 +33,7 @@ from plugins.tools.contract import TOOL_DISPLAY
 from plugins.context.contract import (
     CONTEXT, IDLE_COMPACT_MINUTES, IDLE_COMPACT_TOKENS, MATERIALS_V4, OUTPUT_RESERVE_TOKENS,
     MaterialData, ReductionStatus, SUMMARY_SOFT_LIMIT, background_idle_anchor, background_idle_due,
-    output_reserve, summary_due,
+    extend_coverage, output_reserve, summary_due,
 )
 from plugins.ledger.contract import ARTIFACT_READ, BINDINGS
 from plugins.ledger.contract import MESSAGE_CATALOG, MESSAGE_WRITERS, OWNER_STATE
@@ -596,7 +596,7 @@ async def apply(ctx: Context) -> None:
         })
         return {
             "reference": reference,
-            "source_message_ids": record.source_message_ids,
+            "coverage": record.coverage.data(),
             "content": record.content,
         }
 
@@ -627,8 +627,13 @@ async def apply(ctx: Context) -> None:
         window = windows.get(record.reference)
         if window is None or window.revision is None or window.revision != await run_file_io(catalog.prefix_revision):
             reader = catalog.reader(session_id)
-            covered = record.source_message_ids
-            window = await run_file_io(lambda: reader.covered_window(covered))
+            coverage = record.coverage
+            window = await run_file_io(lambda: reader.covered_window(
+                through_seq=coverage.through_seq, anchor=coverage.anchor, count=coverage.count, holes=coverage.holes,
+            ))
+            # 账本与覆盖不一致时不给窗口：请求改读完整历史，由完整读面核对报错。
+            if window is None:
+                return None
             if len(windows) >= 64:
                 windows.clear()
             windows[record.reference] = window
@@ -648,6 +653,7 @@ async def apply(ctx: Context) -> None:
         summary_limit: int | None = None,
         background_idle: bool = False,
         execution: ModelExecution | None = None,
+        history_after: int = -1,
     ) -> tuple[MaterialData, SummaryRecord] | None:
         """按已结算工具批次选未覆盖消息，再原子发布一份真实摘要。"""
         # 1. 容量与近期保留均按当前已固定的业务模型判断。
@@ -698,7 +704,7 @@ async def apply(ctx: Context) -> None:
                 refreshed, refresh_error = context.build_attempt(
                     snapshot, materials=materials, model=projection, tools=request.tools,
                     max_output_tokens=request.max_output_tokens,
-                    current_reminder_input_id=reminder_input_id,
+                    current_reminder_input_id=reminder_input_id, history_after=history_after,
                 )
                 if refresh_error is None:
                     before = projection.estimate(refreshed)
@@ -712,9 +718,13 @@ async def apply(ctx: Context) -> None:
             else:
                 raise ValueError("本次已取得摘要与当前 Session head 不一致")
         turns = ctx.require(TURN_PROJECTION)
-        parent_ids = frozenset() if parent is None else frozenset(parent.source_message_ids)
-        if parent is not None:
-            _ = context.summary_indexes(snapshot, parent.source_message_ids)
+        # snapshot 可以是窗口读面：窗口之前由父代覆盖。父代在窗口内的覆盖按 seq 判定，不再列举全部身份。
+        parent_coverage = None if parent is None else parent.coverage
+        if parent_coverage is None and history_after >= 0:
+            raise ValueError("窗口读面需要覆盖省略前缀的摘要")
+        parent_ids = frozenset() if parent_coverage is None else frozenset(
+            message.message_id for message in snapshot if parent_coverage.covers(message))
+        rows = tuple((message.seq, message.message_id) for message in snapshot)
         # 未覆盖的旧空洞可能刚变为可见；与新尾部一起候选，不按上代末尾跳过它们。
         pending = tuple(message for message in (snapshot if summary_limit is None else snapshot[:summary_limit])
                         if message.message_id not in parent_ids)
@@ -745,12 +755,12 @@ async def apply(ctx: Context) -> None:
             # 先用占位摘要核对完整输入；真实摘要生成后还会再次核对硬容量。
             planned = {**materials, "summary": {
                 "reference": "compaction-plan", "content": "待生成摘要",
-                "source_message_ids": tuple(message.message_id for message in snapshot if message.message_id in covered),
+                "coverage": extend_coverage(parent_coverage, rows, [message.message_id for message in added]).data(),
             }}
             candidate, error = context.build_attempt(
                 snapshot, materials=planned, model=projection, tools=request.tools,
                 max_output_tokens=request.max_output_tokens,
-                current_reminder_input_id=reminder_input_id,
+                current_reminder_input_id=reminder_input_id, history_after=history_after,
             )
             if error is not None:
                 continue
@@ -801,7 +811,12 @@ async def apply(ctx: Context) -> None:
         reserve = output_reserve(request.max_output_tokens, window)
         room = window - reserve - planned_tokens[selected]
         added = tuple(message for group in groups[:selected] for message in group)
-        covered = parent_ids | frozenset(message.message_id for message in added)
+        # 发布的覆盖按账本算：请求视图隐藏的其他来源消息落在新边界之前也要记成空洞。只读父代窗口之后的身份。
+        session_reader = ctx.require(MESSAGE_CATALOG).reader(snapshot[0].session_id)
+        coverage_start = -1 if parent_coverage is None else parent_coverage.window_after
+        coverage_end = max((message.seq for message in added), default=-1 if parent_coverage is None else parent_coverage.through_seq)
+        ledger_rows = await run_file_io(lambda: session_reader.seq_ids(after_seq=coverage_start, through_seq=coverage_end))
+        coverage = extend_coverage(parent_coverage, ledger_rows, [message.message_id for message in added])
 
         # 校准估算可能被封顶，收益只比未校准估算；放得下仍按校准估算判断。
         raw_before = model.estimate_context_tokens(request.messages, request.tools)
@@ -817,7 +832,7 @@ async def apply(ctx: Context) -> None:
                 reference=uuid4().hex, session_id=snapshot[0].session_id,
                 generation=1 if parent is None else parent.generation + 1,
                 parent=None if parent is None else parent.reference,
-                source_message_ids=tuple(message.message_id for message in snapshot if message.message_id in covered),
+                through_seq=coverage.through_seq, anchor=coverage.anchor, count=coverage.count, holes=coverage.holes,
                 summary_message_ids=summary_ids,
                 omitted_message_ids=tuple(message.message_id for message in added if message.message_id not in kept),
                 content=text, model_call_ids=calls,
@@ -829,7 +844,7 @@ async def apply(ctx: Context) -> None:
             after_request, _ = context.build_attempt(
                 snapshot, materials={**materials, "summary": summary}, model=projection,
                 tools=request.tools, max_output_tokens=request.max_output_tokens,
-                current_reminder_input_id=reminder_input_id,
+                current_reminder_input_id=reminder_input_id, history_after=history_after,
             )
             smaller = model.estimate_context_tokens(after_request.messages, after_request.tools) < raw_before
             return record, summary, projection.estimate(after_request), smaller
@@ -929,11 +944,11 @@ async def apply(ctx: Context) -> None:
     async def compact(snapshot: tuple[Message, ...], materials: MaterialData, request: ModelRequest,
                       model: BoundChatModel, projection: ContextModel, *, source: str, force: bool,
                       hard_limit: bool, on_status: ReductionStatus | None = None,
-                      summary_limit: int | None = None) -> MaterialData | None:
+                      summary_limit: int | None = None, history_after: int = -1) -> MaterialData | None:
         result = await _compact_core(
             snapshot, materials, request, model, projection,
             source=source, force=force, hard_limit=hard_limit,
-            on_status=on_status, summary_limit=summary_limit,
+            on_status=on_status, summary_limit=summary_limit, history_after=history_after,
         )
         return None if result is None else result[0]
 
@@ -958,7 +973,7 @@ async def apply(ctx: Context) -> None:
                      model: BoundChatModel, projection: ContextModel, *, source: str, force: bool,
                      required: bool = True,
                      on_status: ReductionStatus | None = None,
-                     summary_limit: int | None = None) -> MaterialData | None:
+                     summary_limit: int | None = None, history_after: int = -1) -> MaterialData | None:
         """软水位失败可继续；硬容量或 provider 明确拒绝必须保留失败原因。"""
         window = projection.context_window
         before = projection.estimate(request)
@@ -994,7 +1009,7 @@ async def apply(ctx: Context) -> None:
             try:
                 summary = await compact(snapshot, materials, request, model, projection,
                                         source=source, force=force, hard_limit=hard_limit, on_status=report,
-                                        summary_limit=summary_limit)
+                                        summary_limit=summary_limit, history_after=history_after)
             except (RuntimeError, TimeoutError, SummaryError) as error:
                 if not (ModelError.matches(error) or isinstance(error, SummaryError)):
                     raise
@@ -1063,9 +1078,10 @@ async def apply(ctx: Context) -> None:
             if (latest.seq <= boundary_head or idle_settled.get(session_id) == head
                     or (tried is not None and tried.gap == latest.message_id)):
                 return False
-            # 共享已提交前缀：前台刚读过就直接复用，冷读也不回填解码缓存。
-            raw_snapshot = tuple(await reader.committed_snapshot_async())
-            snapshot = _visible_messages(raw_snapshot, "conversation")
+            # 只读当前摘要覆盖之后的窗口：之前的消息已被覆盖，空闲压缩只在窗口内选新增覆盖。
+            raw_snapshot = await reader.committed_window_async(await history_start(session_id))
+            history_after = raw_snapshot.after_seq
+            snapshot = _visible_messages(tuple(raw_snapshot), "conversation")
             settled = context.settled_prefixes(snapshot) if snapshot else ()
             anchor = background_idle_anchor(snapshot, source="conversation", boundary_source=BOUNDARY_SOURCE)
             if not settled or settled[-1] != len(snapshot) or anchor is None:
@@ -1113,7 +1129,7 @@ async def apply(ctx: Context) -> None:
                         materials = await material_view.prepare(snapshot, source="conversation")
                     request, _ = await run_file_io(lambda: context.build_attempt(
                         snapshot, materials=materials, model=projection,
-                        tools=(), max_output_tokens=output_reserve(0, window),
+                        tools=(), max_output_tokens=output_reserve(0, window), history_after=history_after,
                     ))
                     before = projection.estimate(request)
                     if before <= config.keep_recent_tokens or not background_idle_due(
@@ -1129,7 +1145,7 @@ async def apply(ctx: Context) -> None:
                         result = await _compact_core(
                             snapshot, materials, request, business, projection,
                             source="conversation", force=False, hard_limit=False,
-                            background_idle=True, execution=execution,
+                            background_idle=True, execution=execution, history_after=history_after,
                         )
                     except (RuntimeError, TimeoutError, SummaryError) as error:
                         if not (ModelError.matches(error) or isinstance(error, SummaryError)):
