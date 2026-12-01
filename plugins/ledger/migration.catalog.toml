@@ -45,3 +45,9 @@ id = "20261019_01_working_directory_owner"
 path = "20261019_01_working_directory_owner.py"
 depends = ["20261011_01_derived_storage"]
 transactional = true
+
+[[migrations]]
+id = "20261201_01_drop_generation_preparations"
+path = "20261201_01_drop_generation_preparations.py"
+depends = ["20261019_01_working_directory_owner"]
+transactional = true
