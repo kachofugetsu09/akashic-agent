@@ -619,7 +619,7 @@ async def apply(ctx: Context) -> None:
     windows: dict[str, HistoryWindow] = {}
 
     async def history_start(session_id: str) -> HistoryWindow | None:
-        state = records()
+        state = read_state or records()
         catalog = ctx.require(MESSAGE_CATALOG)
         record = await run_file_io(lambda: current_head(state, session_id))
         if record is None:
@@ -1043,6 +1043,10 @@ async def apply(ctx: Context) -> None:
             return False
         if config.idle_scope == "selected" and session_id not in config.idle_sessions:
             return False
+        async with ctx.runtime_scope():
+            return await _run_idle_session(session_id)
+
+    async def _run_idle_session(session_id: str) -> bool:
         catalog = ctx.require(MESSAGE_CATALOG)
         reader = catalog.reader(session_id)
         if await run_file_io(lambda: _input_open(reader, "conversation")):

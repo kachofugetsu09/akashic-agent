@@ -1,6 +1,7 @@
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from contextlib import asynccontextmanager, closing
+from datetime import UTC, datetime, timedelta
+import logging, sqlite3
 from pathlib import Path
 import shutil
 import pytest
@@ -257,3 +258,26 @@ async def test_default_reply_loads_one_complete_granted_plugin_group(tmp_path):
         )
         assert "test_provider · Write local evidence · 1 个工具" in prompt
         assert "write_evidence" not in prompt
+
+@pytest.mark.asyncio
+async def test_idle_precompaction_reads_history_start_without_owner_call_error(tmp_path, caplog):
+    def patch_idle(sources):
+        (p := sources / "compaction/plugin.py").write_text(p.read_text().replace("IDLE_SWEEP_INITIAL_DELAY_SECONDS = 15.0", "IDLE_SWEEP_INITIAL_DELAY_SECONDS = 0.2").replace("IDLE_SWEEP_SECONDS = 60.0", "IDLE_SWEEP_SECONDS = 0.05"))
+        save_config(tmp_path / "workspace/plugin-data/compaction-builtin", {"idle_scope": "all", "idle_trigger_minutes": 1, "idle_trigger_tokens": 10, "keep_recent_tokens": 10})
+    caplog.set_level(logging.ERROR)
+    async with application(tmp_path, replying=True, compaction=True, keep_recent_tokens=10, extra_sources=patch_idle) as (log, host):
+        async with live_root(host) as root:
+            await root.context.require(CHANNEL_INPUT)("test:room", "u1", ChannelInboundMessage("test", "user", "room", "word " * 120, datetime(2026, 9, 5, tzinfo=UTC), {}))
+        async def wait_complete():
+            async for _ in log.catalog().follow():
+                if any(isinstance(r.body, Output) and r.body.finish == "complete" for r in log.reader("test:room").snapshot()):
+                    return
+        await asyncio.wait_for(wait_complete(), 5)
+        old = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+        with closing(sqlite3.connect(tmp_path / "workspace/sessions.db")) as db, db:
+            db.execute("UPDATE messages SET ts = ?", (old,)), db.execute("UPDATE sessions SET updated_at = ?", (old,))
+        for _ in range(40):
+            if any(r.source == "compaction" for r in log.reader("test:room").snapshot()):
+                break
+            await asyncio.sleep(0.05)
+        assert any(r.source == "compaction" for r in log.reader("test:room").snapshot()) and not any("后台空闲预压缩出错" in r.message for r in caplog.records)
