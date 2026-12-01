@@ -96,8 +96,8 @@ def extend_coverage(
     old_holes = frozenset(() if parent is None else parent.holes)
     if any(seq <= base and seq not in old_holes for seq in added_seqs):
         raise ValueError("摘要新增消息已被父代覆盖")
-    # 2. 边界前移到新增消息的最大 seq；其间未加入的消息成为空洞，父代空洞被补上的移除。
-    through = max(added_seqs, default=base)
+    # 2. 边界取父边界与新增消息的最大 seq（只补旧空洞时不动）；其间未加入的消息成为空洞，父代空洞被补上的移除。
+    through = max((base, *added_seqs))
     if through < 0 or parent is None and not added_seqs:
         raise ValueError("首代摘要必须覆盖消息")
     if parent is not None and through == parent.through_seq:

@@ -45,7 +45,8 @@ class SummaryRecord(BaseModel):
     summary_message_ids: tuple[Text, ...] = ()
     omitted_message_ids: tuple[Text, ...] = ()
     # 迁入的更早格式没有模型调用出处：trigger 记为 imported，生成条件为 0。
-    model_call_ids: tuple[Text, ...] = Field(default=(), max_length=2)
+    # 旧 v1 可能把积压拆成多次调用，历史出处原样保留；新发布由生成流程限定为生成 + 至多一次缩写。
+    model_call_ids: tuple[Text, ...] = ()
     trigger: Literal["soft_limit", "context_overflow", "idle", "imported"]
     context_window: Annotated[int, Field(ge=0)]
     max_output_tokens: Annotated[int, Field(ge=0)]
@@ -254,7 +255,7 @@ class SummaryRecords:
             _check_lineage(record, self._read_record, record.session_id, known)
 
             # 2. 覆盖在同一 authority 的事务中按账本核对：只读父代窗口起点之后的 (seq, 身份)，
-            # 再用边界身份与条数核对前缀；读取量与本代新增成正比，不随会话长度增长。
+            # 读取量与本代新增成正比，不随会话长度增长。父代之前的前缀由读侧按前缀版本核对（history_start）。
             coverage = record.coverage
             rows = reader.seq_ids(after_seq=-1 if parent is None else parent.coverage.window_after,
                                   through_seq=coverage.through_seq)
@@ -263,9 +264,7 @@ class SummaryRecords:
             summarized, omitted = set(record.summary_message_ids), set(record.omitted_message_ids)
             if (expected != coverage
                     or tuple(identity for _, identity in rows if identity in summarized) != record.summary_message_ids
-                    or tuple(identity for _, identity in rows if identity in omitted) != record.omitted_message_ids
-                    or reader.covered_window(through_seq=coverage.through_seq, anchor=coverage.anchor,
-                                             count=coverage.count, holes=coverage.holes) is None):
+                    or tuple(identity for _, identity in rows if identity in omitted) != record.omitted_message_ids):
                 raise ValueError("摘要覆盖与账本消息不一致")
             _ = tx.save(SUMMARY_KEY + record.reference,
                         cast(Mapping[str, object], record.model_dump(mode="json")), expected_version=None)

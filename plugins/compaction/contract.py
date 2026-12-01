@@ -64,5 +64,6 @@ class CompactionReader(Protocol):
     ) -> tuple[tuple[Message, ...], ...]: ...
 
 
-COMPACTION_SUMMARIES = ServiceKey[SummaryLookup]("compaction.summaries.v2")
+# 历史 Output 的摘要 binding 记着 v1 服务名；记录已由迁移转成 v4，同一 reference 仍可解析。
+COMPACTION_SUMMARIES = ServiceKey[SummaryLookup]("compaction.summaries.v2", binding_names=("compaction.summaries.v1",))
 COMPACTION_READER = ServiceKey[CompactionReader]("compaction.reader.v1")

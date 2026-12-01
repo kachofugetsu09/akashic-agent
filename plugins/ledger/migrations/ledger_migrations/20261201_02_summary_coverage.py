@@ -70,29 +70,32 @@ def _convert_owner(messages: sqlite3.Connection, owner: str) -> None:
         "SELECT key, value FROM owner_records WHERE owner=? AND substr(key, 1, 8)='summary:'", (owner,))}
     converted: dict[str, Record | None] = {}
     cache: dict[str, list[tuple[int, str]]] = {}
-
-    # 父代先转；父代缺失或无法转换时整条后代都不转，读者按没有摘要处理。
-    def convert(reference: str) -> Record | None:
-        if reference in converted:
-            return converted[reference]
-        old = olds.get(reference)
-        parent_ref = None if old is None else cast(str | None, old["parent"])
-        parent_ok = parent_ref is None or convert(parent_ref) is not None
-        result = None if old is None or not parent_ok else _convert(
-            old, None if parent_ref is None else olds[parent_ref], _session_rows(messages, cache, str(old["session_id"])))
-        converted[reference] = result
-        return result
-
-    for reference in sorted(olds):
-        record = convert(reference)
+    # 父代先转：父代 generation 总小于子代（v0 迁入链也是），按 generation 升序迭代，不递归。
+    # 父代缺失或无法转换时后代都不转。
+    for reference, old in sorted(olds.items(), key=lambda item: (cast(int, item[1]["generation"]), item[0])):
+        parent_ref = cast(str | None, old["parent"])
+        if parent_ref is not None and converted.get(parent_ref) is None:
+            converted[reference] = None
+            continue
+        record = _convert(old, None if parent_ref is None else olds[parent_ref],
+                          _session_rows(messages, cache, str(old["session_id"])))
+        converted[reference] = record
         if record is not None:
             _ = messages.execute("INSERT OR IGNORE INTO owner_records (owner, key, version, value) VALUES (?, ?, 0, ?)",
                                  (owner, "summary4:" + reference, json.dumps(record, ensure_ascii=False)))
+    # head 指向的记录无法转换（新增覆盖的消息已不在账本里）时退到最近一代可转换的祖先；整条链都不行就没有摘要。
     for key, value in messages.execute(
             "SELECT key, value FROM owner_records WHERE owner=? AND substr(key, 1, 5)='head:'", (owner,)).fetchall():
-        if converted.get(str(json.loads(value)["reference"])) is not None:
+        current: str | None = str(json.loads(value)["reference"])
+        seen: set[str] = set()
+        while current is not None and converted.get(current) is None and current not in seen:
+            seen.add(current)
+            current = cast(str | None, olds[current]["parent"]) if current in olds else None
+        if current in seen:
+            current = None
+        if current is not None:
             _ = messages.execute("INSERT OR IGNORE INTO owner_records (owner, key, version, value) VALUES (?, ?, 0, ?)",
-                                 (owner, "head4:" + str(key)[len("head:"):], value))
+                                 (owner, "head4:" + str(key)[len("head:"):], json.dumps({"reference": current})))
 
 
 def upgrade(connection: sqlite3.Connection) -> None:

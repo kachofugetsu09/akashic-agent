@@ -662,10 +662,12 @@ async def _complete(
 
             mark("context.reduce.begin")
             reducer = reduce if required else partial(reduce, required=False)
-            # 窗口读面之前已被摘要覆盖；起点随快照交给摘要 owner，压缩只在窗口内选新增覆盖。
+            # 窗口读面之前已被摘要覆盖；起点随快照交给摘要 owner，压缩只在窗口内选新增覆盖。完整读面不传。
             after = snapshot.after_seq if isinstance(snapshot, MessageSnapshot) else -1
+            if after >= 0:
+                reducer = partial(reducer, history_after=after)
             summary = await reducer(tuple(snapshot), mats, request, model, projection,
-                                    source=source, force=force, on_status=report, history_after=after)
+                                    source=source, force=force, on_status=report)
             mark("context.reduce.end")
         return ({**mats, "notices": tuple(notices)} if notices else mats), summary
 
