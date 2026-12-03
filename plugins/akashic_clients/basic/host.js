@@ -217,7 +217,10 @@ async function load(item) {
       pkg.nodes.push(link);
       document.head.append(link);
     }
-    const module = await import(assetUrl(item, "module", item.module_sha256, item.module_path));
+    // 浏览器按地址缓存失败的模块导入，重试时带上次数换一个地址才会真的重新请求。
+    const url = assetUrl(item, "module", item.module_sha256, item.module_path);
+    const tries = failed.get(item.id) || 0;
+    const module = await import(tries ? `${url}${url.includes("?") ? "&" : "?"}retry=${tries}` : url);
     if (typeof module.activate === "function") pkg.dispose = module.activate(pkg.host) || null;
     else if (!item.stylesheet_sha256) throw new Error("界面包既没有样式表，也没有导出 activate(host)");
     failed.delete(item.id);
@@ -225,14 +228,14 @@ async function load(item) {
     console.warn(`[basic] 界面包 ${item.id} 加载失败`, error);
     unload(item.id);
     if (!failed.has(item.id)) toast(`界面包 ${item.id} 加载失败，已跳过`);
-    failed.add(item.id);
+    failed.set(item.id, (failed.get(item.id) || 0) + 1);
   }
 }
 
 // 插件目录（协议 4 只列毛坯叠加包）：版本没变、也没有加载失败待重试的包就什么都不做；
 // 否则卸下消失或换代的包、装上新的。加载失败（例如一时断网）的包在之后每次核对时重试。
 let catalogRevision = "";
-const failed = new Set();
+const failed = new Map();
 let checking = null;
 export async function syncOverlays() {
   if (SAFE === "all") return;
