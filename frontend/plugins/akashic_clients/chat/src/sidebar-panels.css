@@ -89,6 +89,11 @@
     max-height var(--ak-sys-duration-expand, 200ms) var(--ak-sys-motion-emphasized);
 }
 
+.sidebar-panels[data-placement="top"] {
+  transform-origin: bottom left;
+  transform: translateY(6px) scale(0.96, 0.92);
+}
+
 .sidebar-panels[data-state="open"] {
   opacity: 1;
   transform: none;
@@ -104,6 +109,13 @@
   @starting-style {
     opacity: 0;
     transform: translateY(-6px) scale(0.96, 0.92);
+  }
+}
+
+.sidebar-panels[data-placement="top"][data-state="open"] {
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96, 0.92);
   }
 }
 

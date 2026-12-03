@@ -17,7 +17,8 @@ import { onWorkbenchQuote } from "./shell-workbench";
 import { DesktopConversationMessages, DesktopTimelineMessages, messageDayKey, withoutLeadingOrphanResults } from "./desktop-conversation";
 import { ReplyActivityView } from "./message-view";
 import { useReplyImagePopup } from "./media-popup";
-import { MessageSquarePlus, PanelLeftOpen } from "lucide-react";
+import { PanelLeftOpen } from "lucide-react";
+import { NewChatIcon } from "./new-chat-icon";
 import { ThreadFind, useThreadFind } from "./thread-find";
 import { MessageSelectionLayer } from "./message-selection";
 import { CompactNavigation } from "./compact-navigation";
@@ -45,6 +46,8 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const composerApi = useRef<ComposerApi | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const rail = useSidebarRail(shellRef);
+  const edgePullCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => edgePullCleanup.current?.(), []);
   useReplyImagePopup();
   // 改一改再问：原文接在已有草稿之后，不覆盖用户正在写的内容。
   const editInput = useCallback((text: string) => composerApi.current?.insertDraft(text, { append: true }), []);
@@ -137,6 +140,48 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   return (
     <main className="chat-shell">
       <div className="chat-shell-body" ref={shellRef} style={rail.style} data-rail-collapsed={rail.collapsed || undefined}>
+        {rail.collapsed ? <div
+          className="chat-sidebar__edge-pull"
+          role="button"
+          tabIndex={0}
+          aria-label="向右拖动或点击展开侧栏"
+          title="向右拖动或点击展开侧栏"
+          onClick={() => rail.setCollapsed(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              rail.setCollapsed(false);
+            }
+          }}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            edgePullCleanup.current?.();
+            const startX = event.clientX;
+            const pointerId = event.pointerId;
+            const move = (moveEvent: PointerEvent) => {
+              if (moveEvent.pointerId !== pointerId) return;
+              if (moveEvent.clientX - startX >= 48) {
+                cleanup();
+                rail.setCollapsed(false);
+              }
+            };
+            const end = (endEvent: PointerEvent) => {
+              if (endEvent.pointerId === pointerId) cleanup();
+            };
+            const cleanup = () => {
+              window.removeEventListener("pointermove", move);
+              window.removeEventListener("pointerup", end);
+              window.removeEventListener("pointercancel", end);
+              window.removeEventListener("blur", cleanup);
+              if (edgePullCleanup.current === cleanup) edgePullCleanup.current = null;
+            };
+            edgePullCleanup.current = cleanup;
+            window.addEventListener("pointermove", move);
+            window.addEventListener("pointerup", end);
+            window.addEventListener("pointercancel", end);
+            window.addEventListener("blur", cleanup);
+          }}
+        /> : null}
         <DesktopSidebar
             surface={surface} sessions={sidebarSessions}
             activeSessionId={activeSessionId} pendingSessionId={pendingSessionId} chatReady={chatReady}
@@ -181,7 +226,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
             ? <button type="button" className="conversation-heading__new"
               aria-label={activeGroup ? `在 ${activeGroup.label} 中新建会话` : "新会话"} data-tip="新会话"
               onClick={() => activeGroup ? navigationGroups.startChat(activeGroup) : startNewChat()}>
-              <MessageSquarePlus size={20} strokeWidth={1.75} aria-hidden="true" />
+              <NewChatIcon size={19} strokeWidth={1.5} />
             </button> : null} />
         </header>
         <Conversation className="conversation" resize="instant">

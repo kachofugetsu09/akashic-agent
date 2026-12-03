@@ -220,6 +220,58 @@ input {
   opacity: 1;
 }
 
+.chat-sidebar__resizer[data-collapsing]::before {
+  opacity: 1;
+  scale: 1 1;
+  background: var(--ak-color-status-warning);
+}
+
+.chat-sidebar__resizer[data-collapsing]::after {
+  scale: 2 1;
+  background: var(--ak-color-status-warning);
+  opacity: 1;
+}
+
+/* 宽屏侧栏收起后的左缘拉开热区：不占文档流，悬停显一条轻竖条，拖出或点击展开。 */
+.chat-sidebar__edge-pull {
+  position: fixed;
+  z-index: 4;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.chat-sidebar__edge-pull::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 3px;
+  width: 3px;
+  height: 40px;
+  translate: 0 -50%;
+  border-radius: 1.5px;
+  background: var(--ak-rule-strong);
+  opacity: 0.45;
+  transition: opacity var(--ak-sys-duration-short) var(--ak-sys-motion-standard),
+    scale var(--ak-sys-duration-short) var(--ak-sys-motion-standard),
+    background-color var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
+}
+.chat-sidebar__edge-pull:focus-visible {
+  outline: 2px solid var(--ak-rule-focus);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .chat-sidebar__edge-pull:hover::after {
+    opacity: 1;
+    scale: 1 1.35;
+    background: var(--ak-rule-focus);
+  }
+}
+:where([data-chat-width~="820"], [data-chat-touch]) .chat-sidebar__edge-pull {
+  display: none;
+}
+
 .chat-sidebar__resizer:focus-visible::after,
 .chat-sidebar__resizer[data-dragging]::after {
   opacity: 1;
@@ -404,7 +456,7 @@ input {
   color: var(--chat-ink);
 }
 
-/* 底部动作：只有宿主的第一个动作（功能设置），带字占满一行。 */
+/* 底部动作：扩展面板在功能设置左侧；两项均无时隐藏底栏。 */
 .chat-sidebar__footer {
   display: flex;
   flex: 0 0 auto;
@@ -413,6 +465,9 @@ input {
   border-block-start: 1px solid var(--chat-line);
   padding-block: 8px max(8px, env(safe-area-inset-bottom, 0px));
   padding-inline: var(--chat-rail-inline);
+}
+.chat-sidebar__footer:empty {
+  display: none;
 }
 
 .chat-sidebar__action {
@@ -484,12 +539,12 @@ input {
   gap: 8px;
   margin-block: 0 var(--chat-group-gap);
   margin-inline: 0;
-  border: 1px solid var(--chat-line);
+  border: 1px solid transparent;
   border-radius: var(--ak-radius-sm);
-  /* 左侧 1px 边框 + 9px 内边距 = 10px，使图标布局起点落回 20px 主轴线（光学补偿另加 0.5px）。 */
+  /* 左侧 1px 透明边 + 9px 内边距 = 10px，使图标布局起点落回 20px 主轴线（光学补偿另加 0.5px）。 */
   padding-inline: 9px 10px;
   color: var(--chat-muted);
-  background: transparent;
+  background: color-mix(in oklab, var(--ak-ink-primary) 4.5%, transparent);
 }
 
 .chat-sidebar__search input {

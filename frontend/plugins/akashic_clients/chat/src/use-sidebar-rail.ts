@@ -7,6 +7,70 @@ const RAIL_WIDTH_KEY = "akashic.chat.rail-width";
 const RAIL_SAMPLES_KEY = "akashic.chat.rail-samples";
 const RAIL_COLLAPSED_KEY = "akashic.chat.rail-collapsed";
 
+/** 人体工学拖拽映射常数：平滑磁吸势阱、橡皮筋阻尼与甩手收起阈值。 */
+export const RAIL_ERGO = {
+  detentLockPx: 6,
+  detentRadiusPx: 28,
+  detentPower: 1.85,
+  rubberC: 0.28,
+  rubberMaxPx: 48,
+  collapseRatio: 0.54,
+  flickVelocityPxMs: 0.55,
+  springStiffness: 340,
+  springDamping: 30,
+} as const;
+
+export type RailDragZone = "normal" | "magnetic" | "rubber" | "collapse";
+
+/**
+ * 指针目标宽度 -> 人体工学映射宽度：
+ * - 吸附点 ±detentRadiusPx 内：C1 平滑势阱（±detentLockPx 锁定，外围幂次缓入，脱离零跳变）
+ * - 低于 minPx：Apple 橡皮筋阻尼 + 降透明度预警，低于 minPx * collapseRatio 标记为即将收起
+ */
+export function mapErgonomicRailPx(
+  unclampedPx: number,
+  minPx: number,
+  maxPx: number,
+  snapTargetPx: number | null,
+): { widthPx: number; zone: RailDragZone; opacity: number } {
+  if (unclampedPx > maxPx) {
+    return { widthPx: maxPx, zone: "normal", opacity: 1 };
+  }
+  if (snapTargetPx !== null && snapTargetPx >= minPx && snapTargetPx <= maxPx) {
+    const delta = unclampedPx - snapTargetPx;
+    const absDelta = Math.abs(delta);
+    if (absDelta <= RAIL_ERGO.detentRadiusPx) {
+      if (absDelta <= RAIL_ERGO.detentLockPx) {
+        return { widthPx: snapTargetPx, zone: "magnetic", opacity: 1 };
+      }
+      const t = (absDelta - RAIL_ERGO.detentLockPx) / (RAIL_ERGO.detentRadiusPx - RAIL_ERGO.detentLockPx);
+      const curved = Math.pow(t, RAIL_ERGO.detentPower) * RAIL_ERGO.detentRadiusPx;
+      const mapped = Math.min(maxPx, Math.max(minPx, snapTargetPx + Math.sign(delta) * curved));
+      return { widthPx: mapped, zone: t < 0.45 ? "magnetic" : "normal", opacity: 1 };
+    }
+  }
+  if (unclampedPx >= minPx) {
+    return { widthPx: unclampedPx, zone: "normal", opacity: 1 };
+  }
+  const under = minPx - unclampedPx;
+  const rubber = (RAIL_ERGO.rubberC * under * RAIL_ERGO.rubberMaxPx)
+    / (RAIL_ERGO.rubberMaxPx + RAIL_ERGO.rubberC * under);
+  const widthPx = Math.max(0, minPx - rubber);
+  const willCollapse = unclampedPx <= minPx * RAIL_ERGO.collapseRatio;
+  const opacity = willCollapse ? 0.52 : Math.max(0.68, 1 - under / 320);
+  return { widthPx, zone: willCollapse ? "collapse" : "rubber", opacity };
+}
+
+/** 与 styles.css 中 --chat-rail-width: clamp(16.5rem, 22vw, 19.5rem) 对齐的默认宽度（px）。 */
+function defaultRailPx(fontPx: number): number {
+  const vw = typeof window !== "undefined" ? window.innerWidth * 0.22 : 16.5 * fontPx;
+  return Math.min(19.5 * fontPx, Math.max(16.5 * fontPx, vw));
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
 export interface RailSample {
   widthPx: number;
   at: number;
@@ -180,12 +244,12 @@ export interface SidebarRailControl {
   snapPointPx: number | null;
   /** 静置写入点：grid 容器上的 --chat-rail-width。 */
   style: CSSProperties | undefined;
-  /** 指针拖拽锚点：按下时记录列宽与指针 x，移动中按差值换算并钳制。 */
-  dragStart: (clientX: number, widthPx: number, resizerEl?: HTMLElement | null) => void;
+  /** 指针拖拽锚点：按下时记录列宽与指针 x，移动中走人体工学映射（磁吸势阱 + 橡皮筋阻尼）。 */
+  dragStart: (clientX: number, widthPx: number, resizerEl?: HTMLElement | null, sidebarEl?: HTMLElement | null) => void;
   /** 拖拽中直写容器列宽并返回当前值（供 aria-valuenow 等展示），不经过 React state。 */
   dragTo: (clientX: number) => number | null;
-  /** 拖拽结束：清掉直写的列宽，把最终值提交进 state（一次性全量重算）。 */
-  dragEnd: () => void;
+  /** 拖拽结束：cancelled=true 时仅复原不提交也不触发收起；否则按位置与甩手速度走弹簧收起或落档。 */
+  dragEnd: (cancelled?: boolean) => void;
   /** 键盘步进：以当前实际列宽为基准增减 0.5rem（不触发磁吸）。 */
   stepBy: (deltaRem: number, widthPx: number) => void;
   /** 双击复位：移除 inline 覆盖与存储偏好。 */
@@ -213,19 +277,33 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
   const drag = useRef<{
     x: number;
     widthPx: number;
+    defaultPx: number;
     initial: number;
     next: number | null;
     edgePx: number;
+    lastUnclampedPx: number;
+    lastZone: RailDragZone;
     holding: boolean;
     freeFromPx: number | null;
     stillPx: number;
     dwellTimer: number;
     resizerEl: HTMLElement | null;
+    sidebarEl: HTMLElement | null;
+    samples: { x: number; t: number }[];
   } | null>(null);
+  const springRaf = useRef(0);
+
+  const cancelSpring = useCallback(() => {
+    if (springRaf.current) {
+      window.cancelAnimationFrame(springRaf.current);
+      springRaf.current = 0;
+    }
+  }, []);
 
   useEffect(() => () => {
     if (drag.current?.dwellTimer) window.clearTimeout(drag.current.dwellTimer);
-  }, []);
+    cancelSpring();
+  }, [cancelSpring]);
 
   const commit = useCallback((next: number | null) => {
     setWidthRem(next);
@@ -249,43 +327,97 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     });
   }, []);
 
-  // 清拖拽期直写的列宽：dragEnd 与 reset 共用，pointer capture 丢失时也走这里兜底。
-  const clearDirect = useCallback(() => {
+  // 清拖拽期直写的列宽与透明度：dragEnd、reset、弹簧收尾共用，pointer capture 丢失时也走这里兜底。
+  const clearDirect = useCallback((sidebarEl?: HTMLElement | null) => {
     const shell = shellRef.current;
     if (shell) shell.style.gridTemplateColumns = "";
+    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar");
+    if (aside) aside.style.opacity = "";
   }, [shellRef]);
 
-  const applyDirectRem = useCallback((rem: number) => {
+  const applyDirectPx = useCallback((px: number, sidebarEl?: HTMLElement | null, opacity = 1) => {
     // 拖拽中不经过 React state，也不在容器上写自定义属性：自定义属性可被后代继承，
     // 每帧改写会让 24k 后代的样式全量重解析（实测拖拽一帧一次 42k 元素的重算）。
     // 列宽只被容器自己的 grid-template-columns 消费，直写只重算容器一个元素。
     const shell = shellRef.current;
-    if (shell) shell.style.gridTemplateColumns = `${rem}rem minmax(0, 1fr)`;
+    if (shell) shell.style.gridTemplateColumns = `${Math.max(0, px).toFixed(1)}px minmax(0, 1fr)`;
+    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar");
+    if (aside) aside.style.opacity = opacity >= 0.999 ? "" : opacity.toFixed(3);
   }, [shellRef]);
 
-  const setDirectSnapped = useCallback((el: HTMLElement | null, value: boolean) => {
+  const setDirectFlag = useCallback((el: HTMLElement | null, attr: string, value: boolean) => {
     if (!el) return;
-    if (value) el.setAttribute("data-snapped", "true");
-    else el.removeAttribute("data-snapped");
+    if (value) el.setAttribute(attr, "true");
+    else el.removeAttribute(attr);
   }, []);
 
-  const dragStart = useCallback((clientX: number, widthPx: number, resizerEl: HTMLElement | null = null) => {
+  /** 临界阻尼弹簧过渡：用于松手后收起、橡皮筋回弹与归位。 */
+  const springToPx = useCallback((
+    fromPx: number,
+    targetPx: number,
+    initVelPxS: number,
+    sidebarEl: HTMLElement | null,
+    onDone: () => void,
+  ) => {
+    cancelSpring();
+    if (prefersReducedMotion() || Math.abs(fromPx - targetPx) < 1) {
+      clearDirect(sidebarEl);
+      onDone();
+      return;
+    }
+    let pos = fromPx;
+    let vel = initVelPxS;
+    let lastT = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.032, Math.max(0.004, (now - lastT) / 1000));
+      lastT = now;
+      const force = -RAIL_ERGO.springStiffness * (pos - targetPx) - RAIL_ERGO.springDamping * vel;
+      vel += force * dt;
+      pos += vel * dt;
+      if (Math.abs(pos - targetPx) < 0.8 && Math.abs(vel) < 12) {
+        springRaf.current = 0;
+        clearDirect(sidebarEl);
+        onDone();
+        return;
+      }
+      const clamped = Math.max(0, pos);
+      const opacity = targetPx === 0 ? Math.min(1, clamped / Math.max(24, fromPx)) : 1;
+      applyDirectPx(clamped, sidebarEl, opacity);
+      springRaf.current = window.requestAnimationFrame(step);
+    };
+    springRaf.current = window.requestAnimationFrame(step);
+  }, [applyDirectPx, cancelSpring, clearDirect]);
+
+  const dragStart = useCallback((
+    clientX: number,
+    widthPx: number,
+    resizerEl: HTMLElement | null = null,
+    sidebarEl: HTMLElement | null = null,
+  ) => {
     const fontPx = rootFontPx();
+    cancelSpring();
     if (drag.current?.dwellTimer) window.clearTimeout(drag.current.dwellTimer);
-    setDirectSnapped(resizerEl, false);
+    setDirectFlag(resizerEl, "data-snapped", false);
+    setDirectFlag(resizerEl, "data-collapsing", false);
+    const now = performance.now();
     drag.current = {
       x: clientX,
       widthPx,
+      defaultPx: defaultRailPx(fontPx),
       initial: snapRail(widthPx / fontPx),
       next: null,
       edgePx: widthPx,
+      lastUnclampedPx: widthPx,
+      lastZone: "normal",
       holding: false,
       freeFromPx: null,
       stillPx: widthPx,
       dwellTimer: 0,
       resizerEl,
+      sidebarEl,
+      samples: [{ x: clientX, t: now }],
     };
-  }, [setDirectSnapped]);
+  }, [cancelSpring, setDirectFlag]);
 
   const dragTo = useCallback((clientX: number): number | null => {
     const start = drag.current;
@@ -294,44 +426,51 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     const minPx = SIDEBAR_RAIL_MIN_REM * fontPx;
     const maxPx = SIDEBAR_RAIL_MAX_REM * fontPx;
     const unclampedPx = start.widthPx + clientX - start.x;
-    const rawPx = Math.min(maxPx, Math.max(minPx, unclampedPx));
-    const snapTarget = favourite?.widthPx ?? null;
+    start.lastUnclampedPx = unclampedPx;
 
-    // 悬停解锁后的精细微调：从吸附点按手移动增量跟随（仍落在侧栏 0.25rem 档上），位移取未钳制值，两端拖得到边界。
-    if (start.freeFromPx !== null && snapTarget !== null) {
+    // 记录最近 80ms 滑动窗口样本，用于松手瞬时甩手速度计算。
+    const now = performance.now();
+    start.samples.push({ x: clientX, t: now });
+    while (start.samples.length > 2 && now - start.samples[0].t > 80) start.samples.shift();
+
+    // 优先使用学习到的习惯宽度；尚未形成习惯时默认吸附到 CSS clamp 默认宽。
+    const snapTarget = favourite?.widthPx ?? start.defaultPx;
+
+    // 悬停解锁后的精细微调：绕过磁吸势阱按 1:1 跟随（低于 minPx 时仍走橡皮筋阻尼）。
+    if (start.freeFromPx !== null && unclampedPx >= minPx) {
       const finePx = Math.min(maxPx, Math.max(minPx, snapTarget + (unclampedPx - start.freeFromPx)));
       const next = snapRail(finePx / fontPx);
       start.next = next;
-      start.edgePx = next * fontPx;
-      applyDirectRem(next);
+      start.edgePx = finePx;
+      start.lastZone = "normal";
+      setDirectFlag(start.resizerEl, "data-collapsing", false);
+      applyDirectPx(finePx, start.sidebarEl, 1);
       return next;
     }
 
+    const mapped = mapErgonomicRailPx(unclampedPx, minPx, maxPx, snapTarget);
     const wasHolding = start.holding;
-    const inSnapZone = snapTarget !== null && Math.abs(rawPx - snapTarget) <= RAIL_SNAP_DEFAULTS.snap;
-    start.holding = inSnapZone;
+    const inLock = mapped.zone === "magnetic" && Math.abs(unclampedPx - snapTarget) <= RAIL_ERGO.detentLockPx;
+    start.holding = inLock;
+    start.lastZone = mapped.zone;
+    start.edgePx = mapped.widthPx;
+    start.next = snapRail(mapped.widthPx / fontPx);
 
-    if (!inSnapZone) {
+    setDirectFlag(start.resizerEl, "data-snapped", mapped.zone === "magnetic");
+    setDirectFlag(start.resizerEl, "data-collapsing", mapped.zone === "collapse");
+    applyDirectPx(mapped.widthPx, start.sidebarEl, mapped.opacity);
+
+    if (!inLock) {
       if (start.dwellTimer) {
         window.clearTimeout(start.dwellTimer);
         start.dwellTimer = 0;
       }
-      if (wasHolding) setDirectSnapped(start.resizerEl, false);
-      const next = snapRail(rawPx / fontPx);
-      start.next = next;
-      start.edgePx = next * fontPx;
-      applyDirectRem(next);
-      return next;
+      return start.next;
     }
 
-    if (!wasHolding) setDirectSnapped(start.resizerEl, true);
-    const snappedRem = snapRail(snapTarget / fontPx);
-    start.next = snappedRem;
-    start.edgePx = snapTarget;
-    applyDirectRem(snappedRem);
-
-    if (!wasHolding || Math.abs(rawPx - start.stillPx) > RAIL_SNAP_DEFAULTS.snap / 6) {
-      start.stillPx = rawPx;
+    // 停留在精准锁定区内超过 dwellMs 自动解锁，方便精细微调。
+    if (!wasHolding || Math.abs(unclampedPx - start.stillPx) > 2) {
+      start.stillPx = unclampedPx;
       if (start.dwellTimer) window.clearTimeout(start.dwellTimer);
       start.dwellTimer = window.setTimeout(() => {
         const active = drag.current;
@@ -339,36 +478,75 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
         active.freeFromPx = unclampedPx;
         active.holding = false;
         active.dwellTimer = 0;
-        setDirectSnapped(active.resizerEl, false);
+        setDirectFlag(active.resizerEl, "data-snapped", false);
       }, RAIL_SNAP_DEFAULTS.dwellMs);
     }
-    return snappedRem;
-  }, [applyDirectRem, favourite, setDirectSnapped]);
+    return start.next;
+  }, [applyDirectPx, favourite, setDirectFlag]);
 
-  const dragEnd = useCallback(() => {
+  const dragEnd = useCallback((cancelled = false) => {
     const start = drag.current;
     if (!start) return;
     if (start.dwellTimer) window.clearTimeout(start.dwellTimer);
-    setDirectSnapped(start.resizerEl, false);
+    setDirectFlag(start.resizerEl, "data-snapped", false);
+    setDirectFlag(start.resizerEl, "data-collapsing", false);
     drag.current = null;
-    clearDirect();
+
+    if (cancelled) {
+      cancelSpring();
+      clearDirect(start.sidebarEl);
+      return;
+    }
+
+    const fontPx = rootFontPx();
+    const minPx = SIDEBAR_RAIL_MIN_REM * fontPx;
+    const now = performance.now();
+    const first = start.samples[0];
+    const last = start.samples[start.samples.length - 1];
+    // 停住超过 80ms 再松手视为静止释放，不沿用旧速度误判甩手。
+    const vx = now - last.t > 80 ? 0 : (last.x - first.x) / Math.max(12, last.t - first.t); // px/ms
+
+    // 过临界点或快速向左甩手 -> 弹簧动画收起侧栏，不覆盖上次展开宽度。
+    const flickCollapse = vx < -RAIL_ERGO.flickVelocityPxMs && start.lastUnclampedPx < minPx + 24;
+    if (start.lastZone === "collapse" || flickCollapse) {
+      springToPx(start.edgePx, 0, Math.min(-180, vx * 550), start.sidebarEl, () => {
+        setCollapsed(true);
+      });
+      return;
+    }
+
+    // 停在橡皮筋阻尼区未触发收起 -> 弹簧回弹到最小可用宽。
+    if (start.lastZone === "rubber") {
+      springToPx(start.edgePx, minPx, 120, start.sidebarEl, () => {
+        if (SIDEBAR_RAIL_MIN_REM !== start.initial) {
+          commit(SIDEBAR_RAIL_MIN_REM);
+          commitSample(minPx);
+        }
+      });
+      return;
+    }
+
+    clearDirect(start.sidebarEl);
     // 只在真的拖到了新值才提交：8px 热区上单击（或亚档抖动）不得把当前 clamp 档冻成持久偏好。
     if (start.next !== null && start.next !== start.initial) {
-      commit(start.next);
+      // 如果落回默认磁吸点且没有自定义习惯，直接清除覆盖回到 CSS 默认 clamp。
+      const hitDefault = !favourite && Math.abs(start.edgePx - start.defaultPx) <= RAIL_ERGO.detentLockPx;
+      commit(hitDefault ? null : start.next);
       commitSample(start.edgePx);
     }
-  }, [commit, commitSample, clearDirect, setDirectSnapped]);
+  }, [cancelSpring, clearDirect, commit, commitSample, favourite, setCollapsed, setDirectFlag, springToPx]);
 
   const stepBy = useCallback((deltaRem: number, widthPx: number) => {
     commit(snapRail(widthPx / rootFontPx() + deltaRem));
   }, [commit]);
 
   const reset = useCallback(() => {
+    cancelSpring();
     if (drag.current?.dwellTimer) window.clearTimeout(drag.current.dwellTimer);
     drag.current = null;
     clearDirect();
     commit(null);
-  }, [commit, clearDirect]);
+  }, [cancelSpring, clearDirect, commit]);
 
   const style = useMemo<CSSProperties | undefined>(() => widthRem === null
     ? undefined
