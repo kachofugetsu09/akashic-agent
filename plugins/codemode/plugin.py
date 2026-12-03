@@ -102,6 +102,8 @@ class _HostBridge:
         self._replies: set[Future[str]] = set()
         self._lock = threading.Lock()
         self.aborted = ""
+        # 顶层脚本出结果时由 __done 填上最终一帧，调用方以它为准，不等后台剩下的 JS 回调。
+        self.finished: asyncio.Future[str] = loop.create_future()
         self.calls = 0
         self.allowed_artifacts: set[str] = set()
 
@@ -116,7 +118,8 @@ class _HostBridge:
             self.calls += 1
             reply: Future[str] = Future()
             self._replies.add(reply)
-        _ = self._loop.call_soon_threadsafe(self._requests.put_nowait, (tool_name, raw_args, reply))
+            # 入队和 abort 在同一把锁下：abort 之后不会再有新请求进队列。
+            _ = self._loop.call_soon_threadsafe(self._requests.put_nowait, (tool_name, raw_args, reply))
         try:
             return await asyncio.wrap_future(reply)
         finally:
@@ -129,16 +132,26 @@ class _HostBridge:
         while not self.aborted and (left := end - monotonic()) > 0:
             await asyncio.sleep(min(left, 0.05))
 
+    # 回包的唯一出口：多个线程可能同时想完成同一个 reply，在锁里判断加设置。
+    def _complete(self, reply: Future[str], value: str) -> None:
+        with self._lock:
+            if not reply.done():
+                reply.set_result(value)
+
+    # 在 JS 线程上执行：顶层脚本出结果，交出最终一帧并结束桥。
+    def done(self, frame: str) -> None:
+        self.abort("脚本已结束")
+        _ = self._loop.call_soon_threadsafe(lambda: None if self.finished.done() else self.finished.set_result(frame))
+
     # 任意线程可调：此后的调用直接失败，在等的调用立刻收到错误，主循环上的分发任务取消。
     def abort(self, reason: str) -> None:
         with self._lock:
             if self.aborted:
                 return
             self.aborted = reason
-            replies = list(self._replies)
-        for reply in replies:
-            if not reply.done():
-                reply.set_result(_host_error(reason))
+            for reply in self._replies:
+                if not reply.done():
+                    reply.set_result(_host_error(reason))
         _ = self._loop.call_soon_threadsafe(self._cancel_tasks)
 
     def _cancel_tasks(self) -> None:
@@ -154,6 +167,8 @@ class _HostBridge:
             task.add_done_callback(self._tasks.discard)
 
     async def _dispatch(self, tool_name: str, raw_args: str, reply: Future[str]) -> None:
+        if self.aborted or reply.done():
+            return
         try:
             parsed = cast(object, json.loads(raw_args))
             tool_args = cast(Mapping[str, object], parsed) if isinstance(parsed, Mapping) else {}
@@ -161,13 +176,11 @@ class _HostBridge:
             self.allowed_artifacts.update(cast(list[str], summary["artifacts"]))
             outcome = json.dumps(summary, ensure_ascii=False)
         except asyncio.CancelledError:
-            if not reply.done():
-                reply.set_result(_host_error(self.aborted or "cancelled"))
+            self._complete(reply, _host_error(self.aborted or "cancelled"))
             raise
         except Exception as exc:
             outcome = _host_error(str(exc) or type(exc).__name__)
-        if not reply.done():
-            reply.set_result(outcome)
+        self._complete(reply, outcome)
 
 
 def _host_error(reason: str) -> str:
@@ -181,7 +194,7 @@ async def _evaluate(code: str, tools_meta: str, bridge: _HostBridge, timeout_s: 
         _ = ctx.register("__call", bridge.call_from_js, is_async=True)
         _ = ctx.register("__sleep", bridge.sleep, is_async=True)
         # 顶层脚本一出结果就结束桥：没被 await 的工具调用与 sleep 不再拖住返回（与旧 runner 一致）。
-        _ = ctx.register("__done", lambda: bridge.abort("脚本已结束"), is_async=False)
+        _ = ctx.register("__done", bridge.done, is_async=False)
         # 末尾补 void 0：预置脚本最后一句是赋函数，求值结果不能带回 Python。
         _ = ctx.eval(_PRELUDE + "\nvoid 0;", filename="codemode-prelude.js")
         wrapped = (
@@ -199,9 +212,15 @@ async def _evaluate(code: str, tools_meta: str, bridge: _HostBridge, timeout_s: 
 
 # JS 可能还在跑（finally 之类，CPU 期限仍有效），放到后台等它结束再关线程，不让调用方等。
 def _retire(worker: ThreadWorker, job: asyncio.Future[dict[str, object]], server: asyncio.Task[None]) -> None:
+    # 等 job 时用 shield：关闭流程取消这个收尾任务时，取消不能传给 quickjs-rs（它会清掉 CPU 期限再跑 finally），
+    # JS 带着期限自己结束；被取消就不再等 worker 关闭，线程随 JS 结束后空闲。
     async def finish() -> None:
-        _ = await asyncio.gather(job, return_exceptions=True)
-        _ = server.cancel()
+        try:
+            _ = await asyncio.shield(asyncio.gather(job, return_exceptions=True))
+        except asyncio.CancelledError:
+            return
+        finally:
+            _ = server.cancel()
         await worker.aclose()
     task = asyncio.create_task(finish())
     _retiring.add(task)
@@ -232,7 +251,8 @@ async def _run_js_sandbox(scope: NestedToolScope, args: CodemodeInput) -> Result
     job = worker.run_async(_evaluate(args.code, tools_meta, bridge, timeout_s))
     try:
         async with asyncio.timeout(timeout_s):
-            frame = await asyncio.shield(job)
+            _ = await asyncio.wait({job, bridge.finished}, return_when=asyncio.FIRST_COMPLETED)
+        frame = cast(dict[str, object], json.loads(bridge.finished.result())) if bridge.finished.done() else job.result()
     except (TimeoutError, qjs_errors.InterruptError):
         return _error(f"codemode 脚本执行超时 ({args.timeout_ms}ms)")
     except qjs_errors.MemoryLimitError:

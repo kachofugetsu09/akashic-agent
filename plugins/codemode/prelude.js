@@ -93,10 +93,14 @@ const __describeError = (error) => {
 };
 
 // 脚本结束时由包裹代码调用，返回给宿主的唯一一帧（JSON 字符串）。
-globalThis.__finish = (ok, value) => (__done(), JSON.stringify({
-  ok,
-  result: ok ? __wire(value) : null,
-  error: ok ? null : __describeError(value),
-  logs: __logs,
-  collectedArtifacts: __collected,
-}));
+globalThis.__finish = (ok, value) => {
+  const frame = JSON.stringify({
+    ok,
+    result: ok ? __wire(value) : null,
+    error: ok ? null : __describeError(value),
+    logs: __logs,
+    collectedArtifacts: __collected,
+  });
+  __done(frame);
+  return frame;
+};
