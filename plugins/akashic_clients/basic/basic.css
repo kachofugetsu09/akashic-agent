@@ -64,7 +64,26 @@ label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink2);
 .ghost { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; white-space: nowrap; }
 .more { display: block; margin: 0 auto 16px; }
 .toast { position: fixed; left: 50%; bottom: 96px; z-index: 20; display: none; max-width: 90%; padding: 8px 14px; border-radius: 8px; background: var(--ink); color: var(--canvas); font-size: 13px; transform: translateX(-50%); }
+.settings { width: min(860px, calc(100% - 32px)); height: min(640px, calc(100% - 32px)); padding: 0; border: 0; border-radius: 14px; background: var(--sheet); color: var(--ink); }
+.settings[open] { display: grid; grid-template-columns: 160px minmax(0, 1fr); }
+.settings::backdrop { background: rgba(40, 36, 30, .3); }
+.snav { padding: 16px 10px; border-right: 1px solid var(--line); }
+.snav button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
+.snav button[aria-current="true"], .ghost[aria-current="true"] { background: var(--sel); font-weight: 600; }
+.sbody { padding: 18px 22px; overflow: auto; }
+.sbody h2 { margin: 0 0 12px; font-size: 17px; }
+.sbody h3 { margin: 18px 0 8px; font-size: 13px; color: var(--ink2); }
+.sclose { position: absolute; top: 10px; right: 10px; font-size: 18px; }
+.items { margin: 10px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.item { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.item:first-child { border-top: 0; }
+.item > div { flex: 1; min-width: 0; }
+.card h3 { margin: 14px 0 4px; font-size: 13px; color: var(--ink2); }
+.card label.row { margin: 4px 0; color: var(--ink); }
 @media (max-width: 720px) {
+  .settings[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; width: 100%; height: 100%; max-width: none; max-height: none; border-radius: 0; }
+  .snav { display: flex; gap: 4px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .snav button { width: auto; }
   .app { grid-template-columns: minmax(0, 1fr); }
   aside { position: fixed; inset: 0 auto 0 0; z-index: 5; width: 82%; max-width: 300px; transform: translateX(-100%); transition: transform .2s; }
   .app.drawer aside { transform: none; box-shadow: 0 0 40px rgba(0, 0, 0, .2); }
