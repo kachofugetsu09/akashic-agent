@@ -1181,7 +1181,14 @@ function registerModels(ctx, mount, catalogResource) {
             if (pick.checked) picked.add(id); else { picked.delete(id); mode = "picked"; }
             renderRows();
           });
-          name.querySelector("strong").textContent = item.model;
+          // 同一服务的 ID 常常前半段相同（deepseek/deepseek-…），截断会把能区分它们的后半段切掉：
+          // 厂商前缀淡写，名字整段显示、过长折行。
+          const strong = name.querySelector("strong");
+          const cut = item.model.lastIndexOf("/") + 1;
+          strong.title = item.model;
+          strong.innerHTML = `<span class="settings-model-vendor"></span><wbr><span></span>`;
+          strong.firstElementChild.textContent = item.model.slice(0, cut);
+          strong.lastElementChild.textContent = item.model.slice(cut);
           name.querySelector("em").textContent = (model ? used.get(model.id) : "新") || "";
           const caps = model?.capabilities ?? item.capabilities ?? {};
           context.textContent = shortTokens(caps.contextWindow);
