@@ -5,7 +5,7 @@ import { installSettings, openSettings } from "./settings.js";
 
 export const state = {
   sessions: [], current: null, items: new Map(), oldest: null, hasMore: false,
-  previews: new Map(), runtimes: [], defaultRuntime: "", socket: null, followed: "", filter: "",
+  previews: new Map(), loading: false, runtimes: [], defaultRuntime: "", socket: null, followed: "", filter: "",
   gen: 0, pending: new Map(), failed: new Map(), cursor: null, followRequest: "", ready: false,
 };
 // 普通 HTTP 不是安全上下文，没有 crypto.randomUUID；用 getRandomValues 拼一个 v4 形状的 ID。
@@ -34,7 +34,7 @@ async function loadSessions(more = false) {
   // 按 key 合并：新页的条目替换旧的，已续读的其余会话都留着，再按服务端的排序（更新时间、key 倒序）重排。
   const merged = [...fresh, ...state.sessions.filter((s) => !keys.has(s.key))];
   state.sessions = more ? [...state.sessions, ...fresh.filter((s) => !state.sessions.some((o) => o.key === s.key))]
-    : merged.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "") || b.key.localeCompare(a.key));
+    : merged.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   if (more || !state.cursor) state.cursor = page.next_cursor || null;
   renderList();
   sessionsChanged(state.sessions);
@@ -68,9 +68,11 @@ async function showSession(key) {
   state.hasMore = false;
   $("app").classList.remove("drawer");
   let through = -1;
+  state.loading = Boolean(key);
   if (key) {
     const page = await (await fetch(`/api/chat/sessions/${encodeURIComponent(key)}/messages?page_size=60`)).json();
     if (gen !== state.gen) return;
+    state.loading = false;
     addItems(page.items || []);
     state.hasMore = Boolean(page.has_more);
     through = page.through_seq ?? -1;
@@ -209,9 +211,11 @@ function renderTimeline(stick) {
   for (const preview of state.previews.values()) rows.push(`<div class="a pending">${esc(preview.text || "…")}</div>`);
   for (const f of failed) rows.push(`<div class="u failed">${esc(f.text)}<div class="meta"><span class="bad">没有发出去</span> <button class="ghost" type="button" data-retry="${esc(f.request_id)}">重试</button> <button class="ghost" type="button" data-drop="${esc(f.request_id)}">丢弃</button></div></div>`);
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  const opened = new Set([...el.querySelectorAll("details[data-k][open]")].map((d) => d.dataset.k));
   const more = state.hasMore ? `<button class="ghost more" type="button" id="earlier">加载更早的消息</button>` : "";
   el.innerHTML = `<div class="col">${more}${rows.join("")}</div>`;
   mountParts(el, mounts);
+  el.querySelectorAll("details[data-k]").forEach((d) => { if (opened.has(d.dataset.k)) d.open = true; });
   if (state.hasMore) $("earlier").onclick = loadEarlier;
   el.querySelectorAll("[data-retry],[data-drop]").forEach((button) => {
     button.onclick = () => {
@@ -244,7 +248,7 @@ function renderItem(item, results) {
     const result = results.get(`${item.id}:${index}`);
     const mark = !result ? "…" : result.outcome === "success" ? `<span class="ok">✓</span>` : `<span class="bad">✗</span>`;
     const args = JSON.stringify(p.arguments ?? {});
-    return slot(`tool:${p.name}`, { call: p, result, item }, `<details class="tool"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`);
+    return slot(`tool:${p.name}`, { call: p, result, item }, `<details class="tool" data-k="${esc(`${item.id}:${index}`)}"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`);
   });
   const text = textOf(parts);
   const time = item.timestamp ? new Date(item.timestamp).toTimeString().slice(0, 5) : "";
@@ -325,8 +329,13 @@ async function boot() {
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
   installSettings({ loadModels, connectModel, refresh: () => renderTimeline(false), synced: syncOverlays });
-  // 包登记或卸载后重画会话列表、标题和时间线；首屏数据读完之前不画，免得闪一下连模型卡。
-  const refreshViews = () => { if (state.ready) { renderList(); renderTimeline(false); } };
+  // 包登记或卸载后重画会话列表、标题和时间线；首屏数据读完之前、会话历史还在读时不画时间线，
+  // 用户正在填的连模型卡和首装卡也不重画，免得清掉输入。
+  const refreshViews = () => {
+    if (!state.ready) return;
+    renderList();
+    if (!state.loading && !$("connect") && !$("pick")) renderTimeline(false);
+  };
   startHost({ openSession, openSettings, refreshViews, setFilter: (query) => { state.filter = query; renderList(); } });
   try { await loadModels(); } catch (error) { toast(error.message); }
   await loadSessions();

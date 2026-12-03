@@ -23,7 +23,7 @@ const SAFE = safe === null ? "" : safe === "styles" ? "styles" : "all";
 // 每个值变换点带返回值合同：包返回的值不合同就丢弃，保留上一个合法值，免得坏包把毛坯本身弄坏。
 const VALUES = new Map([
   ["session.title", (v) => typeof v === "string"],
-  ["session.list", (v) => Array.isArray(v)],
+  ["session.list", (v) => Array.isArray(v) && v.every((s) => s && typeof s === "object" && typeof s.key === "string")],
   ["composer.placeholder", (v) => typeof v === "string"],
 ]);
 const BEHAVIORS = new Set(["session.open", "message.send", "sidebar.drag"]);
@@ -53,15 +53,17 @@ export function runBehavior(name, context, base) {
   const step = (index, ctx) => {
     if (index < 0) return base(ctx);
     let called = false;
+    let result;
     const next = (nextCtx = ctx) => {
       if (called) throw new Error("next() 只能调用一次");
       called = true;
-      return step(index - 1, nextCtx);
+      result = step(index - 1, nextCtx);
+      return result;
     };
     try { return chain[index].fn(ctx, next); }
     catch (error) {
       console.warn(`[basic] ${chain[index].pkg} 的行为变换 ${name} 出错${called ? "（默认动作已执行，不再重复）" : "，跳过"}`, error);
-      return called ? undefined : step(index - 1, ctx);
+      return called ? result : step(index - 1, ctx);
     }
   };
   return step(chain.length - 1, context);

@@ -165,6 +165,7 @@ async function runTask(argv, note) {
 // 首装挑选：服务端标着"等待首装挑选"，或上一次首装任务失败了，就出现在空白页。
 // 只有"只用核心"或首装成功才离开；拒收和失败都留在卡片上，写明原因、可以重试。
 let pickError = "";
+const picked = new Set();
 async function loadFirstPick() {
   try {
     const [data, status] = await Promise.all([self(["plugin", "installable"]), self(["plugin", "install-status"])]);
@@ -178,7 +179,7 @@ async function loadFirstPick() {
 }
 function renderPick(el) {
   el.innerHTML = `<div class="empty"><h1>要不要顺便装点功能？</h1><p>来自官方源，按组勾选，依赖会自动带上。也可以只用核心，以后在设置里装，或者直接让我装。</p>
-    <form class="card" id="pick">${firstPick.groups.map((g) => `<h3>${esc(g.title)}</h3>${g.packages.map((p) => `<label class="row"><input type="checkbox" value="${esc(p.id)}" ${p.installed || g.required ? "checked" : ""} ${g.required ? "disabled" : ""}> <b>${esc(p.name)}</b> <span class="hint">${esc(p.desc)}</span></label>`).join("")}`).join("")}
+    <form class="card" id="pick">${firstPick.groups.map((g) => `<h3>${esc(g.title)}</h3>${g.packages.map((p) => `<label class="row"><input type="checkbox" value="${esc(p.id)}" ${p.installed || g.required || picked.has(p.id) ? "checked" : ""} ${g.required ? "disabled" : ""}> <b>${esc(p.name)}</b> <span class="hint">${esc(p.desc)}</span></label>`).join("")}`).join("")}
       <div class="row end"><span class="hint" id="pickNote" style="flex:1">${pickError ? `<span class="bad">${esc(pickError)}</span>` : ""}</span><button class="ghost" type="button" id="skipPick">只用核心</button><button class="primary" type="submit">安装选中的</button></div></form></div>`;
   $("skipPick").onclick = async () => { await self(["plugin", "first-install", "decline"]); firstPick = null; hooks.refresh(); };
   $("pick").onsubmit = async (event) => {
@@ -186,6 +187,8 @@ function renderPick(el) {
     const installed = new Set(firstPick.groups.flatMap((g) => g.packages.filter((p) => p.installed).map((p) => p.id)));
     const names = [...el.querySelectorAll("input:checked")].map((b) => b.value).filter((n) => !installed.has(n));
     if (!names.length) return void ($("pickNote").textContent = "没有勾选要装的包；不装就点“只用核心”");
+    picked.clear();
+    names.forEach((n) => picked.add(n));
     event.submitter.disabled = true;
     const result = await runTask(["plugin", "install", "--names", JSON.stringify(names), "--first_install", "true"], $("pickNote"));
     if (result.ok) { pickError = ""; firstPick = null; return void hooks.refresh(); }
