@@ -6,6 +6,7 @@
 
 | ID | 状态 | 主题 | 关联条款 |
 |---|---|---|---|
+| [0170](0170-basic-shell-and-overlays.md) | accepted / implemented for review | Core 只带毛坯页 /basic，界面靠外部包装修：闭环测试划界、宿主声明的扩展点、按包记账、安全模式与验收 | PLG-001 |
 | [0169](0169-summary-coverage-boundary.md) | accepted / implemented | 摘要覆盖改为边界 + 空洞，格式变更走 yoyo 迁移；附已知限制 | — |
 | [0167](0167-plugins-ship-from-extra.md) | accepted / implemented for review | 非核心插件由官方 extra 仓库提供，Core 用 pkg 管理；取代 0148 | PLG-001 |
 | [0151](0151-watch-closes-every-loop.md) | proposed / implemented for review | 值班：每件事要有着落，来源可以是一个脚本 | PRO-004～PRO-006 |
