@@ -68,7 +68,7 @@ jobs:
                 esac ;;
             esac
             case "$file" in
-              frontend/*|packages/*|types/*|plugins/*/web/*|plugins/*/web_module.*|plugins/ui/web.py|plugins/ui/contract.py|scripts/check_*.mjs|scripts/typecheck*.mjs|scripts/webui-performance/*|tsconfig*.json|.oxlintrc.json|eslint.config.js)
+              frontend/*|packages/*|types/*|plugins/*/web/*|plugins/*/web_module.*|plugins/akashic_clients/basic/*|plugins/ui/web.py|plugins/ui/contract.py|scripts/check_*.mjs|scripts/typecheck*.mjs|scripts/webui-performance/*|tsconfig*.json|.oxlintrc.json|eslint.config.js)
                 fe=true ;;
             esac
             case "$file" in

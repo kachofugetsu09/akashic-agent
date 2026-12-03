@@ -264,4 +264,5 @@ async function boot() {
   connect();
   await openSession(state.sessions[0]?.key || null);
 }
-document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", boot) : boot();
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+else boot();
