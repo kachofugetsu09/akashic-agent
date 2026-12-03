@@ -38,6 +38,8 @@
 }
 
 .destination-row__name .session-status-slot { margin-inline-start: auto; flex: none; align-self: center; }
+/* 主会话时间戳常态隐藏减噪，未读时保持可见。 */
+.destination-row__open:not([data-unread]) .destination-row__name time { opacity: 0; }
 
 .destination-row__open[data-unread] .destination-row__preview { color: var(--chat-ink); }
 
@@ -57,9 +59,61 @@
   .destination-row:hover :is(time, .session-status-slot) { visibility: hidden; }
 }
 
-.chat-sidebar__search-row { display: flex; min-width: 0; align-items: flex-start; gap: 2px; }
-.chat-sidebar__search-row > .chat-sidebar__search { min-width: 0; flex: 1 1 auto; }
-.chat-sidebar__search-row > .chat-sidebar__brand-actions { min-height: 36px; }
+.chat-sidebar__search-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  margin-block: 0 var(--chat-group-gap);
+}
+.chat-sidebar__search-row > .chat-sidebar__search {
+  min-width: 0;
+  flex: 1 1 auto;
+  margin-block: 0;
+}
+.chat-sidebar__new.chat-sidebar__new-row {
+  display: inline-flex;
+  width: auto;
+  min-width: 0;
+  min-height: 36px;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding-inline: 10px;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.chat-sidebar__new.chat-sidebar__new-row svg {
+  flex: none;
+  color: var(--chat-ink);
+}
+.chat-sidebar__search-trigger {
+  display: inline-grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: var(--ak-radius-sm);
+  padding: 0;
+  color: var(--chat-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.chat-sidebar__search-trigger:focus-visible {
+  outline: 2px solid var(--ak-rule-focus);
+  outline-offset: 1px;
+  color: var(--chat-ink);
+  background: color-mix(in oklab, var(--md-sys-color-on-surface) 6%, transparent);
+}
+@media (hover: hover) {
+  .chat-sidebar__search-trigger:hover {
+    color: var(--chat-ink);
+    background: color-mix(in oklab, var(--md-sys-color-on-surface) 6%, transparent);
+  }
+}
 
 .destination-notice:has(> .plugin-ui-host:only-child:empty) { display: none; }
 

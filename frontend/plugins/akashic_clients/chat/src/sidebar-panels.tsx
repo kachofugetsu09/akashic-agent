@@ -173,13 +173,15 @@ function PanelSurface({ open, current, sources, statuses: shown, sessionId, onTr
       ?? root.querySelector<HTMLElement>(".sidebar-panels__head button");
     target?.focus({ preventScroll: true });
   }, [open]);
-  const style = current.sheet || expanded ? undefined : anchorStyle(current.anchor);
+  const anchorPos = current.sheet || expanded ? null : anchorPosition(current.anchor);
+  const style = anchorPos?.style;
   const state = open ? "open" : "closed";
   return <>
     {current.sheet || expanded ? <div className="sidebar-panels-scrim" data-state={state} onClick={() => publish(null)} /> : null}
     <div ref={rootRef} className="sidebar-panels" role="dialog" aria-label={source?.provider.label ?? "插件面板"}
       aria-modal={current.sheet || expanded || undefined}
       data-state={state} data-size={current.size} data-sheet={current.sheet || undefined}
+      data-placement={anchorPos?.placement}
       inert={!open ? true : undefined} style={style} onTransitionEnd={onTransitionEnd}>
       {current.sheet ? <button type="button" className="sidebar-panels__grab" aria-label={expanded ? "降低" : "拉高"}
         onClick={() => publish({ ...current, size: expanded ? "compact" : "expanded" })}><i /></button> : null}
@@ -267,11 +269,22 @@ function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
   else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
 }
 
-function anchorStyle(anchor: HTMLElement | null): CSSProperties | undefined {
-  if (!anchor) return undefined;
+function anchorPosition(anchor: HTMLElement | null): { style: CSSProperties; placement: "top" | "bottom" } | null {
+  if (!anchor) return null;
   const rect = anchor.getBoundingClientRect();
   const width = Math.min(360, window.innerWidth - 24);
-  return { top: rect.bottom + 6, left: Math.max(12, Math.min(window.innerWidth - width - 12, rect.left)), width };
+  const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.left));
+  // 锚点位于下半屏（如侧栏底栏）时向上展开，避免浮层掉出视口底边。
+  if (rect.top > window.innerHeight / 2) {
+    return {
+      placement: "top",
+      style: { bottom: Math.max(12, window.innerHeight - rect.top + 6), left, width },
+    };
+  }
+  return {
+    placement: "bottom",
+    style: { top: rect.bottom + 6, left, width },
+  };
 }
 
 function PanelHead({ current, source }: { current: Surface; source: SidebarPanelSource | null }) {

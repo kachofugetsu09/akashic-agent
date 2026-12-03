@@ -1,13 +1,12 @@
 import {
-  MessageSquarePlus,
   Search,
   Pin,
   PinOff,
   ArrowUpDown,
   ArrowUpToLine,
-  PanelLeftClose,
   X,
 } from "lucide-react";
+import { NewChatIcon } from "./new-chat-icon";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useAssistantName } from "./assistant-name";
 import {
@@ -185,7 +184,12 @@ function moveSessionFocus(event: React.KeyboardEvent<HTMLElement>, completeRows:
   }
   else if (event.key === "ArrowDown") rows[Math.min(index + 1, rows.length - 1)]?.focus();
   else if (index > 0) rows[index - 1].focus();
-  else sidebar?.querySelector<HTMLInputElement>(".chat-sidebar__search input")?.focus();
+  else {
+    const focusTarget = sidebar?.querySelector<HTMLElement>(".chat-sidebar__search input")
+      ?? sidebar?.querySelector<HTMLElement>(".chat-sidebar__search-trigger")
+      ?? sidebar?.querySelector<HTMLElement>(".chat-sidebar__new");
+    focusTarget?.focus();
+  }
 }
 
 // 搜索时用 CSS Custom Highlight 标出标题里的命中片段：不改行组件的 DOM，不支持的浏览器只是不标。
@@ -317,6 +321,30 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   [destinationReload, destinationOpen, openDestinationForm]);
   const sidebarRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    window.requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
+  }, []);
+  const closeSearch = useCallback((restoreFocus = false) => {
+    setQuery("");
+    setSearchOpen(false);
+    if (restoreFocus) window.requestAnimationFrame(() => searchTriggerRef.current?.focus({ preventScroll: true }));
+  }, []);
+  // ⌘K / Ctrl+K 呼出并聚焦侧栏按需搜索框（仅当前侧栏可见时响应）。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "k" || event.defaultPrevented) return;
+      const aside = sidebarRef.current;
+      if (!aside || aside.getClientRects().length === 0) return;
+      event.preventDefault();
+      openSearch();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openSearch]);
   // 新会话继承当前所在的分组；要不归属任何分组，在新会话的分组条里改。
   const newChat = useCallback(() => groups?.active ? groups.startChat(groups.active) : onNewChat(), [groups, onNewChat]);
   const [formRequest, setFormRequest] = useState<GroupFormRequest | null>(null);
@@ -567,17 +595,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   const railAction = useShellRailActions()[0];
   // 按时间排序时列表按日期分组，"今天/昨天"直接当区标题，不再叠一层"最近会话"。
   const dayGrouped = sessionSort === "activity" || sessionSort === "created";
-  // 有目的地时品牌行让给联系人行，功能与新会话挪到搜索框右边。
-  const brandActions = <span className="chat-sidebar__brand-actions">
-    <SidebarPanelLauncher sheet={!!onOpenPanels} onOpenSheet={onOpenPanels} />
-    <button type="button" className="chat-sidebar__new" aria-label="新会话" title="新会话" onClick={newChat}>
-      <MessageSquarePlus size={18} strokeWidth={1.75} aria-hidden="true" />
-    </button>
-    {rail ? <button type="button" className="chat-sidebar__new" aria-label="收起侧栏" title="收起侧栏"
-      onClick={() => rail.setCollapsed(true)}>
-      <PanelLeftClose size={18} strokeWidth={1.75} aria-hidden="true" />
-    </button> : null}
-  </span>;
+  const showSearch = searchOpen || searching;
 
   return (
     <aside ref={sidebarRef} className="chat-sidebar chat-sidebar--entry">
@@ -594,50 +612,62 @@ export const DesktopSidebar = memo(function DesktopSidebar({
             <span className="chat-sidebar__mark" style={brandMask} aria-hidden="true" />
             <strong>{brandName}</strong>
           </span>
-          {brandActions}
         </div>}
         {destination && destinationControls ? <DestinationNotice state={destination} controls={destinationControls} /> : null}
         <div className="chat-sidebar__search-row">
-        <label className="chat-sidebar__search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            ref={searchRef}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              // 1. Esc 先清空，再按一次把焦点还给页面。
-              if (event.key === "Escape") {
-                if (query) setQuery("");
-                else event.currentTarget.blur();
-                return;
-              }
-              // 2. 回车打开第一条结果，↓ 进入结果列表；与命令面板同一手感。
-              if (event.key !== "Enter" && event.key !== "ArrowDown") return;
-              // 回车只打开会话，跳过项目标题行；↓ 落到列表首行（可能是项目）。
-              const rows = sessionRows(sidebarRef.current);
-              const first = event.key === "Enter" ? rows.find((row) => !row.matches(".navigation-group__open")) : rows[0];
-              if (!first || (event.key === "Enter" && !searching)) return;
-              event.preventDefault();
-              if (event.key !== "Enter") { first.focus(); return; }
-              // 回车是"跳过去"而不是"边搜边看"：打开后清掉筛选，宽屏把焦点交给输入框接着写；
-              // 抽屉里不抢焦点，免得软键盘再弹出来。
-              first.click();
-              setQuery("");
-              if (!sidebarRef.current?.closest("[role='dialog']")) {
-                window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus({ preventScroll: true }));
-              }
-            }}
-            placeholder="搜索会话"
-            aria-label="搜索会话"
-          />
-          {/* 触屏没有 Esc：有输入时给一个清除钮，清完焦点留在框里接着搜。 */}
-          {query ? <button type="button" className="chat-sidebar__search-clear" aria-label="清除搜索" data-tip="清除搜索"
-            onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
-            <X size={14} aria-hidden="true" />
-          </button> : null}
-        </label>
-        {destination?.value ? brandActions : null}
+          {showSearch ? <label className="chat-sidebar__search" onBlur={(event) => {
+            if (!query && !event.currentTarget.contains(event.relatedTarget as Node | null)) setSearchOpen(false);
+          }}>
+            <Search size={14} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                // 1. Esc 先清空，词已空时收起搜索框并把焦点还回触发钮。
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  if (query) setQuery("");
+                  else closeSearch(true);
+                  return;
+                }
+                // 2. 回车打开第一条结果，↓ 进入结果列表；与命令面板同一手感。
+                if (event.key !== "Enter" && event.key !== "ArrowDown") return;
+                // 回车只打开会话，跳过项目标题行；↓ 落到列表首行（可能是项目）。
+                const rows = sessionRows(sidebarRef.current);
+                const first = event.key === "Enter" ? rows.find((row) => !row.matches(".navigation-group__open")) : rows[0];
+                if (!first || (event.key === "Enter" && !searching)) return;
+                event.preventDefault();
+                if (event.key !== "Enter") { first.focus(); return; }
+                // 回车是"跳过去"而不是"边搜边看"：打开后清掉筛选并收起，宽屏把焦点交给输入框接着写；
+                // 抽屉里不抢焦点，免得软键盘再弹出来。
+                first.click();
+                closeSearch(false);
+                if (!sidebarRef.current?.closest("[role='dialog']")) {
+                  window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus({ preventScroll: true }));
+                }
+              }}
+              placeholder="搜索会话"
+              aria-label="搜索会话"
+            />
+            <button type="button" className="chat-sidebar__search-clear" aria-label={query ? "清除搜索" : "收起搜索"} data-tip={query ? "清除搜索" : "收起搜索"}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                if (query) { setQuery(""); searchRef.current?.focus(); }
+                else closeSearch(true);
+              }}>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </label> : <>
+            <button type="button" className="chat-sidebar__new chat-sidebar__new-row" aria-label="新会话" title="新会话" onClick={newChat}>
+              <NewChatIcon size={16} strokeWidth={1.5} />
+              <span>新会话</span>
+            </button>
+            <button ref={searchTriggerRef} type="button" className="chat-sidebar__search-trigger" aria-label="搜索会话" title="搜索会话" onClick={openSearch}>
+              <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </>}
         </div>
       </div>
 
@@ -723,16 +753,17 @@ export const DesktopSidebar = memo(function DesktopSidebar({
       />
       {activeSessionId && <PluginUiSlot name="drawer.panel" sessionId={activeSessionId} quiet />}
       </div>
-      {/* 底栏只留宿主的第一个动作（功能设置）；其余低频动作在顶栏「⋯」里，主题在设置·外观里。 */}
-      {railAction ? <div className="chat-sidebar__footer">
-        <button type="button" className="chat-sidebar__action" onClick={() => {
+      {/* 底栏：扩展面板收在功能设置左侧；两项均无时由 :empty 隐藏。 */}
+      <div className="chat-sidebar__footer">
+        <SidebarPanelLauncher sheet={!!onOpenPanels} onOpenSheet={onOpenPanels} />
+        {railAction ? <button type="button" className="chat-sidebar__action" onClick={() => {
           const activate = () => activateShellRailAction(railAction.id);
           if (onRailAction) onRailAction(activate); else activate();
         }}>
           <span className="chat-sidebar__action-icon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: railAction.iconSvg }} />
           <span>{railAction.label}</span>
-        </button>
-      </div> : null}
+        </button> : null}
+      </div>
       {rail ? <SidebarRailResizer rail={rail} sidebarRef={sidebarRef} /> : null}
       {destinationForm && destination?.source && destinationControls ? <DestinationFormDialog source={destination.source}
         form={destinationForm} controls={destinationControls} onClose={() => { setDestinationForm(null); destination.reload(); }} /> : null}
@@ -808,7 +839,7 @@ function SidebarRailResizer({ rail, sidebarRef }: {
       const pointerId = event.pointerId;
       // capture 只为保持拖拽光标；移动与收尾由 window 监听负责，capture 设不上（合成事件）也照常工作。
       try { target.setPointerCapture(pointerId); } catch { /* 没有活动指针时 capture 不可用 */ }
-      rail.dragStart(event.clientX, widthPx(), target);
+      rail.dragStart(event.clientX, widthPx(), target, sidebarRef.current);
       setDragging(true);
       // 拖拽中宽度不经过 React state（见 use-sidebar-rail），aria-valuenow 直写保持同步。
       const move = (moveEvent: PointerEvent) => {
