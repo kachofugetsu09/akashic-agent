@@ -161,6 +161,7 @@ function textOf(parts) {
 }
 // 包登记了渲染器的片段先输出占位，整页写好后再把包的渲染挂上去；抛错的那条换回默认 HTML。
 let mounts = [];
+const warnedParts = new Set();
 function slot(key, data, fallback) {
   const renderer = partRenderer(key);
   if (!renderer) return fallback;
@@ -176,7 +177,10 @@ function mountParts(el, pending) {
       const dispose = m.renderer.render(target, m.data, m.renderer.host);
       if (typeof dispose === "function") disposers.push(dispose);
     } catch (error) {
-      console.warn(`[basic] ${m.renderer.pkg} 渲染消息出错，这一条用默认显示`, error);
+      // 时间线随回复预览反复重画，同一个包在同一条消息上的错误只记一次。
+      const seen = `${m.renderer.pkg}:${m.data.item?.id}`;
+      if (!warnedParts.has(seen)) console.warn(`[basic] ${m.renderer.pkg} 渲染消息出错，这一条用默认显示`, error);
+      warnedParts.add(seen);
       target.innerHTML = m.fallback;
     }
   });
