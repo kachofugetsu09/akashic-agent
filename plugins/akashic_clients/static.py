@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import cast
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from core.common.file_io import run_file_io
 from plugins.ui.contract import CompressedStaticFiles
 
@@ -92,3 +92,23 @@ def register_chat_assets(app: FastAPI, static_dir: Path) -> None:
         CompressedStaticFiles(directory=static_dir, check_dir=False),
         name="chat_assets",
     )
+
+
+_BASIC_DIR = Path(__file__).resolve().parent / "basic"
+
+
+# 毛坯页：Core 自带、不经构建的最小界面，常驻 /basic；文件很小，每次按 ETag 校验，部署后立即换新。
+def register_basic_page(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def basic_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/basic" or request.url.path.startswith("/basic/"):
+            response.headers["Cache-Control"] = "no-cache"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.get("/basic")
+    async def basic_index() -> FileResponse:
+        return FileResponse(_BASIC_DIR / "index.html", media_type="text/html")
+
+    app.mount("/basic", CompressedStaticFiles(directory=_BASIC_DIR, check_dir=False), name="basic_page")

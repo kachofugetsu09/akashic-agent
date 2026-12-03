@@ -22,7 +22,7 @@ from core.common.file_io import run_file_io
 from .chat_service import ChatService
 from .client_diagnostics import register_client_diagnostics
 from .services import ChatRequestError
-from .static import current_chat_build, current_runtime_commit, register_chat_assets
+from .static import current_chat_build, current_runtime_commit, register_basic_page, register_chat_assets
 from plugins.ui.contract import PluginUiSlot, PromptShutdownServer, accepts_gzip_header
 from .navigation import NavigationPreferences, PinUpdate
 from .notifications import NotificationFeed, NotificationRequest, notification_events
@@ -237,6 +237,7 @@ def create_chat_app(
 
     static_dir = Path(__file__).resolve().parent / "static/chat"
     register_chat_assets(app, static_dir)
+    register_basic_page(app)
     register_client_diagnostics(app, workspace)
 
     async def current_assistant_name() -> str:

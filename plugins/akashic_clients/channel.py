@@ -491,7 +491,7 @@ class _GenerationAkashicAdapter:
             self._socket_nodes.append((public_path, node.st_dev, node.st_ino))
 
         self._endpoint = await self._owner.endpoint("client", protocol="http+unix",
-            address=str(socket_path), routes=("/chat", "/settings", "/assets", "/api/chat", "/api/shell/state", "/api/client", "/ws"))
+            address=str(socket_path), routes=("/chat", "/settings", "/assets", "/basic", "/api/chat", "/api/shell/state", "/api/client", "/ws"))
         if self._state.chat_slot is not None:
             self._state.chat_slot.bind(self._chat)
 
