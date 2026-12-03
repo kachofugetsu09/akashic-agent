@@ -152,7 +152,8 @@ async def _evaluate(code: str, tools_meta: str, bridge: _HostBridge, timeout_s: 
         _ = ctx.register("__toolsMeta", lambda: tools_meta, is_async=False)
         _ = ctx.register("__call", bridge.call_from_js, is_async=True)
         _ = ctx.register("__sleep", _sleep, is_async=True)
-        _ = ctx.eval(_PRELUDE, filename="codemode-prelude.js")
+        # 末尾补 void 0：预置脚本最后一句是赋函数，求值结果不能带回 Python。
+        _ = ctx.eval(_PRELUDE + "\nvoid 0;", filename="codemode-prelude.js")
         wrapped = (
             "await (async () => { try { return __finish(true, await (async () => {\n"
             f"{code}"

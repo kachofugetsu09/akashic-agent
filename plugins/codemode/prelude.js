@@ -99,5 +99,3 @@ globalThis.__finish = (ok, value) => JSON.stringify({
   logs: __logs,
   collectedArtifacts: __collected,
 });
-
-undefined;
