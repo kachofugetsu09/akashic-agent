@@ -39,7 +39,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--ink2); }
 .top span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .menu, .expand { display: none; }
-[data-region="sidebar.edge"] { display: contents; }
+[data-region="sidebar.edge"], [data-region="sidebar.edge"] > [data-slot] { display: contents; }
 .brand .collapse { margin-left: auto; }
 .handle { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; }
 .handle:hover { background: var(--line); }
