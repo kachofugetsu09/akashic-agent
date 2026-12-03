@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 import json
+import threading
 from pathlib import Path
 from time import monotonic
 from typing import cast
@@ -89,6 +90,8 @@ def _truncate_text(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
 
 
 # 嵌套工具调用的桥：JS 线程只投递请求，主循环里的分发任务按当前会话上下文执行 scope.call。
+# 结束（脚本返回、超时、被取消）时 abort：还在等的工具调用与 sleep 立刻以错误返回，之后的调用直接失败。
+# 不去取消 JS 本身——quickjs-rs 取消时会清掉 CPU 期限再跑 finally；让脚本带着期限自己跑完，死循环照样会被打断。
 class _HostBridge:
     def __init__(self, scope: NestedToolScope, max_calls: int, loop: asyncio.AbstractEventLoop) -> None:
         self._scope = scope
@@ -96,18 +99,51 @@ class _HostBridge:
         self._loop = loop
         self._requests: asyncio.Queue[tuple[str, str, Future[str]]] = asyncio.Queue()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._replies: set[Future[str]] = set()
+        self._lock = threading.Lock()
+        self.aborted = ""
         self.calls = 0
         self.allowed_artifacts: set[str] = set()
 
     # 在 JS 线程上执行：计数，把请求交给主循环，等它回结果。
     # quickjs-rs 会把宿主抛出的异常一律抹成“Host function failed”，所以失败以 {"__hostError": 原因} 返回，由 prelude.js 在 JS 里抛出。
     async def call_from_js(self, tool_name: str, raw_args: str) -> str:
-        if self.calls >= self._max_calls:
-            return _host_error(f"Exceeded max_calls limit ({self._max_calls})")
-        self.calls += 1
-        reply: Future[str] = Future()
+        with self._lock:
+            if self.aborted:
+                return _host_error(self.aborted)
+            if self.calls >= self._max_calls:
+                return _host_error(f"Exceeded max_calls limit ({self._max_calls})")
+            self.calls += 1
+            reply: Future[str] = Future()
+            self._replies.add(reply)
         _ = self._loop.call_soon_threadsafe(self._requests.put_nowait, (tool_name, raw_args, reply))
-        return await asyncio.wrap_future(reply)
+        try:
+            return await asyncio.wrap_future(reply)
+        finally:
+            with self._lock:
+                self._replies.discard(reply)
+
+    # 在 JS 线程上执行：分段睡，结束时最多再等 50ms 就返回。
+    async def sleep(self, ms: float) -> None:
+        end = monotonic() + max(0.0, float(ms)) / 1000.0
+        while not self.aborted and (left := end - monotonic()) > 0:
+            await asyncio.sleep(min(left, 0.05))
+
+    # 任意线程可调：此后的调用直接失败，在等的调用立刻收到错误，主循环上的分发任务取消。
+    def abort(self, reason: str) -> None:
+        with self._lock:
+            if self.aborted:
+                return
+            self.aborted = reason
+            replies = list(self._replies)
+        for reply in replies:
+            if not reply.done():
+                reply.set_result(_host_error(reason))
+        _ = self._loop.call_soon_threadsafe(self._cancel_tasks)
+
+    def _cancel_tasks(self) -> None:
+        for task in list(self._tasks):
+            _ = task.cancel()
 
     # 在主循环上执行：逐个取请求，并发执行，直到被取消。
     async def serve(self) -> None:
@@ -125,25 +161,17 @@ class _HostBridge:
             self.allowed_artifacts.update(cast(list[str], summary["artifacts"]))
             outcome = json.dumps(summary, ensure_ascii=False)
         except asyncio.CancelledError:
-            _ = reply.cancel()
+            if not reply.done():
+                reply.set_result(_host_error(self.aborted or "cancelled"))
             raise
         except Exception as exc:
             outcome = _host_error(str(exc) or type(exc).__name__)
         if not reply.done():
             reply.set_result(outcome)
 
-    async def close(self) -> None:
-        for task in list(self._tasks):
-            _ = task.cancel()
-        _ = await asyncio.gather(*self._tasks, return_exceptions=True)
-
 
 def _host_error(reason: str) -> str:
     return json.dumps({"__hostError": reason}, ensure_ascii=False)
-
-
-async def _sleep(ms: float) -> None:
-    await asyncio.sleep(max(0.0, float(ms)) / 1000.0)
 
 
 # 在 JS 线程上执行：建运行时、注入预置脚本、跑用户代码；脚本里的异常由预置的 __finish 收成一帧。
@@ -151,7 +179,9 @@ async def _evaluate(code: str, tools_meta: str, bridge: _HostBridge, timeout_s: 
     with Runtime(memory_limit=_MEMORY_LIMIT) as runtime, runtime.new_context(timeout=timeout_s) as ctx:
         _ = ctx.register("__toolsMeta", lambda: tools_meta, is_async=False)
         _ = ctx.register("__call", bridge.call_from_js, is_async=True)
-        _ = ctx.register("__sleep", _sleep, is_async=True)
+        _ = ctx.register("__sleep", bridge.sleep, is_async=True)
+        # 顶层脚本一出结果就结束桥：没被 await 的工具调用与 sleep 不再拖住返回（与旧 runner 一致）。
+        _ = ctx.register("__done", lambda: bridge.abort("脚本已结束"), is_async=False)
         # 末尾补 void 0：预置脚本最后一句是赋函数，求值结果不能带回 Python。
         _ = ctx.eval(_PRELUDE + "\nvoid 0;", filename="codemode-prelude.js")
         wrapped = (
@@ -167,9 +197,13 @@ async def _evaluate(code: str, tools_meta: str, bridge: _HostBridge, timeout_s: 
     return cast(dict[str, object], json.loads(str(raw)))
 
 
-# JS 可能还在跑（等 CPU 期限打断），放到后台收尾，不让调用方等。
-def _retire(worker: ThreadWorker) -> None:
-    task = asyncio.create_task(worker.aclose())
+# JS 可能还在跑（finally 之类，CPU 期限仍有效），放到后台等它结束再关线程，不让调用方等。
+def _retire(worker: ThreadWorker, job: asyncio.Future[dict[str, object]], server: asyncio.Task[None]) -> None:
+    async def finish() -> None:
+        _ = await asyncio.gather(job, return_exceptions=True)
+        _ = server.cancel()
+        await worker.aclose()
+    task = asyncio.create_task(finish())
     _retiring.add(task)
     task.add_done_callback(_retiring.discard)
 
@@ -198,7 +232,7 @@ async def _run_js_sandbox(scope: NestedToolScope, args: CodemodeInput) -> Result
     job = worker.run_async(_evaluate(args.code, tools_meta, bridge, timeout_s))
     try:
         async with asyncio.timeout(timeout_s):
-            frame = await job
+            frame = await asyncio.shield(job)
     except (TimeoutError, qjs_errors.InterruptError):
         return _error(f"codemode 脚本执行超时 ({args.timeout_ms}ms)")
     except qjs_errors.MemoryLimitError:
@@ -206,10 +240,8 @@ async def _run_js_sandbox(scope: NestedToolScope, args: CodemodeInput) -> Result
     except qjs_errors.QuickJSError as error:
         return _error(f"codemode 执行失败 ({int((monotonic() - started) * 1000)}ms): {error}")
     finally:
-        _ = job.cancel()
-        _ = server.cancel()
-        await bridge.close()
-        _retire(worker)
+        bridge.abort(f"codemode 脚本执行超时 ({args.timeout_ms}ms)")
+        _retire(worker, job, server)
     # 3. 按原有格式汇报：调用次数、耗时、日志、返回值与错误；产物只收本次调用真正返回过的。
     return _render(frame, bridge, int((monotonic() - started) * 1000))
 

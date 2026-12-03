@@ -1,5 +1,5 @@
 // codemode 沙箱预置脚本：每次执行前注入一个全新的 QuickJS 上下文（WebAssembly 隔离，没有 process/require/fetch）。
-// 宿主只暴露三个函数：__toolsMeta() 返回可用工具的 JSON；__call(name, argsJson) 发起一次嵌套工具调用（失败时返回 {__hostError}，在这里抛出）；__sleep(ms)。
+// 宿主只暴露四个函数：__toolsMeta() 返回可用工具的 JSON；__call(name, argsJson) 发起一次嵌套工具调用（失败时返回 {__hostError}，在这里抛出）；__sleep(ms)；__done() 在脚本出结果时通知宿主收尾。
 // 下面的行为与旧的 Node runner 一致：日志与返回值截断、tools 代理、collectArtifact 只认本次调用返回过的产物。
 const __MAX_LOG_CHARS = 160_000;
 const __MAX_RESULT_JSON_CHARS = 160_000;
@@ -87,15 +87,16 @@ const __wire = (value) => {
 const __describeError = (error) => {
   if (!error) return "Unknown error";
   if (typeof error === "string") return error;
-  const head = String(error);
+  // 非 Error 对象（例如 throw {message}）按旧 runner 的顺序取 message，免得只剩 [object Object]。
+  const head = error instanceof Error || typeof error.message !== "string" ? String(error) : error.message;
   return error.stack ? `${head}\n${error.stack}` : head;
 };
 
 // 脚本结束时由包裹代码调用，返回给宿主的唯一一帧（JSON 字符串）。
-globalThis.__finish = (ok, value) => JSON.stringify({
+globalThis.__finish = (ok, value) => (__done(), JSON.stringify({
   ok,
   result: ok ? __wire(value) : null,
   error: ok ? null : __describeError(value),
   logs: __logs,
   collectedArtifacts: __collected,
-});
+}));
