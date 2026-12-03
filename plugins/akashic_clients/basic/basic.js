@@ -1,6 +1,6 @@
 // 毛坯页：Core 自带的最小界面。聊天走 /api/chat 与 /ws，其余动作经 /api/self/invoke 调 Self-CLI 操作表。
 import { $, esc, hex, regions, self, toast } from "./api.js";
-import { renderRegion, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
+import { applyValue, icon, renderRegion, runBehavior, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
 import { installSettings, openSettings } from "./settings.js";
 
 export const state = {
@@ -18,7 +18,7 @@ regions.set("timeline.empty", (el) => {
   el.innerHTML = `<div class="empty"><h1>想做什么？</h1><p>直接说。想要更多能力，也可以让我自己装扩展。</p></div>`;
 });
 regions.set("sidebar.header", (el) => {
-  el.innerHTML = `<div class="brand">Akashic<button class="iconbtn collapse" type="button" aria-label="收起侧栏">«</button></div><button class="row-btn" type="button">＋ 新会话</button>`;
+  el.innerHTML = `<div class="brand">Akashic<button class="iconbtn collapse" type="button" aria-label="收起侧栏">${icon("collapse")}</button></div><button class="row-btn" type="button">${icon("newChat")} 新会话</button>`;
   el.querySelector(".collapse").onclick = () => sidebar.collapse();
   el.querySelector(".row-btn").onclick = () => openSession(null);
 });
@@ -39,18 +39,25 @@ async function loadSessions(more = false) {
 }
 function renderList() {
   const query = state.filter.trim().toLowerCase();
-  const visible = state.sessions.filter((s) => !query || (s.title || s.first_message_content || "").toLowerCase().includes(query));
+  const visible = applyValue("session.list", state.sessions).filter((s) => !query || (s.title || s.first_message_content || "").toLowerCase().includes(query));
   const rows = visible.map((s) => {
-    const title = s.title || s.first_message_content || "新会话";
+    const title = sessionTitle(s);
     return `<button class="sess" type="button" data-key="${esc(s.key)}" aria-current="${s.key === state.current}">${esc(title)}</button>`;
   });
   const more = state.cursor ? `<button class="row-btn more-sess" type="button">更多会话</button>` : "";
   $("list").innerHTML = (rows.join("") || `<div class="hint" style="padding:6px 10px">${query ? "没有匹配的会话" : "还没有会话"}</div>`) + more;
 }
 
+function sessionTitle(s) {
+  return applyValue("session.title", s.title || s.first_message_content || "新会话", { session: s });
+}
+
+// 打开会话走行为变换 session.open，包可以在打开前后做事或改成别的打开方式。
+const openSession = (key) => runBehavior("session.open", { key }, (ctx) => showSession(ctx.key));
+
 // 打开会话：先读尾页，再从尾页末尾续订；新会话由页面生成 ID，首条消息发出后才进目录。
 // 每次打开记一个代次：切走之后才返回的旧响应不得写进新会话，也不得影响续订游标。
-async function openSession(key) {
+async function showSession(key) {
   const gen = ++state.gen;
   state.current = key || `akashic:${hex(16)}`;
   state.items = new Map();
@@ -154,7 +161,8 @@ function textOf(parts) {
 }
 function renderTimeline(stick) {
   const el = $("timeline");
-  $("title").textContent = state.sessions.find((s) => s.key === state.current)?.title || titleFromItems() || "新会话";
+  const listed = state.sessions.find((s) => s.key === state.current);
+  $("title").textContent = listed ? sessionTitle(listed) : titleFromItems() || "新会话";
   el.dispose?.();
   el.dispose = null;
   if (!state.runtimes.length) return renderConnect(el);
@@ -251,8 +259,11 @@ function submit(event) {
   const text = $("input").value.trim();
   if (!text || !state.runtimes.length) return;
   if (!state.current) openSession(null);
-  follow(lastSeq());
-  sendMessage(text);
+  // 发送走行为变换 message.send：包可以改写正文或拦下，调 next() 才真正发出。
+  runBehavior("message.send", { text, session: state.current }, (ctx) => {
+    follow(lastSeq());
+    sendMessage(ctx.text);
+  });
   $("input").value = "";
 }
 

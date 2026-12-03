@@ -1,4 +1,9 @@
-/* 毛坯页样式：只有系统字体和几种纸色，外部包可以用自己的样式层覆盖。 */
+/* 毛坯页样式：系统字体和几种纸色。
+   basic.v1 主题契约：下面 :root 里的变量是公开的，主题包（只有样式表的界面包）只改这些变量，
+   不去覆盖毛坯的类名——类名是内部实现，可能随版本变。
+   --canvas 主背景  --side 侧栏  --sheet 对话框  --raised 卡片与输入框
+   --ink 正文  --ink2 次要文字  --muted 提示  --line 分隔线  --sel 选中与悬停
+   --accent 主操作  --ok 成功  --bad 失败  --side-w 侧栏宽  --font 字体 */
 :root {
   --canvas: #f4f1ea; --side: #efebe3; --sheet: #ebe7df; --raised: #faf8f4;
   --ink: #22201c; --ink2: #56514a; --muted: #8a847a; --line: #dcd6cb;
