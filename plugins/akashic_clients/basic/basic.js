@@ -1,12 +1,12 @@
 // 毛坯页：Core 自带的最小界面。聊天走 /api/chat 与 /ws，其余动作经 /api/self/invoke 调 Self-CLI 操作表。
 import { $, esc, hex, regions, self, toast } from "./api.js";
-import { applyValue, icon, renderRegion, runBehavior, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
+import { applyValue, icon, partRenderer, renderRegion, runBehavior, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
 import { installSettings, openSettings } from "./settings.js";
 
 export const state = {
   sessions: [], current: null, items: new Map(), oldest: null, hasMore: false,
-  previews: new Map(), runtimes: [], defaultRuntime: "", socket: null, followed: "", filter: "",
-  gen: 0, pending: new Map(), cursor: null, followRequest: "",
+  previews: new Map(), loading: false, runtimes: [], defaultRuntime: "", socket: null, followed: "", filter: "",
+  gen: 0, pending: new Map(), failed: new Map(), cursor: null, followRequest: "", ready: false,
 };
 // 普通 HTTP 不是安全上下文，没有 crypto.randomUUID；用 getRandomValues 拼一个 v4 形状的 ID。
 const uuid = () => {
@@ -31,8 +31,10 @@ async function loadSessions(more = false) {
   const page = await res.json();
   const fresh = page.items || [];
   const keys = new Set(fresh.map((s) => s.key));
+  // 按 key 合并：新页的条目替换旧的，已续读的其余会话都留着，再按服务端的排序（更新时间、key 倒序）重排。
+  const merged = [...fresh, ...state.sessions.filter((s) => !keys.has(s.key))];
   state.sessions = more ? [...state.sessions, ...fresh.filter((s) => !state.sessions.some((o) => o.key === s.key))]
-    : [...fresh, ...state.sessions.slice(fresh.length).filter((s) => !keys.has(s.key))];
+    : merged.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   if (more || !state.cursor) state.cursor = page.next_cursor || null;
   renderList();
   sessionsChanged(state.sessions);
@@ -66,9 +68,11 @@ async function showSession(key) {
   state.hasMore = false;
   $("app").classList.remove("drawer");
   let through = -1;
+  state.loading = Boolean(key);
   if (key) {
     const page = await (await fetch(`/api/chat/sessions/${encodeURIComponent(key)}/messages?page_size=60`)).json();
     if (gen !== state.gen) return;
+    state.loading = false;
     addItems(page.items || []);
     state.hasMore = Boolean(page.has_more);
     through = page.through_seq ?? -1;
@@ -146,10 +150,12 @@ function onFrame(frame) {
     state.previews = new Map((frame.items || []).filter((i) => i.preview).map((i) => [i.handle, i.preview]));
     renderTimeline(true);
   } else if (frame.type === "error") {
-    // 被拒收的消息不再重发；输入框空着就把原文放回去，方便改了再发。
+    // 被拒收的消息不再自动重发：还在原会话且输入框空着，就把原文放回去；否则记进这个会话的失败列表，
+    // 在时间线末尾显示原文，可以重试或丢弃，不会因为已经开始打下一条而丢掉。
     const rejected = state.pending.get(frame.request_id);
     state.pending.delete(frame.request_id);
-    if (rejected && !$("input").value) $("input").value = rejected.text;
+    if (rejected && rejected.session_id === state.current && !$("input").value) $("input").value = rejected.text;
+    else if (rejected) { state.failed.set(rejected.request_id, rejected); renderTimeline(true); }
     if (frame.request_id && frame.request_id === state.followRequest) state.followed = "";
     toast(frame.message || frame.detail || "出错了");
   }
@@ -159,24 +165,66 @@ function onFrame(frame) {
 function textOf(parts) {
   return parts.filter((p) => p.kind === "text" && p.display !== "hidden").map((p) => p.value).join("");
 }
+// 包登记了渲染器的片段先输出占位，整页写好后再把包的渲染挂上去；抛错的那条换回默认 HTML。
+let mounts = [];
+const warnedParts = new Set();
+function slot(key, data, fallback) {
+  const renderer = partRenderer(key);
+  if (!renderer) return fallback;
+  mounts.push({ renderer, data, fallback });
+  return `<div class="part" data-mount="${mounts.length - 1}"></div>`;
+}
+function mountParts(el, pending) {
+  const disposers = [];
+  pending.forEach((m, index) => {
+    const target = el.querySelector(`[data-mount="${index}"]`);
+    if (!target) return;
+    try {
+      const dispose = m.renderer.render(target, m.data, m.renderer.host);
+      if (typeof dispose === "function") disposers.push(dispose);
+    } catch (error) {
+      // 时间线随回复预览反复重画，同一个包在同一条消息上的错误只记一次。
+      const seen = `${m.renderer.pkg}:${m.data.item?.id}`;
+      if (!warnedParts.has(seen)) console.warn(`[basic] ${m.renderer.pkg} 渲染消息出错，这一条用默认显示`, error);
+      warnedParts.add(seen);
+      target.innerHTML = m.fallback;
+    }
+  });
+  el.dispose = () => { disposers.forEach((d) => { try { d(); } catch (error) { console.warn(error); } }); el.dispose = null; };
+}
+
 function renderTimeline(stick) {
   const el = $("timeline");
+  mounts = [];
   const listed = state.sessions.find((s) => s.key === state.current);
   $("title").textContent = listed ? sessionTitle(listed) : titleFromItems() || "新会话";
   el.dispose?.();
   el.dispose = null;
   if (!state.runtimes.length) return renderConnect(el);
   const items = [...state.items.values()].sort((a, b) => a.seq - b.seq);
-  if (!items.length && !state.previews.size) return renderRegion("timeline.empty", el);
+  const failed = [...state.failed.values()].filter((f) => f.session_id === state.current);
+  if (!items.length && !state.previews.size && !failed.length) return renderRegion("timeline.empty", el);
   const results = new Map(items.filter((i) => i.body?.kind === "tool_result").map((i) => [`${i.body.call_ref?.message_id}:${i.body.call_ref?.part_index}`, i.body]));
   const calls = new Set(items.flatMap((i) => (i.body?.parts || []).map((p, index) => (p.kind === "tool_call" ? `${i.id}:${index}` : ""))));
   const rows = items.map((item) => (item.body?.kind !== "tool_result" ? renderItem(item, results)
     : calls.has(`${item.body.call_ref?.message_id}:${item.body.call_ref?.part_index}`) ? "" : renderOrphan(item.body)));
   for (const preview of state.previews.values()) rows.push(`<div class="a pending">${esc(preview.text || "…")}</div>`);
+  for (const f of failed) rows.push(`<div class="u failed">${esc(f.text)}<div class="meta"><span class="bad">没有发出去</span> <button class="ghost" type="button" data-retry="${esc(f.request_id)}">重试</button> <button class="ghost" type="button" data-drop="${esc(f.request_id)}">丢弃</button></div></div>`);
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  const opened = new Set([...el.querySelectorAll("details[data-k][open]")].map((d) => d.dataset.k));
   const more = state.hasMore ? `<button class="ghost more" type="button" id="earlier">加载更早的消息</button>` : "";
   el.innerHTML = `<div class="col">${more}${rows.join("")}</div>`;
+  mountParts(el, mounts);
+  el.querySelectorAll("details[data-k]").forEach((d) => { if (opened.has(d.dataset.k)) d.open = true; });
   if (state.hasMore) $("earlier").onclick = loadEarlier;
+  el.querySelectorAll("[data-retry],[data-drop]").forEach((button) => {
+    button.onclick = () => {
+      const f = state.failed.get(button.dataset.retry || button.dataset.drop);
+      state.failed.delete(f.request_id);
+      if (button.dataset.retry) { follow(lastSeq()); sendMessage(f.text); }
+      renderTimeline(true);
+    };
+  });
   if (stick && atBottom) el.scrollTop = el.scrollHeight;
   else if (stick && !atBottom && rows.length < 3) el.scrollTop = el.scrollHeight;
 }
@@ -200,12 +248,13 @@ function renderItem(item, results) {
     const result = results.get(`${item.id}:${index}`);
     const mark = !result ? "…" : result.outcome === "success" ? `<span class="ok">✓</span>` : `<span class="bad">✗</span>`;
     const args = JSON.stringify(p.arguments ?? {});
-    return `<details class="tool"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`;
+    return slot(`tool:${p.name}`, { call: p, result, item }, `<details class="tool" data-k="${esc(`${item.id}:${index}`)}"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`);
   });
   const text = textOf(parts);
   const time = item.timestamp ? new Date(item.timestamp).toTimeString().slice(0, 5) : "";
   const meta = item.body?.finish === "continue" ? "" : `<div class="meta">${time}</div>`;
-  return `<div class="a">${tools.join("")}${esc(text)}${text ? meta : ""}</div>`;
+  const body = text ? slot("text", { text, item }, esc(text)) : "";
+  return `<div class="a">${tools.join("")}${body}${text ? meta : ""}</div>`;
 }
 
 // 模型：只认"有没有可用的聊天模型"和"默认是哪一个"；连接卡片走与设置页相同的 Self-CLI 命令。
@@ -280,9 +329,17 @@ async function boot() {
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
   installSettings({ loadModels, connectModel, refresh: () => renderTimeline(false), synced: syncOverlays });
-  startHost({ openSession, openSettings, setFilter: (query) => { state.filter = query; renderList(); } });
+  // 包登记或卸载后重画会话列表、标题和时间线；首屏数据读完之前、会话历史还在读时不画时间线，
+  // 用户正在填的连模型卡和首装卡也不重画，免得清掉输入。
+  const refreshViews = () => {
+    if (!state.ready) return;
+    renderList();
+    if (!state.loading && !$("connect") && !$("pick")) renderTimeline(false);
+  };
+  startHost({ openSession, openSettings, refreshViews, setFilter: (query) => { state.filter = query; renderList(); } });
   try { await loadModels(); } catch (error) { toast(error.message); }
   await loadSessions();
+  state.ready = true;
   connect();
   await openSession(state.sessions[0]?.key || null);
 }

@@ -4,34 +4,67 @@
 import { $, regions, self, toast } from "./api.js";
 
 const packages = new Map();
-const icons = new Map(Object.entries({ newChat: "＋", collapse: "«", expand: "»" }));
+// 图标和快捷键按登记栈记：最后一个仍在的包生效，卸载只撤掉自己那一条，不会误删别的包的。
+const DEFAULT_ICONS = { newChat: "＋", collapse: "«", expand: "»" };
+const icons = new Map();
 const keys = new Map();
 const changeListeners = new Set();
-export const icon = (name) => icons.get(name) || "";
-let app = { openSession: () => {}, setFilter: () => {}, openSettings: () => {} };
+const top = (stacks, name) => stacks.get(name)?.at(-1)?.value;
+const push = (stacks, name, entry) => stacks.set(name, [...(stacks.get(name) || []), entry]);
+const drop = (stacks, id) => { for (const [name, list] of stacks) stacks.set(name, list.filter((e) => e.pkg !== id)); };
+export const icon = (name) => top(icons, name) ?? DEFAULT_ICONS[name] ?? "";
+let app = { openSession: () => {}, setFilter: () => {}, openSettings: () => {}, refreshViews: () => {} };
 
 // 安全模式：?safe 不加载任何界面包；?safe=styles 只不加载包的样式。兜底页被坏包弄坏时用它进来停掉包。
 const safe = new URLSearchParams(location.search).get("safe");
 const SAFE = safe === null ? "" : safe === "styles" ? "styles" : "all";
 
 // 变换点：只有这里声明过的名字能登记，默认实现由毛坯提供。值变换是纯函数链；行为变换是中间件，调 next() 才走默认。
-const VALUES = new Set(["session.title", "session.list", "composer.placeholder"]);
+// 每个值变换点带返回值合同：包返回的值不合同就丢弃，保留上一个合法值，免得坏包把毛坯本身弄坏。
+const VALUES = new Map([
+  ["session.title", (v) => typeof v === "string"],
+  ["session.list", (v) => Array.isArray(v) && v.every((s) => s && typeof s === "object" && typeof s.key === "string")],
+  ["composer.placeholder", (v) => typeof v === "string"],
+]);
 const BEHAVIORS = new Set(["session.open", "message.send", "sidebar.drag"]);
 const transforms = [];
+
+// 消息渲染器：键是 text（助手正文）或 tool:<工具名> / tool:*（工具调用连同结果）。最后登记的生效；
+// 渲染抛错时只有这一条回落到毛坯默认渲染。
+const renderers = [];
+export function partRenderer(key) {
+  return renderers.findLast((r) => r.key === key) || (key.startsWith("tool:") ? renderers.findLast((r) => r.key === "tool:*") : undefined);
+}
 
 export function applyValue(name, value, context = {}) {
   for (const t of transforms) {
     if (t.kind !== "value" || t.name !== name) continue;
-    try { value = t.fn(value, context); } catch (error) { console.warn(`[basic] ${t.pkg} 的值变换 ${name} 出错，跳过`, error); }
+    try {
+      const out = t.fn(value, context);
+      if (VALUES.get(name)(out)) value = out;
+      else console.warn(`[basic] ${t.pkg} 的值变换 ${name} 返回了不合规的值，跳过`, out);
+    } catch (error) { console.warn(`[basic] ${t.pkg} 的值变换 ${name} 出错，跳过`, error); }
   }
   return value;
 }
+// 行为中间件：next() 每层只能调一次；调过 next 之后再出错不回落（下游已经执行过，回落会重复执行，比如重复发送）。
 export function runBehavior(name, context, base) {
   const chain = transforms.filter((t) => t.kind === "behavior" && t.name === name);
   const step = (index, ctx) => {
     if (index < 0) return base(ctx);
-    try { return chain[index].fn(ctx, (next = ctx) => step(index - 1, next)); }
-    catch (error) { console.warn(`[basic] ${chain[index].pkg} 的行为变换 ${name} 出错，跳过`, error); return step(index - 1, ctx); }
+    let called = false;
+    let result;
+    const next = (nextCtx = ctx) => {
+      if (called) throw new Error("next() 只能调用一次");
+      called = true;
+      result = step(index - 1, nextCtx);
+      return result;
+    };
+    try { return chain[index].fn(ctx, next); }
+    catch (error) {
+      console.warn(`[basic] ${chain[index].pkg} 的行为变换 ${name} 出错${called ? "（默认动作已执行，不再重复）" : "，跳过"}`, error);
+      return called ? result : step(index - 1, ctx);
+    }
   };
   return step(chain.length - 1, context);
 }
@@ -62,18 +95,21 @@ export function renderRegion(name, target) {
     if (fallback) run("毛坯", () => fallback(el));
   }
   const appends = [...packages.values()].flatMap((p) => p.appends.filter((a) => a.name === name).map((a) => ({ ...a, pkg: p })));
+  const anchor = el.firstChild;
   for (const a of appends.sort((x, y) => x.order - y.order)) {
     const box = document.createElement("div");
     box.dataset.slot = `${name}.${a.position}`;
-    if (a.position === "before") el.prepend(box);
+    if (a.position === "before") el.insertBefore(box, anchor);
     else el.append(box);
     if (!run(a.pkg.id, () => a.render(box, a.pkg.host))) box.remove();
   }
   el.dispose = () => { disposers.forEach((d) => { try { d(); } catch (error) { console.warn(error); } }); el.dispose = null; };
 }
+// 静态区域之外，会话列表、标题和时间线（含空会话时的 timeline.empty）也受包影响，一并重画。
 function renderAll() {
   document.querySelectorAll("[data-region]").forEach((el) => renderRegion(el.dataset.region));
   $("input").placeholder = applyValue("composer.placeholder", "发消息…");
+  app.refreshViews();
 }
 
 export const sidebar = {
@@ -84,8 +120,13 @@ export const sidebar = {
   setWidth(px) { document.documentElement.style.setProperty("--side-w", `${Math.round(px)}px`); },
 };
 
-// 一个包看到的宿主：与毛坯共用同一套状态，但登记都记在这个包名下。
+// 一个包看到的宿主：与毛坯共用同一套状态，但登记都记在这个包名下。包卸载后这份宿主即失效，
+// 晚到的异步回调再登记会直接报错，不会在账本之外留下撤不掉的东西。
 function scopedHost(pkg) {
+  const live = (fn) => (...args) => {
+    if (!pkg.alive) throw new Error(`界面包 ${pkg.id} 已卸载`);
+    return fn(...args);
+  };
   const declare = (kind, names, name, fn) => {
     if (!names.has(name)) throw new Error(`basic.v1 没有${kind === "value" ? "值" : "行为"}变换点 ${name}`);
     const t = { kind, name, fn, pkg: pkg.id };
@@ -95,34 +136,44 @@ function scopedHost(pkg) {
   };
   return {
     version: "basic.v1",
-    has: (name) => VALUES.has(name) || BEHAVIORS.has(name) || regions.has(name) || Boolean(document.querySelector(`[data-region="${name}"]`)),
+    has: (name) => VALUES.has(name) || BEHAVIORS.has(name) || name === "parts" || regions.has(name) || Boolean(document.querySelector(`[data-region="${name}"]`)),
     regions: {
-      override(name, render) { pkg.replaces.set(name, render); renderRegion(name); },
-      append(name, render, { position = "after", order = 0 } = {}) { pkg.appends.push({ name, render, position, order }); renderRegion(name); },
+      override: live((name, render) => { pkg.replaces.set(name, render); renderAll(); }),
+      append: live((name, render, { position = "after", order = 0 } = {}) => { pkg.appends.push({ name, render, position, order }); renderAll(); }),
     },
     transform: {
-      value: (name, fn) => declare("value", VALUES, name, fn),
-      behavior: (name, fn) => declare("behavior", BEHAVIORS, name, fn),
+      value: live((name, fn) => declare("value", VALUES, name, fn)),
+      behavior: live((name, fn) => declare("behavior", BEHAVIORS, name, fn)),
+    },
+    parts: {
+      register: live((key, render) => {
+        if (key !== "text" && !/^tool:[\w.*-]+$/.test(key)) throw new Error(`basic.v1 没有消息渲染键 ${key}`);
+        const entry = { key, render, pkg: pkg.id, host: pkg.host };
+        renderers.push(entry);
+        pkg.renderers.push(entry);
+        app.refreshViews();
+      }),
     },
     icons: {
-      set(name, svg) { pkg.icons.push([name, icons.get(name)]); icons.set(name, svg); renderAll(); },
-      get: (name) => icons.get(name) || "",
+      set: live((name, svg) => { push(icons, name, { pkg: pkg.id, value: svg }); renderAll(); }),
+      get: icon,
     },
     styles: {
-      add(css) {
+      add: live((css) => {
         if (SAFE) return;
         const node = document.createElement("style");
         node.textContent = css;
         pkg.nodes.push(node);
         document.head.append(node);
-      },
+      }),
     },
-    keys: { bind(combo, fn) { pkg.keys.push(combo); keys.set(combo, fn); } },
+    keys: { bind: live((combo, fn) => push(keys, combo, { pkg: pkg.id, value: fn })) },
     sessions: {
       create: () => app.openSession(null),
       open: (key) => app.openSession(key),
-      setFilter: (query) => app.setFilter(query),
-      onChange(fn) { pkg.listeners.push(fn); changeListeners.add(fn); },
+      // 包设过的筛选随包卸载清掉，免得列表一直被筛着却没有地方取消。
+      setFilter: live((query) => { pkg.filtered = Boolean(query); app.setFilter(query); }),
+      onChange: live((fn) => { pkg.listeners.push(fn); changeListeners.add(fn); }),
     },
     sidebar,
     settings: { open: (tab) => app.openSettings(tab) },
@@ -136,15 +187,15 @@ function unload(id) {
   const pkg = packages.get(id);
   if (!pkg) return;
   packages.delete(id);
+  pkg.alive = false;
   try { pkg.dispose?.(); } catch (error) { console.warn(error); }
   for (const t of pkg.transforms) transforms.splice(transforms.indexOf(t), 1);
-  for (const [name, previous] of pkg.icons.reverse()) {
-    if (previous === undefined) icons.delete(name);
-    else icons.set(name, previous);
-  }
+  for (const r of pkg.renderers) renderers.splice(renderers.indexOf(r), 1);
+  drop(icons, id);
+  drop(keys, id);
   pkg.nodes.forEach((node) => node.remove());
-  pkg.keys.forEach((combo) => keys.delete(combo));
   pkg.listeners.forEach((fn) => changeListeners.delete(fn));
+  if (pkg.filtered) app.setFilter("");
   renderAll();
 }
 
@@ -157,7 +208,7 @@ function assetUrl(item, kind, sha, path) {
 }
 // 包 = 可选样式表 + 模块。只有样式表、模块不导出 activate 的是纯主题包，只能经 CSS 变量改外观。
 async function load(item) {
-  const pkg = { id: item.id, revision: item.revision, replaces: new Map(), appends: [], transforms: [], icons: [], nodes: [], keys: [], listeners: [], dispose: null };
+  const pkg = { id: item.id, revision: item.revision, alive: true, filtered: false, replaces: new Map(), appends: [], transforms: [], renderers: [], nodes: [], listeners: [], dispose: null };
   pkg.host = scopedHost(pkg);
   packages.set(item.id, pkg);
   try {
@@ -168,18 +219,25 @@ async function load(item) {
       pkg.nodes.push(link);
       document.head.append(link);
     }
-    const module = await import(assetUrl(item, "module", item.module_sha256, item.module_path));
+    // 浏览器按地址缓存失败的模块导入，重试时带上次数换一个地址才会真的重新请求。
+    const url = assetUrl(item, "module", item.module_sha256, item.module_path);
+    const tries = failed.get(item.id) || 0;
+    const module = await import(tries ? `${url}${url.includes("?") ? "&" : "?"}retry=${tries}` : url);
     if (typeof module.activate === "function") pkg.dispose = module.activate(pkg.host) || null;
     else if (!item.stylesheet_sha256) throw new Error("界面包既没有样式表，也没有导出 activate(host)");
+    failed.delete(item.id);
   } catch (error) {
     console.warn(`[basic] 界面包 ${item.id} 加载失败`, error);
     unload(item.id);
-    toast(`界面包 ${item.id} 加载失败，已跳过`);
+    if (!failed.has(item.id)) toast(`界面包 ${item.id} 加载失败，已跳过`);
+    failed.set(item.id, (failed.get(item.id) || 0) + 1);
   }
 }
 
-// 插件目录（协议 4 只列毛坯叠加包）：版本没变什么都不做；变了就卸下消失或换代的包、装上新的。
+// 插件目录（协议 4 只列毛坯叠加包）：版本没变、也没有加载失败待重试的包就什么都不做；
+// 否则卸下消失或换代的包、装上新的。加载失败（例如一时断网）的包在之后每次核对时重试。
 let catalogRevision = "";
+const failed = new Map();
 let checking = null;
 export async function syncOverlays() {
   if (SAFE === "all") return;
@@ -188,7 +246,7 @@ export async function syncOverlays() {
     const res = await fetch("/api/chat/plugin-ui/catalog?protocol=4");
     if (!res.ok) return;
     const catalog = await res.json();
-    if (catalog.catalog_revision === catalogRevision) return;
+    if (catalog.catalog_revision === catalogRevision && !failed.size) return;
     catalogRevision = catalog.catalog_revision;
     const items = catalog.items || [];
     for (const id of [...packages.keys()]) {
@@ -241,7 +299,7 @@ function bindRail() {
 function onKey(event) {
   const mod = navigator.platform.includes("Mac") ? event.metaKey : event.ctrlKey;
   const combo = `${mod ? "mod+" : ""}${event.shiftKey ? "shift+" : ""}${event.key.toLowerCase()}`;
-  const fn = keys.get(combo);
+  const fn = top(keys, combo);
   if (fn) { event.preventDefault(); fn(event); }
 }
 
