@@ -1,7 +1,7 @@
 // 设置（模型、插件）与首装挑选：全部经 Self-CLI，与 Agent 用的是同一批命令。
 import { $, esc, regions, self, toast } from "./api.js";
 
-let hooks = { loadModels: async () => {}, connectModel: async () => {}, refresh: () => {} };
+let hooks = { loadModels: async () => {}, connectModel: async () => {}, refresh: () => {}, synced: async () => {} };
 let tab = "models";
 let pluginTab = "installed";
 let firstPick = null;
@@ -104,7 +104,7 @@ async function renderInstalled(el) {
     <p class="hint">另有 ${core} 个核心组件随 Core 发布。</p>
     <div class="row"><button class="ghost" type="button" id="checkUpdates">检查更新</button><span class="hint" id="updates"></span></div>`;
   el.querySelectorAll("[data-id]").forEach((box) => (box.onchange = async () => {
-    try { await self(["plugin", "set-enabled", "--plugin_id", box.dataset.id, "--enabled", String(box.checked)]); }
+    try { await self(["plugin", "set-enabled", "--plugin_id", box.dataset.id, "--enabled", String(box.checked)]); await hooks.synced(); }
     catch (error) { toast(error.message); box.checked = !box.checked; }
   }));
   $("checkUpdates").onclick = async () => {
@@ -153,6 +153,7 @@ async function runTask(argv, note) {
       const ok = Boolean(mine && task.state === "succeeded" && !bad.length);
       const reason = !mine ? "本次任务的结果读不到了，请在插件页确认" : ok ? "" : bad.map((o) => `${o.name}：${o.detail || o.result}`).join("；") || (task.tail || []).slice(-1)[0] || "安装没有成功";
       toast(ok ? "完成" : reason);
+      await hooks.synced();
       if ($("settings")?.open) renderSettings();
       return { ok, reason };
     }

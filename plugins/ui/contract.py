@@ -188,6 +188,7 @@ PluginUiSlot = Literal[
     "navigation.groups",
     "navigation.destinations",
     "sidebar.panels",
+    "basic.overlay",
 ]
 
 PLUGIN_UI_V1_SLOTS = frozenset(
@@ -216,7 +217,10 @@ PLUGIN_UI_V1_SLOTS = frozenset(
 )
 
 # 协议 1 之后新增的插槽：协议 1 的旧页面看不到它们。
-PLUGIN_UI_SLOTS = PLUGIN_UI_V1_SLOTS | frozenset({"scope.meta", "message.part"})
+PLUGIN_UI_SLOTS = PLUGIN_UI_V1_SLOTS | frozenset({"scope.meta", "message.part", "basic.overlay"})
+
+# 只给 Core 毛坯页（协议 4）的叠加包插槽：完整聊天页（协议 ≤3）看不到，避免去加载一个不认识的模块。
+PLUGIN_UI_BASIC_SLOTS = frozenset({"basic.overlay"})
 
 class PluginUiQueryHandler(Protocol):
     def __call__(
