@@ -3,7 +3,13 @@ import { $, esc, hex, regions, renderRegion, self, toast } from "./api.js";
 
 export const state = {
   sessions: [], current: null, items: new Map(), oldest: null, hasMore: false,
-  previews: new Map(), runtimes: [], defaultRuntime: "", socket: null, followed: "", outbox: [],
+  previews: new Map(), runtimes: [], defaultRuntime: "", socket: null, followed: "",
+  gen: 0, pending: new Map(), cursor: null, followRequest: "",
+};
+// 普通 HTTP 不是安全上下文，没有 crypto.randomUUID；用 getRandomValues 拼一个 v4 形状的 ID。
+const uuid = () => {
+  const h = hex(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${(8 | (parseInt(h[16], 16) & 3)).toString(16)}${h.slice(17, 20)}-${h.slice(20)}`;
 };
 
 regions.set("timeline.empty", (el) => {
@@ -14,10 +20,17 @@ regions.set("sidebar.header", (el) => {
   el.querySelector("button").onclick = () => openSession(null);
 });
 
-// 会话目录：首屏一页，sessions.changed 时重读。
-async function loadSessions() {
-  const res = await fetch("/api/chat/sessions?page_size=100");
-  if (res.ok) state.sessions = (await res.json()).items || [];
+// 会话目录：首屏一页，"更多会话"按游标续读；sessions.changed 只重读首页，并保留已续读的更早会话。
+async function loadSessions(more = false) {
+  const cursor = more && state.cursor ? `&after_time=${encodeURIComponent(state.cursor.updated_at)}&after_key=${encodeURIComponent(state.cursor.session_id)}` : "";
+  const res = await fetch(`/api/chat/sessions?page_size=100${cursor}`);
+  if (!res.ok) return;
+  const page = await res.json();
+  const fresh = page.items || [];
+  const keys = new Set(fresh.map((s) => s.key));
+  state.sessions = more ? [...state.sessions, ...fresh.filter((s) => !state.sessions.some((o) => o.key === s.key))]
+    : [...fresh, ...state.sessions.slice(fresh.length).filter((s) => !keys.has(s.key))];
+  if (more || !state.cursor) state.cursor = page.next_cursor || null;
   renderList();
 }
 function renderList() {
@@ -25,11 +38,14 @@ function renderList() {
     const title = s.title || s.first_message_content || "新会话";
     return `<button class="sess" type="button" data-key="${esc(s.key)}" aria-current="${s.key === state.current}">${esc(title)}</button>`;
   });
-  $("list").innerHTML = rows.join("") || `<div class="hint" style="padding:6px 10px">还没有会话</div>`;
+  const more = state.cursor ? `<button class="row-btn more-sess" type="button">更多会话</button>` : "";
+  $("list").innerHTML = (rows.join("") || `<div class="hint" style="padding:6px 10px">还没有会话</div>`) + more;
 }
 
 // 打开会话：先读尾页，再从尾页末尾续订；新会话由页面生成 ID，首条消息发出后才进目录。
+// 每次打开记一个代次：切走之后才返回的旧响应不得写进新会话，也不得影响续订游标。
 async function openSession(key) {
+  const gen = ++state.gen;
   state.current = key || `akashic:${hex(16)}`;
   state.items = new Map();
   state.previews = new Map();
@@ -39,6 +55,7 @@ async function openSession(key) {
   let through = -1;
   if (key) {
     const page = await (await fetch(`/api/chat/sessions/${encodeURIComponent(key)}/messages?page_size=60`)).json();
+    if (gen !== state.gen) return;
     addItems(page.items || []);
     state.hasMore = Boolean(page.has_more);
     through = page.through_seq ?? -1;
@@ -48,9 +65,10 @@ async function openSession(key) {
   renderTimeline(true);
 }
 async function loadEarlier() {
-  const before = state.oldest;
-  const res = await fetch(`/api/chat/sessions/${encodeURIComponent(state.current)}/messages?page_size=60&before_seq=${before}`);
+  const gen = state.gen;
+  const res = await fetch(`/api/chat/sessions/${encodeURIComponent(state.current)}/messages?page_size=60&before_seq=${state.oldest}`);
   const page = await res.json();
+  if (gen !== state.gen) return;
   addItems(page.items || []);
   state.hasMore = Boolean(page.has_more);
   renderTimeline(false);
@@ -63,14 +81,16 @@ function addItems(items) {
 }
 
 // WebSocket：订阅当前会话的消息与回复预览；断线后按已收到的最后 seq 续订。
+// 用户消息在服务端回 message.accepted（或已入账）之前一直留在 pending，重连后用同一个 request_id 重发（服务端按 ID 去重）。
+// 重连顺序：先重发 pending（发往哪个会话，连接就绑到哪个），再订阅当前会话，免得被重发撤掉订阅。
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${proto}://${location.host}/ws?watch_sessions=true`);
   state.socket = socket;
   socket.onopen = () => {
     state.followed = "";
+    for (const frame of state.pending.values()) transmit(frame);
     if (state.current) follow(lastSeq());
-    for (const frame of state.outbox.splice(0)) send(frame);
   };
   socket.onclose = () => setTimeout(connect, 1500);
   socket.onmessage = (event) => onFrame(JSON.parse(event.data));
@@ -78,29 +98,44 @@ function connect() {
 function lastSeq() {
   return state.items.size ? Math.max(...state.items.keys()) : -1;
 }
-// 断线期间要发的帧先排队，重连并续订后按序补发，不吞用户的消息。
-function send(frame) {
-  if (state.socket?.readyState !== WebSocket.OPEN) return void state.outbox.push(frame);
-  state.socket.send(JSON.stringify({ request_id: crypto.randomUUID(), ...frame }));
+function transmit(frame) {
+  if (state.socket?.readyState !== WebSocket.OPEN) return false;
+  state.socket.send(JSON.stringify({ request_id: uuid(), ...frame }));
+  return true;
 }
 function follow(afterSeq) {
   if (!state.current || state.followed === state.current) return;
-  if (state.socket?.readyState !== WebSocket.OPEN) return;
-  state.followed = state.current;
-  send({ type: "session.follow", version: 2, session_id: state.current, after_seq: afterSeq });
+  const request_id = uuid();
+  if (transmit({ type: "session.follow", request_id, version: 2, session_id: state.current, after_seq: afterSeq })) {
+    state.followed = state.current;
+    state.followRequest = request_id;
+  }
+}
+function sendMessage(text) {
+  const frame = { type: "message.send", request_id: uuid(), session_id: state.current, text, media: [] };
+  state.pending.set(frame.request_id, frame);
+  transmit(frame);
 }
 let sessionsTimer = 0;
 function onFrame(frame) {
   if (frame.type === "sessions.changed") {
     clearTimeout(sessionsTimer);
     sessionsTimer = setTimeout(loadSessions, 300);
+  } else if (frame.type === "message.accepted") {
+    state.pending.delete(frame.request_id);
   } else if (frame.type === "messages.appended" && frame.session_id === state.current) {
+    (frame.items || []).forEach((item) => state.pending.delete(item.id));
     addItems(frame.items || []);
     renderTimeline(true);
   } else if (frame.type === "reply.status" && frame.session_id === state.current) {
     state.previews = new Map((frame.items || []).filter((i) => i.preview).map((i) => [i.handle, i.preview]));
     renderTimeline(true);
   } else if (frame.type === "error") {
+    // 被拒收的消息不再重发；输入框空着就把原文放回去，方便改了再发。
+    const rejected = state.pending.get(frame.request_id);
+    state.pending.delete(frame.request_id);
+    if (rejected && !$("input").value) $("input").value = rejected.text;
+    if (frame.request_id && frame.request_id === state.followRequest) state.followed = "";
     toast(frame.message || frame.detail || "出错了");
   }
 }
@@ -116,7 +151,9 @@ function renderTimeline(stick) {
   const items = [...state.items.values()].sort((a, b) => a.seq - b.seq);
   if (!items.length && !state.previews.size) return renderRegion("timeline.empty", el);
   const results = new Map(items.filter((i) => i.body?.kind === "tool_result").map((i) => [`${i.body.call_ref?.message_id}:${i.body.call_ref?.part_index}`, i.body]));
-  const rows = items.filter((i) => i.body?.kind !== "tool_result").map((item) => renderItem(item, results));
+  const calls = new Set(items.flatMap((i) => (i.body?.parts || []).map((p, index) => (p.kind === "tool_call" ? `${i.id}:${index}` : ""))));
+  const rows = items.map((item) => (item.body?.kind !== "tool_result" ? renderItem(item, results)
+    : calls.has(`${item.body.call_ref?.message_id}:${item.body.call_ref?.part_index}`) ? "" : renderOrphan(item.body)));
   for (const preview of state.previews.values()) rows.push(`<div class="a pending">${esc(preview.text || "…")}</div>`);
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   const more = state.hasMore ? `<button class="ghost more" type="button" id="earlier">加载更早的消息</button>` : "";
@@ -129,7 +166,16 @@ function titleFromItems() {
   const first = [...state.items.values()].sort((a, b) => a.seq - b.seq).find((i) => i.author === "user");
   return first ? textOf(first.body?.parts || []).slice(0, 40) : "";
 }
+// 调用不在已加载窗口里的工具结果：单独显示，不因分页把执行结果藏掉。
+function renderOrphan(body) {
+  const mark = body.outcome === "success" ? `<span class="ok">✓</span>` : `<span class="bad">✗</span>`;
+  return `<div class="a"><details class="tool"><summary>工具结果 ${mark}</summary><pre>${esc(textOf(body.parts || []))}</pre></details></div>`;
+}
 function renderItem(item, results) {
+  if (item.body?.kind === "control") {
+    if (item.body.action === "failure") return `<div class="a"><span class="bad">回复失败：${esc(item.body.reason || "未知原因")}</span></div>`;
+    return item.body.action === "abandon" ? `<div class="a hint">这一轮已停止</div>` : "";
+  }
   const parts = item.body?.parts || [];
   if (item.author === "user") return `<div class="u">${esc(textOf(parts))}</div>`;
   const tools = parts.map((p, index) => [p, index]).filter(([p]) => p.kind === "tool_call").map(([p, index]) => {
@@ -196,7 +242,7 @@ function submit(event) {
   if (!text || !state.runtimes.length) return;
   if (!state.current) openSession(null);
   follow(lastSeq());
-  send({ type: "message.send", session_id: state.current, text, media: [] });
+  sendMessage(text);
   $("input").value = "";
 }
 
@@ -205,7 +251,11 @@ async function boot() {
   $("input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("composer").requestSubmit(); }
   });
-  $("list").onclick = (event) => { const row = event.target.closest(".sess"); if (row) openSession(row.dataset.key); };
+  $("list").onclick = (event) => {
+    if (event.target.closest(".more-sess")) return void loadSessions(true);
+    const row = event.target.closest(".sess");
+    if (row) openSession(row.dataset.key);
+  };
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
   for (const name of ["sidebar.header", "sidebar.footer"]) renderRegion(name);
