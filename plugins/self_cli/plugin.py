@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import cast
 from contextlib import asynccontextmanager
 import json
+from importlib import import_module
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -12,6 +13,7 @@ from agent.plugin_composition import Context
 from plugins.ledger.contract import ContentPart, RpcMethod, json_value
 from plugins.operations.contract import OPERATIONS_V1, OperationResult, Operations
 from plugins.tools.contract import TOOLS, CallSource, Result
+from plugins.ui.contract import UI
 
 api_version = 3
 name = "self_cli"
@@ -88,6 +90,7 @@ async def apply(ctx: Context) -> None:
 
     _ = await ctx.inject((TOOLS, OPERATIONS_V1), register_tool, name="self-cli-tool")
     _ = await ctx.inject((OPERATIONS_V1,), _register_shell, name="self-cli-shell")
+    _ = await ctx.inject((UI, OPERATIONS_V1), _register_web, name="self-cli-web")
 
 
 class SelfInvokeParams(BaseModel):
@@ -104,9 +107,19 @@ async def _register_shell(child: Context) -> None:
     async def invoke(params: BaseModel) -> dict[str, object]:
         call = cast(SelfInvokeParams, params)
         res = await registry.invoke(call.argv, actor="user", session_id=call.session_id, request_id=call.request_id)
-        return {
-            "ok": res.ok, "summary": res.summary, "data": json_value(dict(res.data)),
-            "error_code": res.error_code, "parts": [json_value({"kind": p.kind, "value": p.value}) for p in res.parts],
-        }
+        return result_view(res)
 
     _ = await child.provide(RpcMethod.key(INVOKE_METHOD), RpcMethod(SelfInvokeParams, child.entrypoint(invoke)))
+
+
+# 终端与网页入口回同一形状，毛坯页和 `akashic self` 看到的结果一致。
+def result_view(res: OperationResult) -> dict[str, object]:
+    return {
+        "ok": res.ok, "summary": res.summary, "data": json_value(dict(res.data)),
+        "error_code": res.error_code, "parts": [json_value({"kind": p.kind, "value": p.value}) for p in res.parts],
+    }
+
+
+# 网页入口：Core 自带的毛坯页经它以用户身份调同一张操作表；UI 缺席只少这条路由。
+async def _register_web(child: Context) -> None:
+    _ = await child.require(UI).register(child, dashboard=lambda: import_module(".dashboard", __package__))

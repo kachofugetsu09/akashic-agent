@@ -46,6 +46,11 @@
       "reason": "终端 akashic self 的传输，本身就是整张操作表（actor=user）",
       "decision": "0168"
     },
+    "http:self_cli:POST /api/self/invoke": {
+      "kind": "transport",
+      "reason": "毛坯页调用 Self-CLI 操作表的网页传输，与 gateway:self/invoke 同一张表、同为用户身份；每个动作本身已是 operation",
+      "decision": "0168"
+    },
     "http:akashic_clients:GET /api/chat/downloads/{token}": {
       "kind": "transport",
       "reason": "兑现 POST /api/chat/downloads 发出的一次性票据，以 Content-Disposition: attachment 把同一份字节交付浏览器；纯交付通道",
