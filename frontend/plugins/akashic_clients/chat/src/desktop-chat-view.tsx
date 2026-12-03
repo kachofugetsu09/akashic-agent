@@ -46,6 +46,8 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const composerApi = useRef<ComposerApi | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const rail = useSidebarRail(shellRef);
+  const edgePullCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => edgePullCleanup.current?.(), []);
   useReplyImagePopup();
   // 改一改再问：原文接在已有草稿之后，不覆盖用户正在写的内容。
   const editInput = useCallback((text: string) => composerApi.current?.insertDraft(text, { append: true }), []);
@@ -153,6 +155,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
           }}
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0) return;
+            edgePullCleanup.current?.();
             const startX = event.clientX;
             const pointerId = event.pointerId;
             const move = (moveEvent: PointerEvent) => {
@@ -169,10 +172,14 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", end);
               window.removeEventListener("pointercancel", end);
+              window.removeEventListener("blur", cleanup);
+              if (edgePullCleanup.current === cleanup) edgePullCleanup.current = null;
             };
+            edgePullCleanup.current = cleanup;
             window.addEventListener("pointermove", move);
             window.addEventListener("pointerup", end);
             window.addEventListener("pointercancel", end);
+            window.addEventListener("blur", cleanup);
           }}
         /> : null}
         <DesktopSidebar

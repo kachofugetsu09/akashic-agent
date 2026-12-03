@@ -114,6 +114,12 @@
     background: color-mix(in oklab, var(--md-sys-color-on-surface) 6%, transparent);
   }
 }
+@media (pointer: coarse) {
+  .chat-sidebar__search-trigger {
+    width: 44px;
+    height: 44px;
+  }
+}
 
 .destination-notice:has(> .plugin-ui-host:only-child:empty) { display: none; }
 

@@ -274,11 +274,13 @@ function anchorPosition(anchor: HTMLElement | null): { style: CSSProperties; pla
   const rect = anchor.getBoundingClientRect();
   const width = Math.min(360, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.left));
-  // 锚点位于下半屏（如侧栏底栏）时向上展开，避免浮层掉出视口底边。
+  // 锚点位于下半屏（如侧栏底栏）时向上展开，并按上方可用空间限制最大高度，避免标题掉出视口顶边。
   if (rect.top > window.innerHeight / 2) {
+    const bottom = Math.max(12, window.innerHeight - rect.top + 6);
+    const maxHeight = Math.max(180, Math.min(576, rect.top - 18));
     return {
       placement: "top",
-      style: { bottom: Math.max(12, window.innerHeight - rect.top + 6), left, width },
+      style: { bottom, left, width, maxHeight },
     };
   }
   return {

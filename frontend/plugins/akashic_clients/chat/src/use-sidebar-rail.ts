@@ -248,8 +248,8 @@ export interface SidebarRailControl {
   dragStart: (clientX: number, widthPx: number, resizerEl?: HTMLElement | null, sidebarEl?: HTMLElement | null) => void;
   /** 拖拽中直写容器列宽并返回当前值（供 aria-valuenow 等展示），不经过 React state。 */
   dragTo: (clientX: number) => number | null;
-  /** 拖拽结束：按位置与甩手速度走弹簧收起或落档，清掉直写列宽并提交 state。 */
-  dragEnd: () => void;
+  /** 拖拽结束：cancelled=true 时仅复原不提交也不触发收起；否则按位置与甩手速度走弹簧收起或落档。 */
+  dragEnd: (cancelled?: boolean) => void;
   /** 键盘步进：以当前实际列宽为基准增减 0.5rem（不触发磁吸）。 */
   stepBy: (deltaRem: number, widthPx: number) => void;
   /** 双击复位：移除 inline 覆盖与存储偏好。 */
@@ -484,7 +484,7 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     return start.next;
   }, [applyDirectPx, favourite, setDirectFlag]);
 
-  const dragEnd = useCallback(() => {
+  const dragEnd = useCallback((cancelled = false) => {
     const start = drag.current;
     if (!start) return;
     if (start.dwellTimer) window.clearTimeout(start.dwellTimer);
@@ -492,11 +492,19 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     setDirectFlag(start.resizerEl, "data-collapsing", false);
     drag.current = null;
 
+    if (cancelled) {
+      cancelSpring();
+      clearDirect(start.sidebarEl);
+      return;
+    }
+
     const fontPx = rootFontPx();
     const minPx = SIDEBAR_RAIL_MIN_REM * fontPx;
+    const now = performance.now();
     const first = start.samples[0];
     const last = start.samples[start.samples.length - 1];
-    const vx = (last.x - first.x) / Math.max(12, last.t - first.t); // px/ms
+    // 停住超过 80ms 再松手视为静止释放，不沿用旧速度误判甩手。
+    const vx = now - last.t > 80 ? 0 : (last.x - first.x) / Math.max(12, last.t - first.t); // px/ms
 
     // 过临界点或快速向左甩手 -> 弹簧动画收起侧栏，不覆盖上次展开宽度。
     const flickCollapse = vx < -RAIL_ERGO.flickVelocityPxMs && start.lastUnclampedPx < minPx + 24;
@@ -526,7 +534,7 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
       commit(hitDefault ? null : start.next);
       commitSample(start.edgePx);
     }
-  }, [clearDirect, commit, commitSample, favourite, setCollapsed, setDirectFlag, springToPx]);
+  }, [cancelSpring, clearDirect, commit, commitSample, favourite, setCollapsed, setDirectFlag, springToPx]);
 
   const stepBy = useCallback((deltaRem: number, widthPx: number) => {
     commit(snapRail(widthPx / rootFontPx() + deltaRem));
