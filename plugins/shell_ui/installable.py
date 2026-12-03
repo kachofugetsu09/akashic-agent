@@ -125,7 +125,10 @@ class PackageInstaller:
                 continue
             groups.extend(uninstalled_groups(cast(Row, result), source))
         self._known = {cast(str, item["id"]) for group in groups for item in cast(list[Row], group["packages"])}
-        return {"groups": groups, "unreachable": unreachable, "first_install": await run_file_io(self._selecting)}
+        # first_install：还没挑选；first_install_open：首装窗口还开着（含上次首装没装全），“只用核心”会关掉它。
+        marker = await run_file_io(self._settle)
+        return {"groups": groups, "unreachable": unreachable, "first_install": marker is not None and "task" not in marker,
+                "first_install_open": marker is not None}
 
     # ---- 来源与更新：都是 pkg 子命令，网页、Self-CLI 与 Agent 走同一套 ----
 

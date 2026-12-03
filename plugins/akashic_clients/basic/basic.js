@@ -6,7 +6,7 @@ import { installSettings, openSettings } from "./settings.js";
 export const state = {
   sessions: [], current: null, items: new Map(), oldest: null, hasMore: false,
   previews: new Map(), runtimes: [], defaultRuntime: "", socket: null, followed: "", filter: "",
-  gen: 0, pending: new Map(), cursor: null, followRequest: "",
+  gen: 0, pending: new Map(), failed: new Map(), cursor: null, followRequest: "", ready: false,
 };
 // 普通 HTTP 不是安全上下文，没有 crypto.randomUUID；用 getRandomValues 拼一个 v4 形状的 ID。
 const uuid = () => {
@@ -31,8 +31,10 @@ async function loadSessions(more = false) {
   const page = await res.json();
   const fresh = page.items || [];
   const keys = new Set(fresh.map((s) => s.key));
+  // 按 key 合并：新页的条目替换旧的，已续读的其余会话都留着，再按服务端的排序（更新时间、key 倒序）重排。
+  const merged = [...fresh, ...state.sessions.filter((s) => !keys.has(s.key))];
   state.sessions = more ? [...state.sessions, ...fresh.filter((s) => !state.sessions.some((o) => o.key === s.key))]
-    : [...fresh, ...state.sessions.slice(fresh.length).filter((s) => !keys.has(s.key))];
+    : merged.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "") || b.key.localeCompare(a.key));
   if (more || !state.cursor) state.cursor = page.next_cursor || null;
   renderList();
   sessionsChanged(state.sessions);
@@ -146,10 +148,12 @@ function onFrame(frame) {
     state.previews = new Map((frame.items || []).filter((i) => i.preview).map((i) => [i.handle, i.preview]));
     renderTimeline(true);
   } else if (frame.type === "error") {
-    // 被拒收的消息不再重发；输入框空着就把原文放回去，方便改了再发。
+    // 被拒收的消息不再自动重发：还在原会话且输入框空着，就把原文放回去；否则记进这个会话的失败列表，
+    // 在时间线末尾显示原文，可以重试或丢弃，不会因为已经开始打下一条而丢掉。
     const rejected = state.pending.get(frame.request_id);
     state.pending.delete(frame.request_id);
-    if (rejected && !$("input").value) $("input").value = rejected.text;
+    if (rejected && rejected.session_id === state.current && !$("input").value) $("input").value = rejected.text;
+    else if (rejected) { state.failed.set(rejected.request_id, rejected); renderTimeline(true); }
     if (frame.request_id && frame.request_id === state.followRequest) state.followed = "";
     toast(frame.message || frame.detail || "出错了");
   }
@@ -196,17 +200,27 @@ function renderTimeline(stick) {
   el.dispose = null;
   if (!state.runtimes.length) return renderConnect(el);
   const items = [...state.items.values()].sort((a, b) => a.seq - b.seq);
-  if (!items.length && !state.previews.size) return renderRegion("timeline.empty", el);
+  const failed = [...state.failed.values()].filter((f) => f.session_id === state.current);
+  if (!items.length && !state.previews.size && !failed.length) return renderRegion("timeline.empty", el);
   const results = new Map(items.filter((i) => i.body?.kind === "tool_result").map((i) => [`${i.body.call_ref?.message_id}:${i.body.call_ref?.part_index}`, i.body]));
   const calls = new Set(items.flatMap((i) => (i.body?.parts || []).map((p, index) => (p.kind === "tool_call" ? `${i.id}:${index}` : ""))));
   const rows = items.map((item) => (item.body?.kind !== "tool_result" ? renderItem(item, results)
     : calls.has(`${item.body.call_ref?.message_id}:${item.body.call_ref?.part_index}`) ? "" : renderOrphan(item.body)));
   for (const preview of state.previews.values()) rows.push(`<div class="a pending">${esc(preview.text || "…")}</div>`);
+  for (const f of failed) rows.push(`<div class="u failed">${esc(f.text)}<div class="meta"><span class="bad">没有发出去</span> <button class="ghost" type="button" data-retry="${esc(f.request_id)}">重试</button> <button class="ghost" type="button" data-drop="${esc(f.request_id)}">丢弃</button></div></div>`);
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   const more = state.hasMore ? `<button class="ghost more" type="button" id="earlier">加载更早的消息</button>` : "";
   el.innerHTML = `<div class="col">${more}${rows.join("")}</div>`;
   mountParts(el, mounts);
   if (state.hasMore) $("earlier").onclick = loadEarlier;
+  el.querySelectorAll("[data-retry],[data-drop]").forEach((button) => {
+    button.onclick = () => {
+      const f = state.failed.get(button.dataset.retry || button.dataset.drop);
+      state.failed.delete(f.request_id);
+      if (button.dataset.retry) { follow(lastSeq()); sendMessage(f.text); }
+      renderTimeline(true);
+    };
+  });
   if (stick && atBottom) el.scrollTop = el.scrollHeight;
   else if (stick && !atBottom && rows.length < 3) el.scrollTop = el.scrollHeight;
 }
@@ -311,9 +325,12 @@ async function boot() {
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
   installSettings({ loadModels, connectModel, refresh: () => renderTimeline(false), synced: syncOverlays });
-  startHost({ openSession, openSettings, refreshTimeline: () => renderTimeline(false), setFilter: (query) => { state.filter = query; renderList(); } });
+  // 包登记或卸载后重画会话列表、标题和时间线；首屏数据读完之前不画，免得闪一下连模型卡。
+  const refreshViews = () => { if (state.ready) { renderList(); renderTimeline(false); } };
+  startHost({ openSession, openSettings, refreshViews, setFilter: (query) => { state.filter = query; renderList(); } });
   try { await loadModels(); } catch (error) { toast(error.message); }
   await loadSessions();
+  state.ready = true;
   connect();
   await openSession(state.sessions[0]?.key || null);
 }

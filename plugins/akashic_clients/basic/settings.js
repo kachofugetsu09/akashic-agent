@@ -169,7 +169,8 @@ async function loadFirstPick() {
   try {
     const [data, status] = await Promise.all([self(["plugin", "installable"]), self(["plugin", "install-status"])]);
     const task = status.task;
-    const failed = task?.first_install && ["failed", "unknown"].includes(task.state);
+    // 失败的首装任务只在首装窗口还开着时算数：点过“只用核心”后窗口已关，历史失败不再把卡片拉回来。
+    const failed = data.first_install_open && task?.first_install && ["failed", "unknown"].includes(task.state);
     if (failed) pickError = `上次首装没有完成：${(task.outcomes || []).filter((o) => o.result !== "installed").map((o) => o.name).join("、") || (task.tail || []).slice(-1)[0] || "原因见插件页"}`;
     firstPick = data.first_install || failed ? data : null;
   } catch { firstPick = null; }
@@ -187,8 +188,10 @@ function renderPick(el) {
     if (!names.length) return void ($("pickNote").textContent = "没有勾选要装的包；不装就点“只用核心”");
     event.submitter.disabled = true;
     const result = await runTask(["plugin", "install", "--names", JSON.stringify(names), "--first_install", "true"], $("pickNote"));
-    pickError = result.ok ? "" : result.reason;
-    if (result.ok) firstPick = null;
+    if (result.ok) { pickError = ""; firstPick = null; return void hooks.refresh(); }
+    // 部分装上时重读可安装列表：已装的包标成已装，重试只提交剩下的。
+    await loadFirstPick();
+    pickError = result.reason;
     hooks.refresh();
   };
 }

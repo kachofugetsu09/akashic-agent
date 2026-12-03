@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from agent.plugin_composition import Context, CompositionError, Effect, FiberState
 from plugins.ui.contract import (
-    UI_SLOTS, PLUGIN_UI_SLOTS, PluginUiAsset, PluginUiAssetFile, PluginUiBinding, PluginUiDefinition,
+    UI_SLOTS, PLUGIN_UI_BASIC_SLOTS, PLUGIN_UI_SLOTS, PluginUiAsset, PluginUiAssetFile, PluginUiBinding, PluginUiDefinition,
     PluginUiDescriptor, PluginUiFollowHandler, PluginUiQueryHandler, PluginUiSlot,
 )
 
@@ -280,6 +280,9 @@ def _validate_plugin_ui_metadata(
         raise RuntimeError("插件 UI slots 无效")
     if len(set(slots)) != len(slots):
         raise RuntimeError("插件 UI slots 无效")
+    # 毛坯页（basic.overlay，调 activate(host)）和完整聊天页按不同方式加载模块，同一个模块不能两边都声明。
+    if any(slot in PLUGIN_UI_BASIC_SLOTS for slot in slots) and any(slot not in PLUGIN_UI_BASIC_SLOTS for slot in slots):
+        raise RuntimeError("basic.overlay 不能和其他插件 UI 插槽混用：毛坯页与完整聊天页各登记一个模块")
 
 
 def _build_plugin_ui_asset(

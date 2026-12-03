@@ -105,3 +105,5 @@ label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink2);
   .app.collapsed aside { visibility: visible; }
   .app.collapsed .expand, .handle, .brand .collapse { display: none; }
 }
+.u.failed { opacity: 0.75; }
+.u.failed .meta { margin-top: 4px; }
