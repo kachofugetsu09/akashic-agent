@@ -1479,6 +1479,10 @@ pyyaml==6.0.3 \
     --hash=sha256:fa160448684b4e94d80416c0fa4aac48967a969efe22931448d853ada8baf926 \
     --hash=sha256:fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0
     # via -r docker/host-runtime/../../requirements.txt
+quickjs-rs==0.3.0 \
+    --hash=sha256:a6d18a3cb7fabefb52fb507a33d262a300bfde76d42ce906467259b12af85060 \
+    --hash=sha256:b4bbac38250cc47af13d57bb4b13ebfe9eb716c45748504e807463b12e4cd7b9
+    # via -r docker/host-runtime/../../requirements.txt
 referencing==0.37.0 \
     --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231 \
     --hash=sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8
@@ -1733,6 +1737,20 @@ uvicorn==0.52.1 \
     # via
     #   -r docker/host-runtime/../../requirements.txt
     #   mcp
+wasmtime==51.0.0 \
+    --hash=sha256:3064481dd2e8ab6c7363ce667827f9f891397f448e4e10c9347393fe80fbb768 \
+    --hash=sha256:36f2c67d8d951b1724d64d7a0f5a6c5464cc404e416e6325dd766d278fecacf9 \
+    --hash=sha256:4c1ea115c98b1b0fe6dca5f7feb72691ec570fd153a6f9402920233118cacadb \
+    --hash=sha256:7f5e0f67a886fcf5d5bc218ae7052b34ee52c688d5db11dd5f0fa2d5e39c79fd \
+    --hash=sha256:86f7e0d10facc02230a91531ecf09705a0ef81ef17cc96f5880d0655b9e95621 \
+    --hash=sha256:ace48412f269c8f29eb9f160b5259c7895720f986f99a8e84a625bba2d457913 \
+    --hash=sha256:ae46ab75887a5671698116de1cd1996d3a4cdce2a10dcceb412581c9269d083e \
+    --hash=sha256:caa082345cef1a9d70d493a105f620e3c881b9e9a515b153b1d4a5e5bc14e5aa \
+    --hash=sha256:cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c \
+    --hash=sha256:e33711a78d289f98cb2302d494eed1f3498585dbdb8c6d86dbfe0c99b6b4bd4c \
+    --hash=sha256:e830918bde48ba39c514de5e8fe4662ce2810ac9d82dc421daaf550fe7a7dd54 \
+    --hash=sha256:ee0f1c5da515e1b8caaeb755102421a610704777830771d06290fb1e37a9cc49
+    # via quickjs-rs
 websockets==15.0.1 \
     --hash=sha256:0701bc3cfcb9164d04a14b149fd74be7347a530ad3bbf15ab2c678a2cd3dd9a2 \
     --hash=sha256:0a34631031a8f05657e8e90903e656959234f3a04552259458aac0b0f9ae6fd9 \

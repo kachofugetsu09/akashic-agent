@@ -15,6 +15,8 @@ pydantic>=2.12.0
 tree-sitter>=0.25.2,<0.27
 tree-sitter-javascript>=0.25.0,<0.26
 python-json-logger>=4.1.0,<5
+# codemode 的 JS 沙箱：QuickJS 编译成 WebAssembly，由 wasmtime 执行，不需要 Node。项目还在实验阶段，锁死版本，升级时重跑 codemode 验收。
+quickjs-rs==0.3.0
 PyYAML>=6.0.0
 requests>=2.32.0
 starlette>=0.52.0
