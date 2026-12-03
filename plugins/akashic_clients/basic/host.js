@@ -65,7 +65,8 @@ export function renderRegion(name, target) {
   for (const a of appends.sort((x, y) => x.order - y.order)) {
     const box = document.createElement("div");
     box.dataset.slot = `${name}.${a.position}`;
-    a.position === "before" ? el.prepend(box) : el.append(box);
+    if (a.position === "before") el.prepend(box);
+    else el.append(box);
     if (!run(a.pkg.id, () => a.render(box, a.pkg.host))) box.remove();
   }
   el.dispose = () => { disposers.forEach((d) => { try { d(); } catch (error) { console.warn(error); } }); el.dispose = null; };
@@ -137,7 +138,10 @@ function unload(id) {
   packages.delete(id);
   try { pkg.dispose?.(); } catch (error) { console.warn(error); }
   for (const t of pkg.transforms) transforms.splice(transforms.indexOf(t), 1);
-  for (const [name, previous] of pkg.icons.reverse()) previous === undefined ? icons.delete(name) : icons.set(name, previous);
+  for (const [name, previous] of pkg.icons.reverse()) {
+    if (previous === undefined) icons.delete(name);
+    else icons.set(name, previous);
+  }
   pkg.nodes.forEach((node) => node.remove());
   pkg.keys.forEach((combo) => keys.delete(combo));
   pkg.listeners.forEach((fn) => changeListeners.delete(fn));
