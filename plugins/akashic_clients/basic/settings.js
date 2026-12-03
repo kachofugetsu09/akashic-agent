@@ -1,5 +1,5 @@
 // 设置（模型、插件）与首装挑选：全部经 Self-CLI，与 Agent 用的是同一批命令。
-import { $, esc, regions, renderRegion, self, toast } from "./api.js";
+import { $, esc, regions, self, toast } from "./api.js";
 
 let hooks = { loadModels: async () => {}, connectModel: async () => {}, refresh: () => {} };
 let tab = "models";
