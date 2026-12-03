@@ -1186,7 +1186,7 @@ function registerModels(ctx, mount, catalogResource) {
           const strong = name.querySelector("strong");
           const cut = item.model.lastIndexOf("/") + 1;
           strong.title = item.model;
-          strong.innerHTML = `<span class="settings-model-vendor"></span><span></span>`;
+          strong.innerHTML = `<span class="settings-model-vendor"></span><wbr><span></span>`;
           strong.firstElementChild.textContent = item.model.slice(0, cut);
           strong.lastElementChild.textContent = item.model.slice(cut);
           name.querySelector("em").textContent = (model ? used.get(model.id) : "新") || "";

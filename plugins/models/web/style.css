@@ -696,7 +696,7 @@ dialog.settings-scrim::backdrop { background: transparent; }
 /* 只填密钥的新建：密钥下方一行「去拿密钥」与服务地址。 */
 
 /* 模型表：勾选、型号、上下文、识图、更多；表头勾选是「全部」，展开行放其余参数。 */
-.settings-model-table { display: grid; grid-template-columns: 2rem minmax(0, 1fr) 4.5rem 5.5rem 2.75rem; align-items: center; overflow: hidden; border: 1px solid var(--ak-rule-subtle); border-radius: var(--ak-radius-md); }
+.settings-model-table { display: grid; grid-template-columns: 2rem minmax(0, 1fr) 4.5rem 5.5rem 2.75rem; align-items: stretch; overflow: hidden; border: 1px solid var(--ak-rule-subtle); border-radius: var(--ak-radius-md); }
 .settings-model-row { display: contents; }
 .settings-model-row > * { min-height: 2.5rem; display: flex; align-items: center; padding-inline: 0.375rem; border-block-start: 1px solid var(--ak-rule-subtle); font-size: var(--models-type-body); font-variant-numeric: tabular-nums; }
 .settings-model-row > :first-child { padding-inline-start: 0.75rem; }
