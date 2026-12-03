@@ -1,5 +1,6 @@
 // 毛坯页：Core 自带的最小界面。聊天走 /api/chat 与 /ws，其余动作经 /api/self/invoke 调 Self-CLI 操作表。
 import { $, esc, hex, regions, renderRegion, self, toast } from "./api.js";
+import { installSettings } from "./settings.js";
 
 export const state = {
   sessions: [], current: null, items: new Map(), oldest: null, hasMore: false,
@@ -258,6 +259,7 @@ async function boot() {
   };
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
+  installSettings({ loadModels, connectModel, refresh: () => renderTimeline(false) });
   for (const name of ["sidebar.header", "sidebar.footer"]) renderRegion(name);
   try { await loadModels(); } catch (error) { toast(error.message); }
   await loadSessions();
