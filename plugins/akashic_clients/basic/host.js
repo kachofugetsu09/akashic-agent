@@ -8,7 +8,7 @@ const icons = new Map(Object.entries({ newChat: "＋", collapse: "«", expand: "
 const keys = new Map();
 const changeListeners = new Set();
 export const icon = (name) => icons.get(name) || "";
-let app = { openSession: () => {}, setFilter: () => {}, openSettings: () => {} };
+let app = { openSession: () => {}, setFilter: () => {}, openSettings: () => {}, refreshTimeline: () => {} };
 
 // 安全模式：?safe 不加载任何界面包；?safe=styles 只不加载包的样式。兜底页被坏包弄坏时用它进来停掉包。
 const safe = new URLSearchParams(location.search).get("safe");
@@ -18,6 +18,13 @@ const SAFE = safe === null ? "" : safe === "styles" ? "styles" : "all";
 const VALUES = new Set(["session.title", "session.list", "composer.placeholder"]);
 const BEHAVIORS = new Set(["session.open", "message.send", "sidebar.drag"]);
 const transforms = [];
+
+// 消息渲染器：键是 text（助手正文）或 tool:<工具名> / tool:*（工具调用连同结果）。最后登记的生效；
+// 渲染抛错时只有这一条回落到毛坯默认渲染。
+const renderers = [];
+export function partRenderer(key) {
+  return renderers.findLast((r) => r.key === key) || (key.startsWith("tool:") ? renderers.findLast((r) => r.key === "tool:*") : undefined);
+}
 
 export function applyValue(name, value, context = {}) {
   for (const t of transforms) {
@@ -95,7 +102,7 @@ function scopedHost(pkg) {
   };
   return {
     version: "basic.v1",
-    has: (name) => VALUES.has(name) || BEHAVIORS.has(name) || regions.has(name) || Boolean(document.querySelector(`[data-region="${name}"]`)),
+    has: (name) => VALUES.has(name) || BEHAVIORS.has(name) || name === "parts" || regions.has(name) || Boolean(document.querySelector(`[data-region="${name}"]`)),
     regions: {
       override(name, render) { pkg.replaces.set(name, render); renderRegion(name); },
       append(name, render, { position = "after", order = 0 } = {}) { pkg.appends.push({ name, render, position, order }); renderRegion(name); },
@@ -103,6 +110,15 @@ function scopedHost(pkg) {
     transform: {
       value: (name, fn) => declare("value", VALUES, name, fn),
       behavior: (name, fn) => declare("behavior", BEHAVIORS, name, fn),
+    },
+    parts: {
+      register(key, render) {
+        if (key !== "text" && !/^tool:[\w.*-]+$/.test(key)) throw new Error(`basic.v1 没有消息渲染键 ${key}`);
+        const entry = { key, render, pkg: pkg.id, host: pkg.host };
+        renderers.push(entry);
+        pkg.renderers.push(entry);
+        app.refreshTimeline();
+      },
     },
     icons: {
       set(name, svg) { pkg.icons.push([name, icons.get(name)]); icons.set(name, svg); renderAll(); },
@@ -138,6 +154,8 @@ function unload(id) {
   packages.delete(id);
   try { pkg.dispose?.(); } catch (error) { console.warn(error); }
   for (const t of pkg.transforms) transforms.splice(transforms.indexOf(t), 1);
+  for (const r of pkg.renderers) renderers.splice(renderers.indexOf(r), 1);
+  if (pkg.renderers.length) app.refreshTimeline();
   for (const [name, previous] of pkg.icons.reverse()) {
     if (previous === undefined) icons.delete(name);
     else icons.set(name, previous);
@@ -157,7 +175,7 @@ function assetUrl(item, kind, sha, path) {
 }
 // 包 = 可选样式表 + 模块。只有样式表、模块不导出 activate 的是纯主题包，只能经 CSS 变量改外观。
 async function load(item) {
-  const pkg = { id: item.id, revision: item.revision, replaces: new Map(), appends: [], transforms: [], icons: [], nodes: [], keys: [], listeners: [], dispose: null };
+  const pkg = { id: item.id, revision: item.revision, replaces: new Map(), appends: [], transforms: [], renderers: [], icons: [], nodes: [], keys: [], listeners: [], dispose: null };
   pkg.host = scopedHost(pkg);
   packages.set(item.id, pkg);
   try {

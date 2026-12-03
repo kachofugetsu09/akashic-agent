@@ -1,6 +1,6 @@
 // 毛坯页：Core 自带的最小界面。聊天走 /api/chat 与 /ws，其余动作经 /api/self/invoke 调 Self-CLI 操作表。
 import { $, esc, hex, regions, self, toast } from "./api.js";
-import { applyValue, icon, renderRegion, runBehavior, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
+import { applyValue, icon, partRenderer, renderRegion, runBehavior, sessionsChanged, sidebar, startHost, syncOverlays } from "./host.js";
 import { installSettings, openSettings } from "./settings.js";
 
 export const state = {
@@ -159,8 +159,33 @@ function onFrame(frame) {
 function textOf(parts) {
   return parts.filter((p) => p.kind === "text" && p.display !== "hidden").map((p) => p.value).join("");
 }
+// 包登记了渲染器的片段先输出占位，整页写好后再把包的渲染挂上去；抛错的那条换回默认 HTML。
+let mounts = [];
+function slot(key, data, fallback) {
+  const renderer = partRenderer(key);
+  if (!renderer) return fallback;
+  mounts.push({ renderer, data, fallback });
+  return `<div class="part" data-mount="${mounts.length - 1}"></div>`;
+}
+function mountParts(el, pending) {
+  const disposers = [];
+  pending.forEach((m, index) => {
+    const target = el.querySelector(`[data-mount="${index}"]`);
+    if (!target) return;
+    try {
+      const dispose = m.renderer.render(target, m.data, m.renderer.host);
+      if (typeof dispose === "function") disposers.push(dispose);
+    } catch (error) {
+      console.warn(`[basic] ${m.renderer.pkg} 渲染消息出错，这一条用默认显示`, error);
+      target.innerHTML = m.fallback;
+    }
+  });
+  el.dispose = () => { disposers.forEach((d) => { try { d(); } catch (error) { console.warn(error); } }); el.dispose = null; };
+}
+
 function renderTimeline(stick) {
   const el = $("timeline");
+  mounts = [];
   const listed = state.sessions.find((s) => s.key === state.current);
   $("title").textContent = listed ? sessionTitle(listed) : titleFromItems() || "新会话";
   el.dispose?.();
@@ -176,6 +201,7 @@ function renderTimeline(stick) {
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   const more = state.hasMore ? `<button class="ghost more" type="button" id="earlier">加载更早的消息</button>` : "";
   el.innerHTML = `<div class="col">${more}${rows.join("")}</div>`;
+  mountParts(el, mounts);
   if (state.hasMore) $("earlier").onclick = loadEarlier;
   if (stick && atBottom) el.scrollTop = el.scrollHeight;
   else if (stick && !atBottom && rows.length < 3) el.scrollTop = el.scrollHeight;
@@ -200,12 +226,13 @@ function renderItem(item, results) {
     const result = results.get(`${item.id}:${index}`);
     const mark = !result ? "…" : result.outcome === "success" ? `<span class="ok">✓</span>` : `<span class="bad">✗</span>`;
     const args = JSON.stringify(p.arguments ?? {});
-    return `<details class="tool"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`;
+    return slot(`tool:${p.name}`, { call: p, result, item }, `<details class="tool"><summary>${esc(p.name)} ${esc(args.slice(0, 80))} ${mark}</summary><pre>${esc(args)}\n\n${esc(result ? textOf(result.parts || []) : "运行中…")}</pre></details>`);
   });
   const text = textOf(parts);
   const time = item.timestamp ? new Date(item.timestamp).toTimeString().slice(0, 5) : "";
   const meta = item.body?.finish === "continue" ? "" : `<div class="meta">${time}</div>`;
-  return `<div class="a">${tools.join("")}${esc(text)}${text ? meta : ""}</div>`;
+  const body = text ? slot("text", { text, item }, esc(text)) : "";
+  return `<div class="a">${tools.join("")}${body}${text ? meta : ""}</div>`;
 }
 
 // 模型：只认"有没有可用的聊天模型"和"默认是哪一个"；连接卡片走与设置页相同的 Self-CLI 命令。
@@ -280,7 +307,7 @@ async function boot() {
   $("menu").onclick = (event) => { event.stopPropagation(); $("app").classList.toggle("drawer"); };
   document.querySelector("main").addEventListener("click", () => $("app").classList.remove("drawer"));
   installSettings({ loadModels, connectModel, refresh: () => renderTimeline(false), synced: syncOverlays });
-  startHost({ openSession, openSettings, setFilter: (query) => { state.filter = query; renderList(); } });
+  startHost({ openSession, openSettings, refreshTimeline: () => renderTimeline(false), setFilter: (query) => { state.filter = query; renderList(); } });
   try { await loadModels(); } catch (error) { toast(error.message); }
   await loadSessions();
   connect();

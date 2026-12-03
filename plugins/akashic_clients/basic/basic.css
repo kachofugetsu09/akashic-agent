@@ -52,6 +52,7 @@ body.dragging { cursor: col-resize; user-select: none; }
 .u { width: fit-content; max-width: 85%; margin: 0 0 18px auto; padding: 8px 12px; border-radius: 12px; background: var(--sel); white-space: pre-wrap; overflow-wrap: anywhere; }
 .a { margin: 0 0 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .a.pending { color: var(--ink2); }
+.a .part { white-space: normal; }
 .meta, .hint { font-size: 12px; color: var(--muted); }
 details.tool { margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
 details.tool summary { padding: 6px 10px; color: var(--ink2); font-size: 13px; cursor: pointer; }
