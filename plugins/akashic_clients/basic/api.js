@@ -23,12 +23,5 @@ export function toast(text) {
   el.hideTimer = setTimeout(() => (el.style.display = "none"), 3600);
 }
 
-// 区域：毛坯给每块界面一个名字和默认渲染，外部包将来按名字覆盖。
+// 区域默认渲染：毛坯给每块界面一个名字，外部包经 basic.v1 按名字覆盖（见 host.js）。
 export const regions = new Map();
-export function renderRegion(name, target) {
-  const el = target || document.querySelector(`[data-region="${name}"]`);
-  const render = regions.get(name);
-  if (!el || !render) return;
-  el.replaceChildren();
-  render(el);
-}

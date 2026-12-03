@@ -20,6 +20,7 @@ from agent.plugin_composition import (
     RuntimeScope,
 )
 from plugins.ui.contract import (
+    PLUGIN_UI_BASIC_SLOTS,
     PLUGIN_UI_V1_SLOTS,
     UI_SLOTS,
     PluginUiAsset,
@@ -111,7 +112,7 @@ class LivePluginUiProvider:
     async def catalog(self, *, protocol: int = 1) -> dict[str, object]:
         """Read each current ACTIVE registration inside its exact Context scope."""
 
-        if protocol not in (1, 2, 3):
+        if protocol not in (1, 2, 3, 4):
             raise PluginUiRpcInvalidRequest(f"不支持的 Plugin UI 协议版本: {protocol}")
         items: list[dict[str, object]] = []
         ui_context, slots = self._ctx, self._slots
@@ -582,6 +583,10 @@ class LivePluginUiProvider:
         asset = binding.asset
         # 纯微内核插件（client_kernel=True 且未声明旧槽）：v1 与 v2 客户端均不可见，避免旧端加载/校验失败。
         if asset.client_kernel and not asset.slots and protocol < 3:
+            return None
+        # 毛坯页只认叠加包，完整聊天页不认叠加包：各自只看到自己能加载的条目。
+        basic = [slot for slot in asset.slots if slot in PLUGIN_UI_BASIC_SLOTS]
+        if (protocol == 4) != bool(basic):
             return None
         if protocol == 1:
             # 含额外相对分块文件的插件无法通过旧 /asset 单文件 URL 解析相对 import，v1 视图统一隐藏。

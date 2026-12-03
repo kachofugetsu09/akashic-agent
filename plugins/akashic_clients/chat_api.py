@@ -415,7 +415,7 @@ def create_chat_app(
 
     @app.get("/api/chat/plugin-ui/catalog")
     async def plugin_ui_catalog(
-        protocol: int = Query(1, ge=1, le=3),
+        protocol: int = Query(1, ge=1, le=4),
     ) -> dict[str, object]:
         if plugin_ui_scope is not None:
             async with plugin_ui_scope() as provider:
