@@ -63,10 +63,14 @@ async function renderModels(el) {
       <label for="addKey">API Key</label><input class="field" id="addKey" type="password" autocomplete="off">
       <div class="row end"><button class="primary" type="submit">读取模型并添加</button></div></form>
     <p class="hint">预设服务商、用量与额度在完整界面里。</p>`;
+  // 每次写完都重读重画：下一次切换用的是最新 revision，失败时界面也回到服务端的真实选择。
   $("defaultModel").onchange = async (event) => {
-    await self(["model", "default", "set", "--expected_revision", catalog.revision, "--role", JSON.stringify("default"), "--model_id", event.target.value]);
-    await hooks.loadModels();
-    toast("默认模型已切换");
+    try {
+      await self(["model", "default", "set", "--expected_revision", catalog.revision, "--role", JSON.stringify("default"), "--model_id", event.target.value]);
+      await hooks.loadModels();
+      toast("默认模型已切换");
+    } catch (error) { toast(error.message); }
+    renderSettings();
   };
   $("addConn").onsubmit = async (event) => {
     event.preventDefault();
@@ -135,40 +139,55 @@ async function renderSources(el) {
   };
 }
 
-// 安装和更新都是后台任务：发起后按进度轮询，结束时报结果。
+// 安装和更新都是后台任务：记住发起时拿到的任务 ID，只认这个任务的结果。
+// install-status 只给最近一个任务；ID 变了说明本次已结束、又有别的任务开始，这时如实说结果未知。
+// 返回 { ok, reason }：ok 只在本任务成功且每个包都装上时为真。
 async function runTask(argv, note) {
-  try { await self(argv); } catch (error) { toast(error.message); return; }
+  let id;
+  try { id = (await self(argv)).id; } catch (error) { toast(error.message); return { ok: false, reason: error.message }; }
   for (;;) {
     const task = (await self(["plugin", "install-status"])).task;
-    if (!task || task.state !== "running") {
-      const bad = (task?.outcomes || []).filter((o) => !["installed", "upgraded", "current"].includes(o.result));
-      toast(task?.state === "succeeded" && !bad.length ? "完成" : `有 ${bad.length || 1} 项没成功，详情见插件页`);
+    if (!task || task.id !== id || task.state !== "running") {
+      const mine = task && task.id === id;
+      const bad = mine ? (task.outcomes || []).filter((o) => !["installed", "upgraded", "current"].includes(o.result)) : [];
+      const ok = Boolean(mine && task.state === "succeeded" && !bad.length);
+      const reason = !mine ? "本次任务的结果读不到了，请在插件页确认" : ok ? "" : bad.map((o) => `${o.name}：${o.detail || o.result}`).join("；") || (task.tail || []).slice(-1)[0] || "安装没有成功";
+      toast(ok ? "完成" : reason);
       if ($("settings")?.open) renderSettings();
-      return task;
+      return { ok, reason };
     }
     if (note) note.textContent = task.progress ? `正在处理（${task.progress.done + 1}/${task.progress.total}）${task.progress.current}` : "正在处理…";
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
 }
 
-// 首装挑选：只在服务端标着"等待首装挑选"时出现在空白页；装还是只用核心都会清掉标记。
+// 首装挑选：服务端标着"等待首装挑选"，或上一次首装任务失败了，就出现在空白页。
+// 只有"只用核心"或首装成功才离开；拒收和失败都留在卡片上，写明原因、可以重试。
+let pickError = "";
 async function loadFirstPick() {
   try {
-    const data = await self(["plugin", "installable"]);
-    firstPick = data.first_install ? data : null;
+    const [data, status] = await Promise.all([self(["plugin", "installable"]), self(["plugin", "install-status"])]);
+    const task = status.task;
+    const failed = task?.first_install && ["failed", "unknown"].includes(task.state);
+    if (failed) pickError = `上次首装没有完成：${(task.outcomes || []).filter((o) => o.result !== "installed").map((o) => o.name).join("、") || (task.tail || []).slice(-1)[0] || "原因见插件页"}`;
+    firstPick = data.first_install || failed ? data : null;
   } catch { firstPick = null; }
   if (firstPick) hooks.refresh();
 }
 function renderPick(el) {
   el.innerHTML = `<div class="empty"><h1>要不要顺便装点功能？</h1><p>来自官方源，按组勾选，依赖会自动带上。也可以只用核心，以后在设置里装，或者直接让我装。</p>
     <form class="card" id="pick">${firstPick.groups.map((g) => `<h3>${esc(g.title)}</h3>${g.packages.map((p) => `<label class="row"><input type="checkbox" value="${esc(p.id)}" ${p.installed || g.required ? "checked" : ""} ${g.required ? "disabled" : ""}> <b>${esc(p.name)}</b> <span class="hint">${esc(p.desc)}</span></label>`).join("")}`).join("")}
-      <div class="row end"><span class="hint" id="pickNote" style="flex:1"></span><button class="ghost" type="button" id="skipPick">只用核心</button><button class="primary" type="submit">安装选中的</button></div></form></div>`;
+      <div class="row end"><span class="hint" id="pickNote" style="flex:1">${pickError ? `<span class="bad">${esc(pickError)}</span>` : ""}</span><button class="ghost" type="button" id="skipPick">只用核心</button><button class="primary" type="submit">安装选中的</button></div></form></div>`;
   $("skipPick").onclick = async () => { await self(["plugin", "first-install", "decline"]); firstPick = null; hooks.refresh(); };
   $("pick").onsubmit = async (event) => {
     event.preventDefault();
-    const names = [...el.querySelectorAll("input:checked")].map((b) => b.value);
-    await runTask(["plugin", "install", "--names", JSON.stringify(names), "--first_install", "true"], $("pickNote"));
-    firstPick = null;
+    const installed = new Set(firstPick.groups.flatMap((g) => g.packages.filter((p) => p.installed).map((p) => p.id)));
+    const names = [...el.querySelectorAll("input:checked")].map((b) => b.value).filter((n) => !installed.has(n));
+    if (!names.length) return void ($("pickNote").textContent = "没有勾选要装的包；不装就点“只用核心”");
+    event.submitter.disabled = true;
+    const result = await runTask(["plugin", "install", "--names", JSON.stringify(names), "--first_install", "true"], $("pickNote"));
+    pickError = result.ok ? "" : result.reason;
+    if (result.ok) firstPick = null;
     hooks.refresh();
   };
 }
