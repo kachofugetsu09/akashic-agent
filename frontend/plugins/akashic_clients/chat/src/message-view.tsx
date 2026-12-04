@@ -27,6 +27,7 @@ import {
   startTransition,
   Suspense,
   type ComponentType,
+  type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type TransitionEvent,
@@ -505,6 +506,8 @@ function CollapsedToolGroup({ count, durationMs, findText, children }: {
   // 成员先进 DOM 或由 @starting-style 提供起始帧；悬停/聚焦提前挂载可省去点击当帧创建子树的开销。
   const [mounted, setMounted] = useState<RevealMode>(false);
   const prefetch = () => setMounted((value) => value || "progressive");
+  // 指针点按（detail≥1）分批挂；键盘与程序化点击（查找/引用定位在下一帧找目标）一次挂全。
+  const reveal = (event: MouseEvent) => { if (event.detail === 0) setMounted("all"); else prefetch(); };
   const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted("all"); setOpen(next); });
   return (
     <div className={`tool-group${sticky ? " is-open" : ""}`}>
@@ -515,7 +518,7 @@ function CollapsedToolGroup({ count, durationMs, findText, children }: {
           aria-expanded={open}
           onPointerEnter={prefetch}
           onFocus={prefetch}
-          onClick={() => { prefetch(); toggle(); }}
+          onClick={(event) => { reveal(event); toggle(); }}
         >
           <span className="tool-step-heading">
             <span className="tool-step-title">
@@ -712,6 +715,8 @@ function TurnProcessSummary({ items, durationMs, lead, children }: {
   // 成员先进 DOM 或由 @starting-style 提供起始帧；悬停/聚焦提前挂载可省去点击当帧创建子树的开销。
   const [mounted, setMounted] = useState<RevealMode>(false);
   const prefetch = () => setMounted((value) => value || "progressive");
+  // 指针点按（detail≥1）分批挂；键盘与程序化点击（查找/引用定位在下一帧找目标）一次挂全。
+  const reveal = (event: MouseEvent) => { if (event.detail === 0) setMounted("all"); else prefetch(); };
   const findText = useCallback(() => items.map(flowItemFindText).join("\n"), [items]);
   const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted("all"); setOpen(next); });
   const thinking = items.filter((item) => item.kind === "thinking").length;
@@ -729,7 +734,7 @@ function TurnProcessSummary({ items, durationMs, lead, children }: {
         {lead ? <div className="turn-process-lead">{lead}</div> : null}
         <button type="button" className="tool-step-summary turn-process-summary" aria-expanded={open}
           onPointerEnter={prefetch} onFocus={prefetch}
-          onClick={() => { prefetch(); toggle(); }}>
+          onClick={(event) => { reveal(event); toggle(); }}>
           <span className="tool-step-heading">
             <span className="tool-step-title">
               <Icon className="tool-step-icon" size={14} aria-hidden="true" />
