@@ -20,11 +20,14 @@ import {
 import { AlertCircle, Bot, Brain, Check, ChevronDown, Copy, Download, Gauge, Minimize2, Wrench } from "lucide-react";
 import { createPortal } from "react-dom";
 import {
+  createContext,
   Fragment,
   lazy,
   memo,
+  startTransition,
   Suspense,
   type ComponentType,
+  type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type TransitionEvent,
@@ -33,6 +36,7 @@ import {
   useLayoutEffect,
   useRef,
   useCallback,
+  useContext,
   useMemo,
   useState,
 } from "react";
@@ -438,6 +442,26 @@ function FlowItemView({ item, onCopyToolDetail, partView }: {
     注意力总在最近发生的事上。 */
 const VISIBLE_STEP_TAIL = 3;
 
+// 展开一个几百步的轮次或折叠组，会在同一个任务里建出上万个节点（长会话在手机上点一下卡 2–3 秒，#2340）。
+// 用户点开时先挂前一屏，其余每帧以过渡优先级续挂一批，输入不被阻塞；查找展开要在下一帧按序号定位命中，仍一次挂全。
+const REVEAL_FIRST = 24;
+const REVEAL_STEP = 40;
+type RevealMode = false | "progressive" | "all";
+const RevealAllContext = createContext(true);
+
+function ProgressiveItems({ children }: { children: ReactNode[] }) {
+  const all = useContext(RevealAllContext);
+  const [count, setCount] = useState(REVEAL_FIRST);
+  const total = children.length;
+  const shown = all ? total : Math.min(count, total);
+  useEffect(() => {
+    if (shown >= total) return;
+    const frame = requestAnimationFrame(() => startTransition(() => setCount((value) => value + REVEAL_STEP)));
+    return () => cancelAnimationFrame(frame);
+  }, [shown, total]);
+  return <>{shown < total ? children.slice(0, shown) : children}</>;
+}
+
 /** 运行中的工具不能收：它自己要保持可见，也切断折叠区间，避免把「正在跑」藏进计数里。
     耗时只汇总被折叠的那些，且要求它们全都有耗时——思考块没有耗时字段，只加部分成员的
     ms 会让「4 个更早步骤 120ms」读成整组只花了 120ms。 */
@@ -480,9 +504,11 @@ function CollapsedToolGroup({ count, durationMs, findText, children }: {
 }) {
   const { open, sticky, rowRef, toggle, setOpen } = useStickyDisclosure();
   // 成员先进 DOM 或由 @starting-style 提供起始帧；悬停/聚焦提前挂载可省去点击当帧创建子树的开销。
-  const [mounted, setMounted] = useState(false);
-  const prefetch = () => setMounted(true);
-  const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted(true); setOpen(next); });
+  const [mounted, setMounted] = useState<RevealMode>(false);
+  const prefetch = () => setMounted((value) => value || "progressive");
+  // 指针点按（detail≥1）分批挂；键盘与程序化点击（查找/引用定位在下一帧找目标）一次挂全。
+  const reveal = (event: MouseEvent) => { if (event.detail === 0) setMounted("all"); else prefetch(); };
+  const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted("all"); setOpen(next); });
   return (
     <div className={`tool-group${sticky ? " is-open" : ""}`}>
       <div ref={rowRef} className={`tool-step-sticky${sticky ? " is-open" : ""}`}>
@@ -492,7 +518,7 @@ function CollapsedToolGroup({ count, durationMs, findText, children }: {
           aria-expanded={open}
           onPointerEnter={prefetch}
           onFocus={prefetch}
-          onClick={() => { setMounted(true); toggle(); }}
+          onClick={(event) => { reveal(event); toggle(); }}
         >
           <span className="tool-step-heading">
             <span className="tool-step-title">
@@ -508,7 +534,9 @@ function CollapsedToolGroup({ count, durationMs, findText, children }: {
         </button>
       </div>
       <Disclosure open={open}>
-        {mounted ? <div className="tool-group-items">{children}</div> : null}
+        {mounted ? <RevealAllContext.Provider value={mounted === "all"}>
+          <div className="tool-group-items">{children}</div>
+        </RevealAllContext.Provider> : null}
       </Disclosure>
     </div>
   );
@@ -575,14 +603,14 @@ function TimelineProcess({ flow, draftThinking = "", draftThinkingActive = false
   if (!flow.length && !draftThinking && !draftLead) return null;
   return <>
     <div className="process-trace">
-      {grouped.map((item) => !("kind" in item) ? (
+      <ProgressiveItems>{grouped.map((item) => !("kind" in item) ? (
         <Fragment key={`toolgroup-${item.members[0].key}`}>
           {item.members.some((member) => member.key === slotKey) ? beforeReasoning?.(item.members[0].origin) : null}
           <CollapsedToolGroup count={item.members.length} durationMs={item.durationMs}
             findText={() => item.members.map((member) => member.kind === "task-batch" ? "" : flowItemFindText(member)).join("\n")}>
-            {item.members.map((member) => member.kind === "task-batch" ? null : (
+            <ProgressiveItems>{item.members.map((member) => member.kind === "task-batch" ? null : (
               <FlowItemView key={member.key} item={member} onCopyToolDetail={onCopyToolDetail} partView={partView} />
-            ))}
+            ))}</ProgressiveItems>
           </CollapsedToolGroup>
         </Fragment>
       ) : item.kind === "task-batch" ? (
@@ -595,7 +623,7 @@ function TimelineProcess({ flow, draftThinking = "", draftThinkingActive = false
           {item.key === slotKey ? beforeReasoning?.(item.origin) : null}
           <FlowItemView item={item} onCopyToolDetail={onCopyToolDetail} partView={partView} />
         </Fragment>
-      ))}
+      ))}</ProgressiveItems>
       {draftLead}
       {draftThinking ? <ThinkingRow content={draftThinking} streaming={draftThinkingActive} /> : null}
     </div>
@@ -685,10 +713,12 @@ function TurnProcessSummary({ items, durationMs, lead, children }: {
 }) {
   const { open, sticky, rowRef, toggle, setOpen } = useStickyDisclosure();
   // 成员先进 DOM 或由 @starting-style 提供起始帧；悬停/聚焦提前挂载可省去点击当帧创建子树的开销。
-  const [mounted, setMounted] = useState(false);
-  const prefetch = () => setMounted(true);
+  const [mounted, setMounted] = useState<RevealMode>(false);
+  const prefetch = () => setMounted((value) => value || "progressive");
+  // 指针点按（detail≥1）分批挂；键盘与程序化点击（查找/引用定位在下一帧找目标）一次挂全。
+  const reveal = (event: MouseEvent) => { if (event.detail === 0) setMounted("all"); else prefetch(); };
   const findText = useCallback(() => items.map(flowItemFindText).join("\n"), [items]);
-  const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted(true); setOpen(next); });
+  const matches = useFindRegion(rowRef, open, findText, (next) => { setMounted("all"); setOpen(next); });
   const thinking = items.filter((item) => item.kind === "thinking").length;
   const tools = items.filter((item) => item.kind === "tool");
   const failed = tools.filter((item) => item.kind === "tool" && item.block.status === "output-error").length;
@@ -704,7 +734,7 @@ function TurnProcessSummary({ items, durationMs, lead, children }: {
         {lead ? <div className="turn-process-lead">{lead}</div> : null}
         <button type="button" className="tool-step-summary turn-process-summary" aria-expanded={open}
           onPointerEnter={prefetch} onFocus={prefetch}
-          onClick={() => { setMounted(true); toggle(); }}>
+          onClick={(event) => { reveal(event); toggle(); }}>
           <span className="tool-step-heading">
             <span className="tool-step-title">
               <Icon className="tool-step-icon" size={14} aria-hidden="true" />
@@ -719,7 +749,9 @@ function TurnProcessSummary({ items, durationMs, lead, children }: {
         </button>
       </div>
       <Disclosure open={open}>
-        {mounted ? <div className="turn-process-items">{children}</div> : null}
+        {mounted ? <RevealAllContext.Provider value={mounted === "all"}>
+          <div className="turn-process-items">{children}</div>
+        </RevealAllContext.Provider> : null}
       </Disclosure>
     </div>
   );

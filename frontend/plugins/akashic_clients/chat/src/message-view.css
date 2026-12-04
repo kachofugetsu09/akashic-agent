@@ -1189,6 +1189,15 @@
   padding-block-start: 2px;
 }
 
+/* 展开的长轮次与折叠组里，每一步只在进入视口附近时才计算样式、布局与绘制（#2340）：
+   开合会让整片后代重算样式，几百步时手机上一次点按要数秒；屏外的步骤跳过，只算看得见的几行。
+   折叠行高 28px，作为未渲染时的占位；渲染过的按实际高度记住。截图副本里统一改回 visible。 */
+.turn-process-items > .process-trace > .flow-item,
+.tool-group-items > .flow-item {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 28px;
+}
+
 .turn-process-failed {
   color: var(--ak-color-status-error);
   font-style: normal;
