@@ -15,12 +15,32 @@ export interface ThemeDefinition {
   readonly material: Readonly<Record<string, string>>;
 }
 
+/** 外部插件提交的单面主题定义；domain 与 chart 可省略或按角色覆写，其余沿用同明暗默认色。 */
+export interface ThemeDefinitionInput {
+  readonly id: string;
+  readonly label: string;
+  readonly family: string;
+  readonly status?: "stable" | "experimental";
+  readonly colorScheme: "light" | "dark";
+  readonly material: Readonly<Record<string, string>>;
+  readonly domain?: Readonly<Record<string, string>>;
+  readonly chart?: Readonly<Record<string, string>>;
+}
+
 /** 一套配色：同一组色相关系下的一个亮色主题和一个暗色主题。 */
 export interface ThemeFamily {
   readonly id: string;
   readonly label: string;
   readonly light: ThemeDefinition;
   readonly dark: ThemeDefinition;
+}
+
+/** 供外部插件登记的一套完整配色（亮暗成对）。 */
+export interface ThemeFamilyRegistration {
+  readonly id: string;
+  readonly label: string;
+  readonly light: ThemeDefinitionInput;
+  readonly dark: ThemeDefinitionInput;
 }
 
 export interface ThemeSelection {
@@ -40,6 +60,7 @@ export function themeFamilies(): readonly ThemeFamily[];
 export function themeSelection(): ThemeSelection;
 export function setThemePreference(familyId: string, mode: ThemeMode): ThemeSelection;
 export function useTheme(): ThemeDefinition;
+export function useThemeFamilies(): readonly ThemeFamily[];
 export function useThemeSelection(): ThemeSelection;
 
 export interface MaterialButtonProps {
@@ -173,8 +194,14 @@ export interface WebBranding {
   subscribe(listener: () => void): WebUiDisposer;
 }
 
+export interface WebThemeRegistry {
+  /** Register one paired light/dark theme family for the lifetime of this web module. */
+  register(family: ThemeFamilyRegistration): WebUiDisposer;
+}
+
 export interface WebHostContextV1 {
   readonly branding: WebBranding;
+  readonly themes: WebThemeRegistry;
   readonly navigation: {
     /** Consulted before every page change and catalog swap; removed with the module. */
     guard(guard: (request: WebNavigationRequest) => void): WebUiDisposer;

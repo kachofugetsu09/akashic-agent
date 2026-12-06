@@ -94,19 +94,31 @@ export function injectEntrySplash(): Plugin {
         `known=${JSON.stringify(themes.map((t) => t.id))},` +
         `dark=${JSON.stringify(themes.filter((t) => t.colorScheme === "dark").map((t) => t.id))},` +
         `fallback=${JSON.stringify(defaultThemeId)},` +
-        `families=${JSON.stringify(splashFamilies(themes))};` +
-        `var apply=function(id){d.dataset.theme=id;var isDark=dark.indexOf(id)>=0;` +
+        `families=${JSON.stringify(splashFamilies(themes))},` +
+        `idRe=/^[a-z0-9][a-z0-9-]{0,63}$/,hexRe=/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i;` +
+        `var apply=function(id,isDark,bg,ink){d.dataset.theme=id;` +
+        `if(bg&&ink){d.style.setProperty("--ak-splash-bg",bg);d.style.setProperty("--ak-splash-ink",ink)}` +
         `d.classList.toggle("dark",isDark);d.style.colorScheme=isDark?"dark":"light";` +
         `var meta=document.querySelector('meta[name="color-scheme"]');` +
         `if(meta)meta.setAttribute("content",isDark?"dark":"light")};` +
+        `var applyKnown=function(id){apply(id,dark.indexOf(id)>=0)};` +
         `try{var entry=document.cookie.split(";").map(function(p){return p.trim()})` +
         `.find(function(p){return p.indexOf("akashic_theme=")===0});` +
-        `var id=entry?decodeURIComponent(entry.slice(14)):"";` +
-        `if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))id="";` +
-        `id=(${migrateThemePreference.toString()})(id);` +
-        `var pair=id.indexOf("system-")===0&&families[id.slice(7)];` +
-        `if(pair)id=pair[matchMedia("(prefers-color-scheme: dark)").matches?1:0];` +
-        `apply(known.indexOf(id)>=0?id:fallback)}catch(e){apply(fallback)}})();`;
+        `var raw=entry?decodeURIComponent(entry.slice(14)):"";` +
+        `if(!idRe.test(raw))raw="";` +
+        `raw=(${migrateThemePreference.toString()})(raw);` +
+        `var isSys=raw.indexOf("system-")===0,prefersDark=matchMedia("(prefers-color-scheme: dark)").matches;` +
+        `var pair=isSys&&families[raw.slice(7)];` +
+        `if(pair){applyKnown(pair[prefersDark?1:0]);return}` +
+        `if(known.indexOf(raw)>=0){applyKnown(raw);return}` +
+        `var cachedRaw=raw?localStorage.getItem("akashic_theme_splash"):null;` +
+        `if(cachedRaw){var c=JSON.parse(cachedRaw);` +
+        `if(c&&c.requested===raw){` +
+        `if(isSys&&c.pair){var slot=prefersDark?c.pair.dark:c.pair.light;` +
+        `if(slot&&idRe.test(slot.id)&&hexRe.test(slot.background)&&hexRe.test(slot.ink)){apply(slot.id,prefersDark,slot.background,slot.ink);return}}` +
+        `else if(!isSys&&idRe.test(c.id)&&(c.colorScheme==="light"||c.colorScheme==="dark")&&hexRe.test(c.background)&&hexRe.test(c.ink)){apply(c.id,c.colorScheme==="dark",c.background,c.ink);return}}}` +
+        `var defPair=families[${JSON.stringify(themes.find((t) => t.id === defaultThemeId)?.family ?? "paper")}];` +
+        `applyKnown(isSys&&defPair?defPair[prefersDark?1:0]:fallback)}catch(e){applyKnown(fallback)}})();`;
       // 追加到 head 末尾而不是 prepend:charset 必须留在文档前 1024 字节内,
       // 内联脚本是同步经典脚本,head 内任何位置都在首帧绘制前执行。
       return [
