@@ -5,17 +5,17 @@
    --ink 正文  --ink2 次要文字  --muted 提示  --line 分隔线  --sel 选中与悬停
    --accent 主操作  --ok 成功  --bad 失败  --side-w 侧栏宽  --font 字体 */
 :root {
-  --canvas: #f4f1ea; --side: #efebe3; --sheet: #ebe7df; --raised: #faf8f4;
-  --ink: #22201c; --ink2: #56514a; --muted: #8a847a; --line: #dcd6cb;
-  --sel: #e3ded4; --accent: #2c4a6b; --ok: #3d6b45; --bad: #9a3b2f;
+  --canvas: #ede9e3; --side: #eae6e0; --sheet: #e6e2dc; --raised: #f4f1ec;
+  --ink: #323430; --ink2: #4b4d49; --muted: #5a5c58; --line: #d4d0ca;
+  --sel: #e2ded8; --accent: #2a393c; --ok: #346841; --bad: #8d4039;
   --side-w: 260px; --font: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #1d1c1a; --side: #232220; --sheet: #2a2926; --raised: #2f2e2b;
-    --ink: #ece8e1; --ink2: #b9b3a9; --muted: #8a847a; --line: #3a3935;
-    --sel: #34332f; --accent: #8fb0d4; --ok: #8fc29a; --bad: #e0907f;
+    --canvas: #1e2729; --side: #222c2e; --sheet: #263132; --raised: #2c383a;
+    --ink: #d9e0e1; --ink2: #b2bcbe; --muted: #98a4a7; --line: #333f41;
+    --sel: #2b3638; --accent: #d6d4cb; --ok: #9ecba6; --bad: #efa9a1;
     color-scheme: dark;
   }
 }

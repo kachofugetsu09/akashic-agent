@@ -10,7 +10,7 @@
 
 ## 决定
 
-1. **Core 只保留默认「纸感」配色（`paper`：`light` / `dark`）。** 其余五套配色（赭墨、苔绿、石灰、雾蓝·铜、暮色·低对比）整体迁出 Core，交由官方插件仓库（`akashic-plugins`）的外部插件提供。
+1. **Core 只保留默认「纸感」配色（`paper`：`light` / `dark`），并校准为 Paper & Ink 色系。** 亮色采用灰米纸面（`#ede9e3`）配深青墨强调（`#2a393c`），暗色采用深石板青墨（`#1e2729`）配暖白强调（`#d6d4cb`），`/basic` 毛坯页同步采用同一套默认明暗色值；其余五套配色（赭墨、苔绿、石灰、雾蓝·铜、暮色·低对比）及原暖纸感整体迁出 Core，交由官方插件仓库（`akashic-plugins`）的外部插件提供。
 2. **在 Web Host 新增主题扩展点 `ctx.themes.register(family)`。**
    - `WebHostContextV1` 新增 `themes.register(family: ThemeFamilyRegistration): WebUiDisposer`，并把 `hostProtocolVersion` 升至 `3`，保证旧标签页热更新时自动刷新到支持 `ctx.themes` 的宿主外壳。
    - `@akashic/web-ui-v1` 新增 `useThemeFamilies()`；`shell_ui` 的「设置 → 外观」改用该 hook 订阅配色列表变化，热安装或卸载主题插件时菜单立即同步。

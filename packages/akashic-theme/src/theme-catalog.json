@@ -13,22 +13,22 @@
       "colorScheme": "light",
       "chart": {"1": "#4984bf", "2": "#af7033", "3": "#4a925c", "4": "#9d6aa9", "5": "#b9645e", "6": "#009393"},
       "material": {
-        "primary": "#2d4a6a", "onPrimary": "#fbfaf6", "primaryContainer": "#dfe0de", "onPrimaryContainer": "#142a42",
-        "secondary": "#585550", "onSecondary": "#fcfaf3", "secondaryContainer": "#e7e4db", "onSecondaryContainer": "#221f1b",
-        "tertiary": "#4f5965", "onTertiary": "#fcfaf3", "tertiaryContainer": "#e8e7e3", "onTertiaryContainer": "#221f1b",
-        "background": "#f5f2eb", "onBackground": "#292622", "surface": "#f5f2eb", "onSurface": "#292622",
-        "surfaceVariant": "#e7e4db", "onSurfaceVariant": "#504c48", "outline": "#625e5a", "outlineVariant": "#e2dfd5",
-        "shadow": "#181612", "scrim": "#181612", "inverseSurface": "#2e2b27", "inverseOnSurface": "#f1eee7",
-        "inversePrimary": "#acc0d7", "surfaceDim": "#e7e4db", "surfaceBright": "#f9f8f4", "surfaceContainerLowest": "#f9f8f4",
-        "surfaceContainerLow": "#f1efe7", "surfaceContainer": "#edeae1", "surfaceContainerHigh": "#e7e4db", "surfaceContainerHighest": "#e2dfd5",
-        "surfaceTint": "#2d4a6a", "error": "#8d4039", "onError": "#ffffff", "errorContainer": "#e6d4cc",
+        "primary": "#2a393c", "onPrimary": "#f2f0ec", "primaryContainer": "#d5d8d6", "onPrimaryContainer": "#132124",
+        "secondary": "#4f524e", "onSecondary": "#f7f5f0", "secondaryContainer": "#e2ded8", "onSecondaryContainer": "#232522",
+        "tertiary": "#4a5658", "onTertiary": "#f7f5f0", "tertiaryContainer": "#dfe1dd", "onTertiaryContainer": "#202728",
+        "background": "#ede9e3", "onBackground": "#323430", "surface": "#ede9e3", "onSurface": "#323430",
+        "surfaceVariant": "#e2ded8", "onSurfaceVariant": "#4b4d49", "outline": "#5a5c58", "outlineVariant": "#d4d0ca",
+        "shadow": "#1a1c19", "scrim": "#1a1c19", "inverseSurface": "#263132", "inverseOnSurface": "#ebe7e1",
+        "inversePrimary": "#a9c2c6", "surfaceDim": "#e2ded8", "surfaceBright": "#f4f1ec", "surfaceContainerLowest": "#f4f1ec",
+        "surfaceContainerLow": "#eae6e0", "surfaceContainer": "#e6e2dc", "surfaceContainerHigh": "#e2ded8", "surfaceContainerHighest": "#dad6d0",
+        "surfaceTint": "#2a393c", "error": "#8d4039", "onError": "#ffffff", "errorContainer": "#e4d0c8",
         "onErrorContainer": "#4a1310"
       },
       "domain": {
-        "success": "#346841", "onSuccess": "#ffffff", "successContainer": "#d5dbce", "onSuccessContainer": "#052f13",
-        "warning": "#75541a", "onWarning": "#ffffff", "warningContainer": "#e0d7c9", "onWarningContainer": "#352200",
-        "trace": "#60556e", "onTrace": "#ffffff", "traceContainer": "#dcd7d6", "onTraceContainer": "#2e1c41",
-        "info": "#236185", "onInfo": "#ffffff", "infoContainer": "#d3dadb", "onInfoContainer": "#002a40"
+        "success": "#346841", "onSuccess": "#ffffff", "successContainer": "#d0d8cb", "onSuccessContainer": "#052f13",
+        "warning": "#75541a", "onWarning": "#ffffff", "warningContainer": "#ddd4c5", "onWarningContainer": "#352200",
+        "trace": "#60556e", "onTrace": "#ffffff", "traceContainer": "#d7d2d2", "onTraceContainer": "#2e1c41",
+        "info": "#236185", "onInfo": "#ffffff", "infoContainer": "#ced7d8", "onInfoContainer": "#002a40"
       }
     },
     {
@@ -39,22 +39,22 @@
       "colorScheme": "dark",
       "chart": {"1": "#79b0e8", "2": "#d89c67", "3": "#7cbd89", "4": "#c796d2", "5": "#e3928b", "6": "#50bfbe"},
       "material": {
-        "primary": "#a4c1e0", "onPrimary": "#102031", "primaryContainer": "#33373a", "onPrimaryContainer": "#dae6f3",
-        "secondary": "#c0bdb7", "onSecondary": "#1c1a17", "secondaryContainer": "#2e2c29", "onSecondaryContainer": "#e1ded7",
-        "tertiary": "#b3bfcc", "onTertiary": "#1c1a17", "tertiaryContainer": "#292b2c", "onTertiaryContainer": "#e1ded7",
-        "background": "#181714", "onBackground": "#dcd9d2", "surface": "#181714", "onSurface": "#dcd9d2",
-        "surfaceVariant": "#2e2c29", "onSurfaceVariant": "#bab7b0", "outline": "#9c9a93", "outlineVariant": "#2b2926",
-        "shadow": "#000000", "scrim": "#000000", "inverseSurface": "#e1ded7", "inverseOnSurface": "#2a2926",
-        "inversePrimary": "#354f6a", "surfaceDim": "#181714", "surfaceBright": "#2e2c29", "surfaceContainerLowest": "#13120f",
-        "surfaceContainerLow": "#1e1d1a", "surfaceContainer": "#23221f", "surfaceContainerHigh": "#2b2926", "surfaceContainerHighest": "#32312d",
-        "surfaceTint": "#a4c1e0", "error": "#efa9a1", "onError": "#3a1411", "errorContainer": "#442a25",
+        "primary": "#d6d4cb", "onPrimary": "#1b2426", "primaryContainer": "#313e40", "onPrimaryContainer": "#eae8e0",
+        "secondary": "#b7c1c3", "onSecondary": "#192224", "secondaryContainer": "#2b3638", "onSecondaryContainer": "#dce3e4",
+        "tertiary": "#a8c1c5", "onTertiary": "#182325", "tertiaryContainer": "#283639", "onTertiaryContainer": "#dce5e7",
+        "background": "#1e2729", "onBackground": "#d9e0e1", "surface": "#1e2729", "onSurface": "#d9e0e1",
+        "surfaceVariant": "#2b3638", "onSurfaceVariant": "#b2bcbe", "outline": "#98a4a7", "outlineVariant": "#333f41",
+        "shadow": "#000000", "scrim": "#000000", "inverseSurface": "#e3e1da", "inverseOnSurface": "#232d2f",
+        "inversePrimary": "#2a393c", "surfaceDim": "#1e2729", "surfaceBright": "#2e3a3c", "surfaceContainerLowest": "#171f21",
+        "surfaceContainerLow": "#222c2e", "surfaceContainer": "#263132", "surfaceContainerHigh": "#2c383a", "surfaceContainerHighest": "#344042",
+        "surfaceTint": "#d6d4cb", "error": "#efa9a1", "onError": "#3a1411", "errorContainer": "#46312e",
         "onErrorContainer": "#fedbd6"
       },
       "domain": {
-        "success": "#9ecba6", "onSuccess": "#0b2612", "successContainer": "#263325", "onSuccessContainer": "#d5ecd9",
-        "warning": "#d7b98b", "onWarning": "#2c1c00", "warningContainer": "#382d1c", "onWarningContainer": "#f2e2cb",
-        "trace": "#c3b8d2", "onTrace": "#251932", "traceContainer": "#332c39", "onTraceContainer": "#eadff8",
-        "info": "#93c5e6", "onInfo": "#022234", "infoContainer": "#22323a", "onInfoContainer": "#d0e9fa"
+        "success": "#9ecba6", "onSuccess": "#0b2612", "successContainer": "#253932", "onSuccessContainer": "#d5ecd9",
+        "warning": "#d7b98b", "onWarning": "#2c1c00", "warningContainer": "#383427", "onWarningContainer": "#f2e2cb",
+        "trace": "#c3b8d2", "onTrace": "#251932", "traceContainer": "#333343", "onTraceContainer": "#eadff8",
+        "info": "#93c5e6", "onInfo": "#022234", "infoContainer": "#223945", "onInfoContainer": "#d0e9fa"
       }
     }
   ]
