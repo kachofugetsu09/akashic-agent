@@ -289,8 +289,8 @@ class BrowserCatalogSession implements WebHostSession {
     this.registeredThemes.length = 0;
     if (activeThemeOwner === this.themeOwnerToken && !options.keepThemes) {
       activeThemeOwner = null;
-      // 页面卸载（pagehide）关闭会话不是卸载插件，不清理首屏外置主题缓存。
-      setExternalThemeFamilies([], { settled: false });
+      // 页面卸载（pagehide）关闭会话不是卸载插件，不改写或删除首屏缓存（避免旧标签页清掉新标签页缓存）。
+      setExternalThemeFamilies([], { settled: false, preserveSplash: true });
     }
     this.injections.length = 0;
     this.mounts.clear();
@@ -799,12 +799,15 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
       let alreadyReloaded = false;
       try { alreadyReloaded = sessionStorage.getItem(reloadKey) === marker; } catch { /* ignore */ }
       if (!alreadyReloaded) {
-        try { sessionStorage.setItem(reloadKey, marker); } catch { /* ignore */ }
-        // 热更新期间走导航守卫（如新手引导未完成时延后刷新）；首次启动无守卫时直接刷新。
-        if (!applyBranding) {
-          void navigation.request("catalog", () => window.location.reload());
-        } else {
+        const triggerReload = (): void => {
+          try { sessionStorage.setItem(reloadKey, marker); } catch { /* ignore */ }
           window.location.reload();
+        };
+        // 热更新期间走导航守卫（如新手引导未完成时延后刷新）；仅获准真正刷新时再落盘 marker。
+        if (!applyBranding) {
+          void navigation.request("catalog", triggerReload);
+        } else {
+          triggerReload();
         }
         throw new Error("宿主前端版本已更新，正在刷新页面");
       }

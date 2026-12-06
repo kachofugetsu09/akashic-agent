@@ -12,3 +12,8 @@ export function migrateThemePreference(id: string): string {
       return id;
   }
 }
+
+/** 固定主题未就绪或已卸载时，依据标准 `-dark` 命名约定保留暗色回落极性。 */
+export function isDarkThemePreferenceFallback(id: string): boolean {
+  return id === "dark" || id.endsWith("-dark");
+}

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import catalogJson from "./theme-catalog.json";
-import { migrateThemePreference } from "./theme-preference";
+import { isDarkThemePreferenceFallback, migrateThemePreference } from "./theme-preference";
 
 export type ThemeStatus = "stable" | "experimental";
 export type ThemeColorScheme = "light" | "dark";
@@ -128,12 +128,30 @@ interface CachedSplash {
   requested: string;
   id: string;
   colorScheme: ThemeColorScheme;
-  background: string;
-  ink: string;
+  background?: string;
+  ink?: string;
   pair?: {
     light: SplashPairEntry;
     dark: SplashPairEntry;
   };
+}
+
+function freezeTheme(theme: ThemeDefinition): ThemeDefinition {
+  return Object.freeze({
+    ...theme,
+    material: Object.freeze({ ...theme.material }),
+    domain: Object.freeze({ ...theme.domain }),
+    chart: Object.freeze({ ...theme.chart }),
+  });
+}
+
+function freezeFamily(family: ThemeFamily): ThemeFamily {
+  return Object.freeze({
+    id: family.id,
+    label: family.label,
+    light: freezeTheme(family.light),
+    dark: freezeTheme(family.dark),
+  });
 }
 
 /** Validate the bundled catalog once and expose immutable theme definitions. */
@@ -260,7 +278,12 @@ function validateOptionalColorGroup<Role extends string>(
   return merged;
 }
 
-const BUILTIN_CATALOG = validateCatalog(catalogJson);
+const BUILTIN_CATALOG = (() => {
+  const validated = validateCatalog(catalogJson);
+  const families = Object.freeze(validated.families.map(freezeFamily));
+  const themes = Object.freeze(families.flatMap((family) => [family.light, family.dark]));
+  return { defaultThemeId: validated.defaultThemeId, themes, families };
+})();
 const BUILTIN_THEME_BY_ID = new Map(BUILTIN_CATALOG.themes.map((theme) => [theme.id, theme]));
 const BUILTIN_FAMILY_BY_ID = new Map(BUILTIN_CATALOG.families.map((family) => [family.id, family]));
 const DEFAULT_THEME = BUILTIN_THEME_BY_ID.get(BUILTIN_CATALOG.defaultThemeId)!;
@@ -296,6 +319,12 @@ function validateExternalTheme(
   if (typeof theme.id !== "string" || !THEME_ID_PATTERN.test(theme.id)) {
     throw new Error(`主题配色 ${familyId}.${expectedScheme}.id 无效`);
   }
+  if (theme.id.startsWith(SYSTEM_PREFIX)) {
+    throw new Error(`外部主题 id 不能使用保留前缀 ${SYSTEM_PREFIX}: ${theme.id}`);
+  }
+  if (migrateThemePreference(theme.id) !== theme.id) {
+    throw new Error(`外部主题不能占用退役别名: ${theme.id}`);
+  }
   if (BUILTIN_THEME_BY_ID.has(theme.id)) {
     throw new Error(`外部主题不能覆盖内置主题 id: ${theme.id}`);
   }
@@ -316,7 +345,7 @@ function validateExternalTheme(
   const defaults = DEFAULT_BY_SCHEME[expectedScheme];
   const domain = validateOptionalColorGroup(theme, "domain", DOMAIN_COLOR_ROLES, defaults.domain);
   const chart = validateOptionalColorGroup(theme, "chart", CHART_COLOR_ROLES, defaults.chart);
-  return {
+  return freezeTheme({
     id: theme.id,
     label: theme.label.trim(),
     family: familyId,
@@ -325,7 +354,7 @@ function validateExternalTheme(
     material,
     domain,
     chart,
-  };
+  });
 }
 
 /** 校验并规范化外部插件注册的亮暗成对配色。 */
@@ -334,8 +363,14 @@ export function validateThemeFamilyRegistration(raw: unknown): ThemeFamily {
     throw new Error("主题配色定义必须是对象");
   }
   const family = raw as Record<string, unknown>;
-  if (typeof family.id !== "string" || !THEME_ID_PATTERN.test(family.id)) {
-    throw new Error("主题配色 id 无效");
+  if (typeof family.id !== "string" || !THEME_ID_PATTERN.test(family.id) || !THEME_ID_PATTERN.test(SYSTEM_PREFIX + family.id)) {
+    throw new Error("主题配色 id 无效或超出跟随系统偏好长度上限");
+  }
+  if (family.id.startsWith(SYSTEM_PREFIX)) {
+    throw new Error(`外部配色 id 不能使用保留前缀 ${SYSTEM_PREFIX}: ${family.id}`);
+  }
+  if (migrateThemePreference(SYSTEM_PREFIX + family.id) !== SYSTEM_PREFIX + family.id) {
+    throw new Error(`外部配色不能占用退役别名: ${family.id}`);
   }
   if (BUILTIN_FAMILY_BY_ID.has(family.id)) {
     throw new Error(`外部配色不能覆盖内置配色: ${family.id}`);
@@ -348,7 +383,7 @@ export function validateThemeFamilyRegistration(raw: unknown): ThemeFamily {
   if (light.id === dark.id) {
     throw new Error(`主题配色 ${family.id} 的亮暗主题 id 不能相同: ${light.id}`);
   }
-  return { id: family.id, label: family.label.trim(), light, dark };
+  return freezeFamily({ id: family.id, label: family.label.trim(), light, dark });
 }
 
 function cssName(role: string): string {
@@ -407,11 +442,12 @@ function readSplashCache(): CachedSplash | null {
     const raw = window.localStorage.getItem(THEME_SPLASH_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     if (typeof parsed.requested !== "string" || !THEME_ID_PATTERN.test(parsed.requested)) return null;
     if (typeof parsed.id !== "string" || !THEME_ID_PATTERN.test(parsed.id)) return null;
     if (parsed.colorScheme !== "light" && parsed.colorScheme !== "dark") return null;
-    if (typeof parsed.background !== "string" || !HEX_COLOR_PATTERN.test(parsed.background)) return null;
-    if (typeof parsed.ink !== "string" || !HEX_COLOR_PATTERN.test(parsed.ink)) return null;
+    const hasColors = typeof parsed.background === "string" && HEX_COLOR_PATTERN.test(parsed.background)
+      && typeof parsed.ink === "string" && HEX_COLOR_PATTERN.test(parsed.ink);
     const pairRaw = parsed.pair as Record<string, unknown> | undefined;
     const pair = pairRaw && isSplashPairEntry(pairRaw.light) && isSplashPairEntry(pairRaw.dark)
       ? { light: pairRaw.light, dark: pairRaw.dark }
@@ -420,8 +456,7 @@ function readSplashCache(): CachedSplash | null {
       requested: parsed.requested,
       id: parsed.id,
       colorScheme: parsed.colorScheme,
-      background: parsed.background,
-      ink: parsed.ink,
+      ...(hasColors ? { background: parsed.background as string, ink: parsed.ink as string } : {}),
       ...(pair ? { pair } : {}),
     };
   } catch {
@@ -432,7 +467,21 @@ function readSplashCache(): CachedSplash | null {
 function syncSplashCache(next: ThemeSelection, theme: ThemeDefinition, settled: boolean): void {
   try {
     if (next.unavailable) {
-      if (settled) window.localStorage.removeItem(THEME_SPLASH_KEY);
+      if (!settled) return;
+      // 外置固定暗色主题卸载后清除陈旧自定义双色，但保留极性记录，避免后续聚焦/刷新跳回亮色。
+      const cached = readSplashCache();
+      if (!next.requestedThemeId.startsWith(SYSTEM_PREFIX)
+        && ((cached && cached.requested === next.requestedThemeId && cached.colorScheme === "dark")
+          || theme.colorScheme === "dark")) {
+        const polarityOnly: CachedSplash = {
+          requested: next.requestedThemeId,
+          id: DEFAULT_BY_SCHEME.dark.id,
+          colorScheme: "dark",
+        };
+        window.localStorage.setItem(THEME_SPLASH_KEY, JSON.stringify(polarityOnly));
+      } else {
+        window.localStorage.removeItem(THEME_SPLASH_KEY);
+      }
       return;
     }
     if (BUILTIN_FAMILY_BY_ID.has(next.family)) {
@@ -508,9 +557,9 @@ function resolveSelection(requestedThemeId: string): ThemeSelection {
     };
   }
   const cached = readSplashCache();
-  const fallback = cached && cached.requested === normalized && cached.colorScheme === "dark"
-    ? DEFAULT_BY_SCHEME.dark
-    : DEFAULT_THEME;
+  const preferDark = (cached && cached.requested === normalized && cached.colorScheme === "dark")
+    || isDarkThemePreferenceFallback(normalized);
+  const fallback = preferDark ? DEFAULT_BY_SCHEME.dark : DEFAULT_THEME;
   return {
     requestedThemeId,
     effectiveThemeId: fallback.id,
@@ -520,7 +569,10 @@ function resolveSelection(requestedThemeId: string): ThemeSelection {
   };
 }
 
-function applySelection(next: ThemeSelection, options: { settled?: boolean } = {}): void {
+function applySelection(
+  next: ThemeSelection,
+  options: { settled?: boolean; preserveSplash?: boolean } = {},
+): void {
   selection = next;
   const theme = themeById.get(next.effectiveThemeId);
   if (!theme) throw new Error(`Theme catalog 缺少有效主题: ${next.effectiveThemeId}`);
@@ -541,12 +593,17 @@ function applySelection(next: ThemeSelection, options: { settled?: boolean } = {
     }
   }
   document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", theme.colorScheme);
-  syncSplashCache(next, theme, settled);
+  if (!options.preserveSplash) {
+    syncSplashCache(next, theme, settled);
+  }
   window.dispatchEvent(new CustomEvent(THEME_EVENT));
 }
 
 /** 用户主动切换主题时整页淡交；reduced-motion 或不支持 View Transitions 时瞬时切换。 */
-function applySelectionWithCrossfade(next: ThemeSelection, options: { settled?: boolean } = {}): void {
+function applySelectionWithCrossfade(
+  next: ThemeSelection,
+  options: { settled?: boolean; preserveSplash?: boolean } = {},
+): void {
   const startViewTransition = (document as Document & {
     startViewTransition?: (update: () => void) => { ready: Promise<void> };
   }).startViewTransition;
@@ -567,16 +624,17 @@ function applySelectionWithCrossfade(next: ThemeSelection, options: { settled?: 
 let themeChannel: BroadcastChannel | null = null;
 
 /** 外层 Shell 与 /chat iframe 是同源不同文档，主题在任一文档切换时经 BroadcastChannel
-    即时同步，不再等 focus 重读 cookie。接收方只 apply 不再广播，偏好相同直接忽略，不会成环。
-    比较偏好而不是生效主题：「暗」改成「跟随系统」时生效主题可能不变，但选择器要同步。 */
+    即时同步，不再等 focus 重读 cookie。接收方以权威 cookie 为准，避免并发切换互相覆写；
+    偏好相同直接忽略，不会成环。 */
 function joinThemeChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   if (themeChannel) return themeChannel;
   themeChannel = new BroadcastChannel(THEME_CHANNEL_NAME);
   themeChannel.addEventListener("message", (event) => {
     if (typeof event.data !== "string" || !THEME_ID_PATTERN.test(event.data)) return;
-    if (event.data === selection.requestedThemeId) return;
-    applySelection(resolveSelection(event.data), { settled: externalCatalogSettled });
+    const authoritative = readCookieTheme() ?? event.data;
+    if (authoritative === selection.requestedThemeId) return;
+    applySelection(resolveSelection(authoritative), { settled: externalCatalogSettled });
   });
   return themeChannel;
 }
@@ -605,11 +663,12 @@ export function initializeTheme(): ThemeSelection {
 /** 原子替换当前生效的外部插件配色集合，由 Web Host 在目录提交或关闭时调用。 */
 export function setExternalThemeFamilies(
   families: readonly ThemeFamily[],
-  options: { settled?: boolean } = {},
+  options: { settled?: boolean; preserveSplash?: boolean } = {},
 ): void {
   const nextFamilyById = new Map(BUILTIN_FAMILY_BY_ID);
   const nextThemeById = new Map(BUILTIN_THEME_BY_ID);
-  for (const family of families) {
+  const normalizedFamilies = families.map(freezeFamily);
+  for (const family of normalizedFamilies) {
     if (nextFamilyById.has(family.id)) {
       throw new Error(`外部配色重复: ${family.id}`);
     }
@@ -620,25 +679,34 @@ export function setExternalThemeFamilies(
     nextThemeById.set(family.light.id, family.light);
     nextThemeById.set(family.dark.id, family.dark);
   }
-  activeFamilies = [...BUILTIN_CATALOG.families, ...families];
-  activeThemes = [...BUILTIN_CATALOG.themes, ...families.flatMap((family) => [family.light, family.dark])];
+  activeFamilies = Object.freeze([...BUILTIN_CATALOG.families, ...normalizedFamilies]);
+  activeThemes = Object.freeze([
+    ...BUILTIN_CATALOG.themes,
+    ...normalizedFamilies.flatMap((family) => [family.light, family.dark]),
+  ]);
   familyById = nextFamilyById;
   themeById = nextThemeById;
   if (options.settled) externalCatalogSettled = true;
   const settled = options.settled ?? externalCatalogSettled;
   if (typeof document !== "undefined") {
     installThemeCss();
-    applySelection(resolveSelection(selection.requestedThemeId), { settled });
+    applySelection(resolveSelection(selection.requestedThemeId), {
+      settled,
+      preserveSplash: Boolean(options.preserveSplash),
+    });
   }
 }
 
 export function setTheme(requestedThemeId: string, persist = true): ThemeSelection {
   if (!THEME_ID_PATTERN.test(requestedThemeId)) throw new Error(`Theme id 无效: ${requestedThemeId}`);
   const next = resolveSelection(requestedThemeId);
-  applySelectionWithCrossfade(next, { settled: true });
+  const theme = themeById.get(next.effectiveThemeId);
   if (persist) {
     document.cookie = `${THEME_COOKIE}=${encodeURIComponent(requestedThemeId)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    // 随 cookie 同步提交首屏缓存，避免 View Transition 回调尚未执行时立即刷新丢失缓存。
+    if (theme) syncSplashCache(next, theme, true);
   }
+  applySelectionWithCrossfade(next, { settled: true, preserveSplash: persist });
   joinThemeChannel()?.postMessage(requestedThemeId);
   return next;
 }
