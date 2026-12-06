@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import type { CSSProperties } from "react";
 import {
-  setThemePreference, themeFamilies, useTheme, useThemeSelection, type ThemeMode, type WebHostContextV1, type WebUiDisposer,
+  setThemePreference, useTheme, useThemeFamilies, useThemeSelection, type ThemeMode, type WebHostContextV1, type WebUiDisposer,
 } from "@akashic/web-ui-v1";
 
 const SETTINGS_MOUNT = "shell.settings.v1";
@@ -19,6 +19,7 @@ const MODES: readonly { mode: ThemeMode; label: string }[] = [
 function Appearance() {
   const selection = useThemeSelection();
   const theme = useTheme();
+  const families = useThemeFamilies();
   return <div className="shell-appearance">
     <fieldset className="shell-appearance__group">
       <legend>明暗</legend>
@@ -33,7 +34,7 @@ function Appearance() {
     <fieldset className="shell-appearance__group">
       <legend>配色</legend>
       <div className="shell-appearance__families" role="radiogroup" aria-label="配色">
-        {themeFamilies().map((family) => {
+        {families.map((family) => {
           // 色票跟着当前明暗显示：暗色时看到的就是各配色暗色那一面。
           const shown = family[theme.colorScheme].material;
           const swatch = {

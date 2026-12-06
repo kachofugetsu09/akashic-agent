@@ -4,6 +4,7 @@
 - 日期：2026-11-06
 - 关联条款：WEBUI-001～WEBUI-007
 - Supersedes：[0142](0142-theme-families-and-palette-rules.md) 中保留原纸感与另列校正版的决定；配色规则和选择方式继续有效。
+- 部分 superseded by：[0171](0171-theme-extension-point.md) 仅在 Core 保留默认「纸感」，其余五套配色迁往官方扩展仓库经 `ctx.themes.register` 注册。
 
 ## 决定与理由
 

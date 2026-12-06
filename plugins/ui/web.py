@@ -149,7 +149,7 @@ def encode_web_ui_bootstrap(catalog: WebUiCatalog, snapshot_id: str, *, assistan
 
     payload = {
         "schemaVersion": 1,
-        "hostProtocolVersion": 2,
+        "hostProtocolVersion": 3,
         "snapshotId": snapshot_id,
         "catalogId": catalog.identity,
         "assistantName": assistant_name,

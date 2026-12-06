@@ -10,6 +10,7 @@ export const {
   themes,
   themeSelection,
   useTheme,
+  useThemeFamilies,
   useThemeSelection,
   MaterialButton,
   MaterialFilterChip,

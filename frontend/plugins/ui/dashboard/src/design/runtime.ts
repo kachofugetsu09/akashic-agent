@@ -11,6 +11,7 @@ import {
   themes,
   themeSelection,
   useTheme,
+  useThemeFamilies,
   useThemeSelection,
 } from "../../../../../../packages/akashic-theme/src/theme-runtime";
 import {
@@ -29,6 +30,7 @@ const WebUi = {
   themes,
   themeSelection,
   useTheme,
+  useThemeFamilies,
   useThemeSelection,
   MaterialButton,
   MaterialFilterChip,

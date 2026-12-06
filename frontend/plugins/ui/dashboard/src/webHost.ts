@@ -1,4 +1,5 @@
 import type {
+  ThemeFamilyRegistration,
   WebChildRenderOptions,
   WebEntry,
   WebEntryView,
@@ -9,11 +10,17 @@ import type {
 } from "@akashic/web-ui-v1";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import {
+  setExternalThemeFamilies,
+  validateThemeFamilyRegistration,
+  type ThemeFamily,
+} from "../../../../../packages/akashic-theme/src/theme-runtime";
 import { WebDataRegistry } from "./webData";
 import { WebNavigation } from "./webNavigation";
 
 type Disposer = WebUiDisposer;
 type MountCardinality = WebMountCardinality;
+let activeThemeOwner: symbol | null = null;
 
 interface WebModulePayload {
   pluginId: string;
@@ -31,7 +38,7 @@ interface WebModulePayload {
 }
 
 /** 当前宿主运行时支持的最高 WebHostContext 能力版本；服务端要求更高版本时整页刷新而非原地注入不兼容模块。 */
-const SUPPORTED_HOST_PROTOCOL_VERSION = 2;
+const SUPPORTED_HOST_PROTOCOL_VERSION = 3;
 
 interface WebUiBootstrap {
   schemaVersion: 1;
@@ -119,7 +126,10 @@ class BrowserCatalogSession implements WebHostSession {
   private readonly mounts = new Map<string, MountNode>();
   private readonly injections: Injection[] = [];
   private readonly activations: ModuleActivation[] = [];
+  private readonly registeredThemes: Array<{ owner: ModuleActivation; family: ThemeFamily }> = [];
   private readonly renderEffects: Disposer[] = [];
+  private readonly themeOwnerToken = Symbol("web-theme-session");
+  private themesApplied = false;
   private admissionOpen = true;
   private closing = false;
   private closed = false;
@@ -254,14 +264,33 @@ class BrowserCatalogSession implements WebHostSession {
     return close;
   }
 
-  close(): void {
+  applyThemes(): void {
+    this.requireOpen();
+    activeThemeOwner = this.themeOwnerToken;
+    this.themesApplied = true;
+    setExternalThemeFamilies(this.registeredThemes.map((item) => item.family), { settled: true });
+  }
+
+  private syncThemes(): void {
+    if (!this.themesApplied || activeThemeOwner !== this.themeOwnerToken) return;
+    setExternalThemeFamilies(this.registeredThemes.map((item) => item.family), { settled: true });
+  }
+
+  close(options: { keepThemes?: boolean } = {}): void {
     if (this.closed || this.closing) return;
     this.closing = true;
     this.admissionOpen = false;
+    this.themesApplied = false;
     disposeReverse(this.renderEffects);
     for (const activation of [...this.activations].reverse()) {
       activation.disposed = true;
       disposeReverse(activation.effects);
+    }
+    this.registeredThemes.length = 0;
+    if (activeThemeOwner === this.themeOwnerToken && !options.keepThemes) {
+      activeThemeOwner = null;
+      // 页面卸载（pagehide）关闭会话不是卸载插件，不改写或删除首屏缓存（避免旧标签页清掉新标签页缓存）。
+      setExternalThemeFamilies([], { settled: false, preserveSplash: true });
     }
     this.injections.length = 0;
     this.mounts.clear();
@@ -315,6 +344,9 @@ class BrowserCatalogSession implements WebHostSession {
         get assistantName() { return branding.current; },
         subscribe: (listener) => this.ownEffect(owner, branding.subscribe(listener)),
       },
+      themes: {
+        register: (family) => this.registerTheme(owner, family),
+      },
       data: {
         resource: (key, load, options) => {
           if (owner.disposed) throw new Error("web module is disposed");
@@ -341,6 +373,29 @@ class BrowserCatalogSession implements WebHostSession {
         onReveal: (listener) => this.ownEffect(owner, this.navigation.onReveal(listener)),
       },
     };
+  }
+
+  private registerTheme(owner: ModuleActivation, raw: ThemeFamilyRegistration): Disposer {
+    this.requireOpen();
+    if (owner.disposed) throw new Error("web module is disposed");
+    const family = validateThemeFamilyRegistration(raw);
+    const conflict = this.registeredThemes.some((entry) =>
+      entry.family.id === family.id
+      || entry.family.light.id === family.light.id
+      || entry.family.dark.id === family.light.id
+      || entry.family.light.id === family.dark.id
+      || entry.family.dark.id === family.dark.id,
+    );
+    if (conflict) throw new Error(`主题配色冲突，重复注册: ${family.id}`);
+    const record = { owner, family };
+    this.registeredThemes.push(record);
+    const disposer = this.ownEffect(owner, () => {
+      const index = this.registeredThemes.indexOf(record);
+      if (index >= 0) this.registeredThemes.splice(index, 1);
+      this.syncThemes();
+    });
+    this.syncThemes();
+    return disposer;
   }
 
   // 模块登记的守卫与监听随模块注销一起撤掉；模块自己先撤也只执行一次。
@@ -744,12 +799,15 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
       let alreadyReloaded = false;
       try { alreadyReloaded = sessionStorage.getItem(reloadKey) === marker; } catch { /* ignore */ }
       if (!alreadyReloaded) {
-        try { sessionStorage.setItem(reloadKey, marker); } catch { /* ignore */ }
-        // 热更新期间走导航守卫（如新手引导未完成时延后刷新）；首次启动无守卫时直接刷新。
-        if (!applyBranding) {
-          void navigation.request("catalog", () => window.location.reload());
-        } else {
+        const triggerReload = (): void => {
+          try { sessionStorage.setItem(reloadKey, marker); } catch { /* ignore */ }
           window.location.reload();
+        };
+        // 热更新期间走导航守卫（如新手引导未完成时延后刷新）；仅获准真正刷新时再落盘 marker。
+        if (!applyBranding) {
+          void navigation.request("catalog", triggerReload);
+        } else {
+          triggerReload();
         }
         throw new Error("宿主前端版本已更新，正在刷新页面");
       }
@@ -773,6 +831,7 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
   let session: BrowserCatalogSession;
   try { session = await open(true); }
   finally { for (const link of preloads) link.remove(); }
+  session.applyThemes();
   session.renderRoot(host);
   host.dataset.akashicCatalog = session.bootstrap.catalogId;
   let closed = false;
@@ -822,7 +881,8 @@ export async function startWebHost(host: HTMLElement): Promise<WebHostSession> {
         if (!available) { window.setTimeout(() => void check(), 0); return; }
         applied = true;
         branding.set(next.bootstrap.assistantName);
-        session.close(); session = next;
+        session.close({ keepThemes: true }); session = next;
+        session.applyThemes();
         session.renderRoot(host);
         host.dataset.akashicCatalog = session.bootstrap.catalogId;
         clearFastPoll(); notice.remove();
