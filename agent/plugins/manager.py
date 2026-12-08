@@ -1251,6 +1251,14 @@ class PluginManager:
         return await self._run_operation(lambda: self._reconcile_changed(plugin_ids), label="重新加载插件")
 
 
+    async def reconcile_observed(self, plugin_ids: frozenset[str] | None) -> list[dict[str, object]]:
+        """磁盘观察不是管理命令：让出操作槽，只推迟排空闭包中的输入。"""
+        if self._admission.locked() or (self._operation is not None and not self._operation.task.done()):
+            raise OperationBusyError("插件操作进行中，稍后重扫")
+        return await self._run_operation(
+            lambda: self._reconcile_changed(plugin_ids, defer_blocked=True), label="重新加载插件",
+        )
+
     def read_config_input(self, plugin_id: str) -> dict[str, object]:
         generation = self._active_generations[plugin_id]
         return {"input_ref": generation.input_ref, "config_revision": generation.config_revision}
@@ -1674,16 +1682,23 @@ class PluginManager:
             f"{source.plugin_name}@{source.marketplace}" for source in self._distribution.sources)
 
     async def _reconcile_changed(
-        self, plugin_ids: frozenset[str] | None = None,
+        self, plugin_ids: frozenset[str] | None = None, *, defer_blocked: bool = False,
     ) -> list[dict[str, object]]:
         """Reconcile changed inputs in the one formal Root and owner map."""
         if self._live_root is None:
             raise RuntimeError("local Loader 尚未建立 live Root；已知宿主迁移缺口阻止更新")
         # 残留排空只挡住它的依赖闭包：点名闭包内的插件直接拒绝，全量调和跳过它们。
         blocked = self._drain_blocked_plugins()
-        if plugin_ids is not None and (busy := sorted(plugin_ids & blocked.keys())):
+        if not defer_blocked and plugin_ids is not None and (busy := sorted(plugin_ids & blocked.keys())):
             raise OperationBusyError(self._drain_busy_text(busy[0], blocked[busy[0]]))
         results: list[dict[str, object]] = []
+        if defer_blocked and plugin_ids is not None:
+            for plugin_id in sorted(plugin_ids & blocked.keys()):
+                if (skipped := self._drain_skip(plugin_id, self._selection.read())) is not None:
+                    results.append(skipped)
+            plugin_ids = plugin_ids.difference(blocked)
+            if not plugin_ids:
+                return results
         discovered_mods, _failures = self._discover_modules(
             record_source_failures=True,
         )
