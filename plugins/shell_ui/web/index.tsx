@@ -8,6 +8,7 @@ import { SystemVersion } from "./system-version";
 import { registerAppearance } from "./appearance";
 import { FIRST_INSTALL_ROUTE, mountFirstInstall } from "./first-install";
 import { holdWhileInstalling } from "./install-hold";
+import { playSpaceCubeTransition } from "./space-transition";
 import type {
   WebEntry,
   WebHostContextV1,
@@ -19,12 +20,19 @@ import type {
   ShellRailAction,
   ShellSettingsPlugin,
   ShellSettingsSection,
+  ShellSpaceItem,
+  ShellSpacesControl,
+  ShellSpacesSnapshot,
+  ShellSpaceStatus,
+  ShellSpaceTransitionGeometry,
 } from "@akashic/shell-ui-v1";
 
 type ShellPage = WebEntry & {
   label: string;
   route: string;
   iconSvg: string;
+  presentation?: "band" | "space";
+  subscribeStatus?: (listener: (status: ShellSpaceStatus) => void) => WebUiDisposer;
 };
 
 const PAGES_MOUNT = "shell.pages.v1";
@@ -201,6 +209,12 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | undefined>(requestedTarget);
   const [activeId, setActiveId] = useState(() => (requestedTarget ? defaultPage : pageFromLocation(bandEntries, defaultPage))?.id ?? "");
   const pageHosts = useRef(new Map<string, HTMLElement>());
+  const viewStackRef = useRef<HTMLDivElement>(null);
+  const spaceStatusesRef = useRef(new Map<string, ShellSpaceStatus>());
+  const spaceListenersRef = useRef(new Set<() => void>());
+  const spacesSnapshotRef = useRef<ShellSpacesSnapshot>({ activeId: "", items: [] });
+  const pendingCubeRef = useRef<{ fromId: string; toId: string; geometry?: ShellSpaceTransitionGeometry } | null>(null);
+  const prevActiveIdRef = useRef(activeId);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const settingsContent = useRef<HTMLDivElement>(null);
   const settingsTabsRef = useRef<HTMLDivElement>(null);
@@ -308,9 +322,14 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
   const versionKept = useRef(false);
   if (versionVisible) versionKept.current = true;
 
-  const openPage = useCallback((entry: ShellPage): void => {
+  const openPage = useCallback((entry: ShellPage, geometry?: ShellSpaceTransitionGeometry): void => {
     if (entry.id === activeId) { setWithdrawn(false); setSettingsOpen(false); return; }
     const go = () => {
+      if (geometry || entry.presentation === "space") {
+        pendingCubeRef.current = { fromId: activeId, toId: entry.id, geometry };
+      } else {
+        pendingCubeRef.current = null;
+      }
       focusAfterNavigation.current = true;
       setActiveId(entry.id); setWithdrawn(false); setSettingsOpen(false);
       const base = `${window.location.pathname}${window.location.search}`;
@@ -318,6 +337,80 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
     };
     navigation.request("page", go);
   }, [activeId, navigation]);
+
+  // 参与顶部 3×5 + 1×1 空间切换的页面：默认主页面（defaultPage）以及显式声明 presentation="space" 的扩展页。
+  const spaceEntries = useMemo(() => {
+    const hasSpaceExt = bandEntries.some((entry) => entry.presentation === "space");
+    if (!hasSpaceExt) return [] as ShellPage[];
+    const defaultId = defaultPage?.id;
+    return bandEntries.filter((entry) => entry.presentation === "space" || (defaultId !== undefined && entry.id === defaultId));
+  }, [bandEntries, defaultPage]);
+
+  const buildSpacesSnapshot = useCallback((currentId: string): ShellSpacesSnapshot => ({
+    activeId: currentId,
+    items: spaceEntries.map((entry): ShellSpaceItem => {
+      const status = spaceStatusesRef.current.get(entry.id);
+      return {
+        id: entry.id,
+        label: entry.label,
+        route: entry.route,
+        iconSvg: entry.iconSvg,
+        ...(status?.alert ? { alert: true } : {}),
+        ...(status?.live ? { live: true } : {}),
+        ...(status?.summary ? { summary: status.summary } : {}),
+      };
+    }),
+  }), [spaceEntries]);
+
+  const emitSpaces = useCallback((nextId: string) => {
+    spacesSnapshotRef.current = buildSpacesSnapshot(nextId);
+    for (const listener of spaceListenersRef.current) listener();
+  }, [buildSpacesSnapshot]);
+
+  const openPageRef = useRef(openPage);
+  openPageRef.current = openPage;
+  const spaceEntriesRef = useRef(spaceEntries);
+  spaceEntriesRef.current = spaceEntries;
+
+  // 稳定空间控制句柄：引用永不变化，防止页面切面时因 props 变化而卸载重建。
+  const spacesControl = useMemo<ShellSpacesControl>(() => ({
+    snapshot: () => spacesSnapshotRef.current,
+    subscribe(listener) {
+      spaceListenersRef.current.add(listener);
+      return () => { spaceListenersRef.current.delete(listener); };
+    },
+    activate(id, geometry) {
+      const target = spaceEntriesRef.current.find((entry) => entry.id === id);
+      if (target) openPageRef.current(target, geometry);
+    },
+  }), []);
+
+  useLayoutEffect(() => {
+    emitSpaces(activeId);
+  }, [activeId, emitSpaces]);
+
+  useEffect(() => {
+    const validIds = new Set(spaceEntries.filter((entry) => entry.subscribeStatus).map((entry) => entry.id));
+    let pruned = false;
+    for (const id of [...spaceStatusesRef.current.keys()]) {
+      if (!validIds.has(id)) {
+        spaceStatusesRef.current.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned) emitSpaces(prevActiveIdRef.current);
+    const disposers: WebUiDisposer[] = [];
+    for (const entry of spaceEntries) {
+      if (!entry.subscribeStatus) continue;
+      disposers.push(entry.subscribeStatus((status) => {
+        spaceStatusesRef.current.set(entry.id, status ?? {});
+        emitSpaces(prevActiveIdRef.current);
+      }));
+    }
+    return () => {
+      for (const dispose of disposers.reverse()) dispose();
+    };
+  }, [spaceEntries, emitSpaces]);
 
   // 设置页不再整页切换:功能设置是对话框内的双栏工作区,左栏分节导航,右栏就地渲染。
   // 打开、换节、关闭都先经 宿主导航守卫(ctx.navigation),当前分节里未保存的表单可以拦截并走自己的确认。
@@ -513,18 +606,44 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
     const disposers: WebUiDisposer[] = [];
     for (const entry of bandEntries) {
       const target = pageHosts.current.get(entry.id);
-      if (target) disposers.push(pages.render(entry.id, target, { pages, railActions: railActionEntries }));
+      if (target) disposers.push(pages.render(entry.id, target, { pages, railActions: railActionEntries, spaces: spacesControl }));
     }
     return () => {
       for (const dispose of disposers.reverse()) dispose();
     };
-  }, [bandEntries, pages, railActionEntries]);
+  }, [bandEntries, pages, railActionEntries, spacesControl]);
 
-  // 页面切换的进入感：150ms 淡入并上浮 4px。插件样式不得声明全局 @keyframes，
-  // 用 WAAPI 表达；时长与曲线仍读 motion token，reduced-motion 下 token 归零即瞬时。
+  // 页面切换：空间面走 120Hz 立方体翻转 + 3×5⇄1×1 FLIP 共享元素形变；普通页沿用 150ms 4px 轻浮淡入。
   useLayoutEffect(() => {
+    const prevId = prevActiveIdRef.current;
+    prevActiveIdRef.current = activeId;
+    const pending = pendingCubeRef.current;
+    pendingCubeRef.current = null;
+
+    const stack = viewStackRef.current;
     const target = activeId ? pageHosts.current.get(activeId) : undefined;
     if (!target) return;
+
+    if (prevId && prevId !== activeId && stack) {
+      const fromIndex = spaceEntries.findIndex((entry) => entry.id === prevId);
+      const toIndex = spaceEntries.findIndex((entry) => entry.id === activeId);
+      const fromView = pageHosts.current.get(prevId);
+      const snap = spacesSnapshotRef.current;
+      const fromSpace = snap.items[fromIndex];
+      const toSpace = snap.items[toIndex];
+      if (fromIndex >= 0 && toIndex >= 0 && fromView && fromSpace && toSpace) {
+        return playSpaceCubeTransition({
+          stack,
+          fromView,
+          toView: target,
+          fromSpace,
+          toSpace,
+          direction: toIndex > fromIndex ? 1 : -1,
+          geometry: pending?.toId === activeId ? pending.geometry : undefined,
+        });
+      }
+    }
+
     const styles = getComputedStyle(target);
     const duration = cssDurationMs(styles.getPropertyValue("--ak-sys-duration-short"));
     const easing = styles.getPropertyValue("--ak-sys-motion-standard").trim();
@@ -534,7 +653,7 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
       { duration, easing: easing || "ease-out" },
     );
     return () => animation.cancel();
-  }, [activeId]);
+  }, [activeId, spaceEntries]);
 
   useEffect(() => {
     const syncLocation = (): void => {
@@ -576,8 +695,12 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
     buttons[next].focus();
   };
 
-  // 只有一个页面时没有可去的地方：顶栏整条不渲染，页面占满视口；设置入口由底栏动作与 Ctrl/Cmd+, 承担。
-  const showBand = bandEntries.length > 1;
+  // 只有一个页面、或其余页面全走侧栏 3×5+1×1 空间切换时：顶栏整条不渲染，页面占满视口。
+  const bandNavEntries = useMemo(
+    () => bandEntries.filter((entry) => entry.presentation !== "space"),
+    [bandEntries],
+  );
+  const showBand = bandNavEntries.length > 1;
   return <div className={`unified-shell${showBand ? " has-band" : ""}`}>
     {withdrawn && <div role="status" className="config-hint">
       <span>所选页面暂不可用，已自动切换至默认页面。可在功能设置中查看已安装功能。</span>
@@ -596,7 +719,7 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
         onKeyDown={onBandKeyDown}
       >
         <div className="product-band__track" ref={bandTrack}>
-          {bandEntries.map((entry) => <button
+          {bandNavEntries.map((entry) => <button
             key={entry.id}
             type="button"
             data-band-item=""
@@ -708,7 +831,7 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
         </div>
       </div>
     </dialog>
-    <div className="shell-view-stack">
+    <div className="shell-view-stack" ref={viewStackRef}>
       {bandEntries.map((entry) => <section
         key={entry.id}
         ref={(node) => {
@@ -805,6 +928,8 @@ function checkPages(entries: readonly WebEntry[]): ShellPage[] {
       || typeof entry.route !== "string"
       || typeof entry.iconSvg !== "string"
       || !entry.iconSvg.startsWith("<svg")
+      || (entry.presentation !== undefined && entry.presentation !== "band" && entry.presentation !== "space")
+      || (entry.subscribeStatus !== undefined && typeof entry.subscribeStatus !== "function")
     ) {
       throw new Error(`Shell 页面合同无效: ${entry.id}`);
     }

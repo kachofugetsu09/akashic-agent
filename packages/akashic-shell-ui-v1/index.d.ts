@@ -72,3 +72,52 @@ export interface ShellSettingsRenderProps {
   /** 关闭整个设置工作区；未保存草稿的守卫与 Shell 自己的关闭按钮一致。 */
   close?: () => void;
 }
+
+/** 空间页向宿主上报的轻量状态：只在有提醒或活跃时点亮 1×1 格角标，常态保持安静。 */
+export interface ShellSpaceStatus {
+  alert?: boolean;
+  live?: boolean;
+  summary?: string;
+}
+
+/** 空间目录里的单条可序列化投影：页面用它在侧栏顶部渲染 1×1 切换格。 */
+export interface ShellSpaceItem {
+  readonly id: string;
+  readonly label: string;
+  readonly route: string;
+  readonly iconSvg: string;
+  readonly alert?: boolean;
+  readonly live?: boolean;
+  readonly summary?: string;
+}
+
+/** 视口坐标矩形，用于触发 3×5 ⇄ 1×1 共享元素 FLIP 形变。 */
+export interface ShellSpaceRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface ShellSpaceTransitionGeometry {
+  readonly heroRect?: ShellSpaceRect;
+  readonly tileRect?: ShellSpaceRect;
+}
+
+export interface ShellSpacesSnapshot {
+  readonly activeId: string;
+  readonly items: readonly ShellSpaceItem[];
+}
+
+/** Shell 下发给页面的稳定空间控制句柄；页面订阅快照而不因切页重挂载。 */
+export interface ShellSpacesControl {
+  snapshot(): ShellSpacesSnapshot;
+  subscribe(listener: () => void): WebUiDisposer;
+  activate(id: string, geometry?: ShellSpaceTransitionGeometry): void;
+}
+
+export interface ShellPageRenderProps {
+  pages: WebMountView;
+  railActions: readonly ShellRailAction[];
+  spaces: ShellSpacesControl;
+}

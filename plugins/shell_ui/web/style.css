@@ -112,6 +112,72 @@
     overscroll-behavior: contain;
   }
 
+  /* 空间页 90° 立方体翻转舞台与 3×5⇄1×1 FLIP 共享元素层（纯合成线程 transform/opacity）。 */
+  .shell-view-stack.is-cube-turning {
+    perspective: 2400px;
+    perspective-origin: 50% 50%;
+    background: var(--ak-paper-sheet);
+  }
+
+  .shell-view.is-cube-leaving,
+  .shell-view.is-cube-entering {
+    display: block;
+    position: absolute;
+    inset: 0;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    overflow: hidden;
+    will-change: transform, opacity;
+  }
+
+  .shell-view.is-cube-leaving { z-index: 1; pointer-events: none; }
+  .shell-view.is-cube-entering { z-index: 2; }
+
+  .shell-space-morph-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .shell-space-morph-shell {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border-radius: var(--ak-radius-md);
+    border: 1px solid var(--ak-rule-default);
+    background: var(--ak-paper-raised);
+    box-shadow: var(--ak-elevation-float);
+    transform-origin: top left;
+    will-change: transform, opacity;
+  }
+
+  .shell-space-morph-shell.is-growing {
+    background: var(--ak-paper-editing);
+  }
+
+  .shell-space-morph-icon {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border-radius: var(--ak-radius-sm);
+    border: 1px solid var(--ak-rule-subtle);
+    background: var(--ak-paper-editing);
+    color: var(--ak-ink-primary);
+    transform-origin: center center;
+    will-change: transform, opacity;
+  }
+
+  .shell-space-morph-icon svg {
+    width: 17px;
+    height: 17px;
+  }
+
   /* 功能设置：居中面板，左栏分节导航与右栏内容同一张纸，不另铺底色；
      右上角图标关闭，内容区独立滚动。布局与使用方式对齐 DSH 设置面板。
      窄屏改为整屏两级页面：先选分节，再进内容。 */
