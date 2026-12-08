@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
+from agent.plugins._operation import OperationBusyError
 from agent.plugins.artifacts import ARTIFACTS_DIR
 from agent.plugins.fs_watch import InotifyTreeWatcher
 from agent.plugins.input_preparation import SOURCE_EXCLUDED_NAMES
@@ -134,7 +135,7 @@ class PluginWatcher:
                     failed_revision = None
                     failed_attempts = 0
                     blocked_revision = None
-                changed = forced or current_revision != revision
+                changed = bool(pending_ids) or forced or current_revision != revision
                 changed_ids = frozenset(
                     plugin_id for plugin_id in current_revision.keys() | revision.keys()
                     if current_revision.get(plugin_id) != revision.get(plugin_id)
@@ -150,12 +151,16 @@ class PluginWatcher:
                         failed_revision = current_revision
                         failed_attempts = 0
                         blocked_revision = None
-                    failed_attempts += 1
                     try:
-                        results = await self._manager.reconcile_changed(
+                        results = await self._manager.reconcile_observed(
                             plugin_ids=None if full_pending else changed_ids,
                         )
+                    except OperationBusyError:
+                        pending_ids = changed_ids
+                        self._forced = True
+                        continue
                     except Exception:
+                        failed_attempts += 1
                         pending_ids = changed_ids
                         logger.exception("插件热重载失败")
                         if failed_attempts >= _MAX_RECONCILE_ATTEMPTS:
@@ -177,16 +182,21 @@ class PluginWatcher:
                             result.get("publication_state") == "disabled"
                             for result in results
                         )
+                        deferred = frozenset(
+                            str(result["plugin_id"]) for result in results
+                            if result.get("publication_state") == "draining"
+                        )
                         if needs_confirmation:
                             pending_ids = changed_ids
                             self._confirmation_pending = True
                             self._forced = True
                         else:
                             self._confirmation_pending = False
-                            pending_ids = frozenset()
+                            pending_ids = deferred
                             full_pending = False
                         revision = current_revision
-                        self._notification_pending = self._after_reconcile is not None
+                        if not deferred or any(r.get("publication_state") != "draining" for r in results):
+                            self._notification_pending = self._after_reconcile is not None
                         failed_revision = None
                         failed_attempts = 0
                         blocked_revision = None
