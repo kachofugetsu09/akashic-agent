@@ -48,7 +48,9 @@ export function observeChatLayout(frame: HTMLElement): () => void {
   const shortCoarse = window.matchMedia(SHORT_COARSE);
   const touch = window.matchMedia(TOUCH);
   const apply = () => {
-    const width = frame.getBoundingClientRect().width;
+    // 隐藏态（如切到其他空间页）或 3D 旋转瞬间不要按 0 宽把桌面侧栏塌成窄屏；clientWidth 读取真实布局宽不受 transform 投影影响。
+    const width = frame.clientWidth;
+    if (width <= 0) return;
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const tokens = MAX_WIDTHS.filter(([, px]) => width <= px(rem)).map(([token]) => token).join(" ");
     if (frame.dataset.chatWidth !== tokens) frame.dataset.chatWidth = tokens;

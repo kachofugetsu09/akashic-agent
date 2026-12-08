@@ -5,6 +5,7 @@ import type { WorkbenchIntentStatus } from "./shell-workbench";
 export interface ChatHostLink {
   activateRailAction(id: string): void;
   activateHeaderAction(id: string): void;
+  activateSpace?(id: string, geometry?: unknown): void;
   reportSession(sessionId: string | null): void;
   reportOverlay(open: boolean): void;
   requestIntent(name: string, session: string, payload: unknown): Promise<WorkbenchIntentStatus>;
@@ -15,6 +16,7 @@ export interface ChatHandle {
   setRailActions(actions: unknown): void;
   setHeaderActions(actions: unknown): void;
   setWorkbenchIntents(names: unknown): void;
+  setSpaces?(snapshot: unknown): void;
   setAssistantName?(name: unknown): void;
   quote(quote: unknown): void;
   shown(): void;

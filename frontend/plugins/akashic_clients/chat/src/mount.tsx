@@ -11,6 +11,7 @@ import { DesktopChatApp } from "./desktop-chat-app";
 import { warmMessageRenderer } from "./message-view";
 import { notifyShown } from "./plugin-ui-runtime";
 import { setShellRailActions } from "./shell-rail-actions";
+import { setShellSpaces } from "./shell-spaces";
 import { receiveWorkbenchQuote, setWorkbenchIntents } from "./shell-workbench";
 import { setPageBuild } from "./use-desktop-chat-controller";
 import { WebUiErrorBoundary } from "./webui-error-boundary";
@@ -43,6 +44,7 @@ function chatHandle(frame: HTMLElement): ChatHandle {
     setRailActions: setShellRailActions,
     setHeaderActions,
     setWorkbenchIntents,
+    setSpaces: setShellSpaces,
     setAssistantName,
     quote(quote) {
       if (typeof quote === "object" && quote !== null) receiveWorkbenchQuote(quote as Record<string, unknown>);
@@ -83,6 +85,7 @@ export function mountChat(host: HTMLElement, link: ChatHostLink): MountedChat {
     handle.setRailActions([]);
     handle.setHeaderActions([]);
     handle.setWorkbenchIntents([]);
+    handle.setSpaces?.(null);
   };
   clearProjection();
   // 4. 渲染应用。

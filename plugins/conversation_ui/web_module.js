@@ -62,16 +62,18 @@ function recordWidthSample(samples, width, at, t = SNAP_TUNING) {
 }
 
 // 聊天由 Host SDK 挂进同一文档（ADR 0126）。聊天发来的事件经 hooks 转给工作台，没有工作台时取默认值。
-function connectChat(chatHost, railActions, initialAssistantName) {
+function connectChat(chatHost, railActions, initialAssistantName, spaces) {
   const hooks = { session() {}, overlay() {}, headerAction() {}, intent: async () => "unhandled" };
   const handle = mountChat(chatHost, {
     activateRailAction: (id) => railActions.find((entry) => entry.id === id)?.onActivate(),
     activateHeaderAction: (id) => hooks.headerAction(id),
+    activateSpace: (id, geometry) => spaces?.activate?.(id, geometry),
     reportSession: (sessionId) => hooks.session(sessionId),
     reportOverlay: (open) => hooks.overlay(open),
     requestIntent: (name, session, payload) => hooks.intent(name, session, payload),
   });
   handle.setRailActions(railActions.map(({ id, order, label, iconSvg }) => ({ id, order, label, iconSvg })));
+  if (spaces?.snapshot) handle.setSpaces?.(spaces.snapshot());
   if (typeof initialAssistantName === "string" && initialAssistantName) {
     handle.setAssistantName?.(initialAssistantName);
   }
@@ -1582,7 +1584,11 @@ function renderConversation(ctx, host, view, props) {
   const chatHost = element("div", "conversation-page-chat");
   root.appendChild(chatHost);
   host.replaceChildren(root);
-  const chat = connectChat(chatHost, railActions, ctx.branding?.assistantName);
+  const spaces = props?.spaces;
+  const chat = connectChat(chatHost, railActions, ctx.branding?.assistantName, spaces);
+  const stopSpaces = spaces?.subscribe
+    ? spaces.subscribe(() => chat.handle.setSpaces?.(spaces.snapshot()))
+    : () => {};
   const stopBranding = ctx.branding?.subscribe
     ? ctx.branding.subscribe(() => chat.handle.setAssistantName?.(ctx.branding.assistantName))
     : () => {};
@@ -1597,6 +1603,7 @@ function renderConversation(ctx, host, view, props) {
   const stopReveal = ctx.navigation.onReveal(settingsClosed);
   workbench?.start();
   return () => {
+    stopSpaces();
     stopBranding();
     stopReveal();
     visibility.disconnect();
