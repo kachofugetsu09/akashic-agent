@@ -125,7 +125,7 @@ export function IdentityDestinationRow({ destination, mark, status, updatedAt, a
       <strong>{destination.label}</strong>
       {statusNode}
     </span>
-    {preview ? <span className="destination-row__preview">{preview}</span> : null}
+    <span className="destination-row__preview" aria-hidden={!preview || undefined}>{preview || "\u00a0"}</span>
   </span>;
   const leading = destinationView?.renderLeading ? (
     <SafePluginBoundary key={`${viewOwnerKey ?? "dest"}-lead`} fallback={defaultLeading}>

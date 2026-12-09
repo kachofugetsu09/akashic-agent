@@ -52,38 +52,69 @@ function createShadeLayer(): HTMLDivElement {
   return shade;
 }
 
+const CLONE_STYLE_PROPS: readonly string[] = [
+  "display", "position", "box-sizing",
+  "flex", "flex-direction", "flex-wrap", "align-items", "justify-content", "align-content", "place-items", "gap", "row-gap", "column-gap",
+  "grid-template-columns", "grid-template-rows",
+  "width", "height", "min-width", "min-height", "max-width", "max-height",
+  "padding", "margin", "border", "border-radius",
+  "background-color", "background-image", "background-size", "background-position", "background-repeat",
+  "color", "opacity", "visibility",
+  "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-align",
+  "white-space", "overflow", "text-overflow",
+  "mask-image", "-webkit-mask-image", "mask-size", "-webkit-mask-size",
+  "mask-repeat", "-webkit-mask-repeat", "mask-position", "-webkit-mask-position",
+];
+
+function inlineComputedSubtree(source: Element, clone: Element): void {
+  if (source instanceof HTMLElement && clone instanceof HTMLElement) {
+    const cs = getComputedStyle(source);
+    for (const prop of CLONE_STYLE_PROPS) {
+      const val = cs.getPropertyValue(prop);
+      if (val) clone.style.setProperty(prop, val);
+    }
+    clone.style.pointerEvents = "none";
+    if (
+      clone.classList.contains("herdr-brand-refresh")
+      || clone.classList.contains("navigation-menu-trigger")
+    ) {
+      clone.style.visibility = "hidden";
+    }
+  } else if (source instanceof SVGElement && clone instanceof SVGElement) {
+    const cs = getComputedStyle(source);
+    clone.style.width = cs.width;
+    clone.style.height = cs.height;
+    clone.style.color = cs.color;
+    clone.style.flex = cs.flex;
+  }
+  const srcChildren = source.children;
+  const dstChildren = clone.children;
+  const count = Math.min(srcChildren.length, dstChildren.length);
+  for (let i = 0; i < count; i += 1) {
+    inlineComputedSubtree(srcChildren[i], dstChildren[i]);
+  }
+}
+
 function cloneHeroNode(source: HTMLElement, width: number, height: number, extraClass = ""): HTMLDivElement {
   const wrapper = document.createElement("div");
   wrapper.className = `shell-space-morph-shell${extraClass ? ` ${extraClass}` : ""}`;
   wrapper.style.width = `${width}px`;
   wrapper.style.height = `${height}px`;
-  // 保留源插件的 [data-akashic-style] 作用域属性，确保克隆顶卡内所有子元素（头像/标题/副标题）100% 命中原样式、零跳变！
+  // 保留源插件的 [data-akashic-style] 或 .akashic-chat 作用域，并递归固化计算样式，
+  // 确保脱离原侧栏祖先（如 :where(.akashic-chat)）后头像/遮罩/双行排版仍 100% 像素一致、零跳变！
   const styleHost = source.closest<HTMLElement>("[data-akashic-style]");
   const styleScope = styleHost?.getAttribute("data-akashic-style");
   if (styleScope) wrapper.setAttribute("data-akashic-style", styleScope);
+  if (source.closest(".akashic-chat")) wrapper.classList.add("akashic-chat");
   const clone = source.cloneNode(true);
   if (clone instanceof HTMLElement) {
     clone.classList.remove("is-space-morph-hidden");
     clone.removeAttribute("id");
+    for (const el of clone.querySelectorAll("[id]")) el.removeAttribute("id");
+    inlineComputedSubtree(source, clone);
     clone.style.width = "100%";
     clone.style.height = "100%";
     clone.style.margin = "0";
-    clone.style.pointerEvents = "none";
-    for (const el of clone.querySelectorAll("[id]")) el.removeAttribute("id");
-    for (const btn of clone.querySelectorAll(".herdr-brand-refresh")) {
-      if (btn instanceof HTMLElement) btn.style.visibility = "hidden";
-    }
-    const cs = getComputedStyle(source);
-    wrapper.style.fontFamily = cs.fontFamily;
-    wrapper.style.fontSize = cs.fontSize;
-    wrapper.style.lineHeight = cs.lineHeight;
-    wrapper.style.color = cs.color;
-    // 复制原有边框与圆角，防止 520ms 结束时出现卡片背景/边框跳变
-    clone.style.border = cs.border;
-    clone.style.borderRadius = cs.borderRadius;
-    clone.style.background = cs.backgroundColor;
-    clone.style.padding = cs.padding;
-    clone.style.boxSizing = "border-box";
     wrapper.append(clone);
   }
   return wrapper;
