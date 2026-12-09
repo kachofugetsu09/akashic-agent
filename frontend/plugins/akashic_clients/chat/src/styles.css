@@ -311,6 +311,11 @@ input {
   padding-inline-start: 10px;
 }
 
+.chat-sidebar__toolbar:has(.chat-space-dock) .chat-sidebar__brand-row {
+  border: 1px solid var(--ak-rule-subtle);
+  border-radius: var(--ak-radius-md);
+}
+
 .chat-sidebar__brand {
   display: inline-flex;
   min-width: 0;

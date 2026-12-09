@@ -58,7 +58,7 @@ const PASTE_AS_FILE_BYTES = 4096;
 
 export const DesktopComposer = memo(function DesktopComposer({
   chatReady, canSend, sendProblem, draftKey, autoFocus = false, fresh = false, status, stopPending, replyTarget,
-  onCancelReply, onSend, onSteer, onStop, scope, ref,
+  onCancelReply, onSend, onSteer, onStop, scope, standalone = false, attachmentAccept, ref,
 }: {
   chatReady: boolean;
   canSend: boolean;
@@ -76,10 +76,13 @@ export const DesktopComposer = memo(function DesktopComposer({
   onSend: (text: string, files: ComposerFile[], parts?: readonly ComposerInputPart[]) => Promise<string | undefined>;
   /** 生成中发出的纯文字：不打断本轮，下一步交给模型。 */
   /** 返回 false 表示服务端此刻不接纳插话（回合已结束或是后台回调），改走普通发送。 */
-  onSteer: (text: string) => Promise<boolean>;
+  onSteer?: (text: string) => Promise<boolean>;
   onStop: () => void;
   /** 新会话空态的「项目」选择：排在工具位最前、模型之前；发出首条消息后由标题行显示归属。 */
   scope?: ReactNode;
+  /** 外部对话仍用同一编辑器，不挂载原生模型、会话引用与指令目录。 */
+  standalone?: boolean;
+  attachmentAccept?: string;
   ref?: Ref<ComposerApi>;
 }) {
   // 标签页文本草稿是展示状态，既不上传，也不创建 Message。
@@ -196,7 +199,7 @@ export const DesktopComposer = memo(function DesktopComposer({
     setInput(next);
     syncExpanded(textareaRef.current, next);
   }, [setInput, syncExpanded]);
-  const mention = useComposerSuggest({ value: input, scope: draftKey, textareaRef, setValue: writeMention });
+  const mention = useComposerSuggest({ value: input, scope: draftKey, textareaRef, setValue: writeMention, enabled: !standalone });
   const syncMention = mention.sync;
   const onInputChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
@@ -206,12 +209,12 @@ export const DesktopComposer = memo(function DesktopComposer({
   }, [setInput, syncExpanded, syncMention]);
   const generating = isGeneratingChatStatus(status);
   // 布局阶段先写入，工具位插件在随后的失效回调里读到的就是新状态。
-  useLayoutEffect(() => { setComposerBusy(generating); }, [generating]);
+  useLayoutEffect(() => { if (!standalone) setComposerBusy(generating); }, [generating, standalone]);
   // 生成中只有纯文字能插进本轮；附件、回复引用与会话/文档引用都要等本轮结束。
   const references = useComposerReferences(draftKey);
   const quotes = useComposerQuotes(draftKey);
-  const referenceDragActive = useReferenceDrop(cardRef, draftKey, chatReady);
-  const steerable = generating && !hasAttachments && !replyTarget && references.length === 0 && quotes.length === 0;
+  const referenceDragActive = useReferenceDrop(cardRef, draftKey, chatReady && !standalone);
+  const steerable = Boolean(onSteer) && generating && !hasAttachments && !replyTarget && references.length === 0 && quotes.length === 0;
   const submit = useCallback(async (text: string, files: ComposerFile[]) => {
     if (!canSend) throw new Error(sendProblem || "聊天服务暂不可用，请稍后重试。");
     const wasExpanded = expanded;
@@ -223,7 +226,7 @@ export const DesktopComposer = memo(function DesktopComposer({
     const finalText = formatQuotesForMessage(sentQuotes, text);
     const parts = referenceParts(sentReferences);
     try {
-      if (steerable && !files.length && await onSteer(finalText)) return undefined;
+      if (steerable && !files.length && await onSteer?.(finalText)) return undefined;
       const sessionId = await onSend(finalText, files, parts);
       // 引用属于这条已发出的消息；失败时保留，用户还能改一改再发。
       if (parts.length > 0) notifyReferencesSent(draftKey, sentReferences);
@@ -314,6 +317,7 @@ export const DesktopComposer = memo(function DesktopComposer({
       ref={cardRef}
       className={`composer ${shellExpanded ? "is-expanded" : "is-compact"} ${input.trim() || replyTarget ? "has-text" : "empty"}${resting ? " is-resting" : ""}${fileDragActive ? " is-drop-target" : ""}${referenceDragActive ? " is-reference-target" : ""}`}
       multiple
+      accept={attachmentAccept}
       attachmentKey={draftKey}
       maxFileSize={MAX_ATTACHMENT_MB * 1024 * 1024}
       maxFiles={MAX_ATTACHMENTS}
@@ -342,7 +346,7 @@ export const DesktopComposer = memo(function DesktopComposer({
       onKeyDown={() => setEngaged(true)}
       onBlur={onComposerBlur}
     >
-      <WindowFileDrop enabled={chatReady} onActiveChange={setFileDragActive} />
+      {!standalone ? <WindowFileDrop enabled={chatReady} onActiveChange={setFileDragActive} /> : null}
       <ComposerAttachmentBridge onRegister={(fn) => { addAttachmentRef.current = fn; }} />
       <ComposerReferences draftKey={draftKey} />
       <ComposerQuotes draftKey={draftKey} sessionId={draftKey.startsWith("new:") ? "" : draftKey} />
@@ -362,7 +366,7 @@ export const DesktopComposer = memo(function DesktopComposer({
           onSelect={syncMention}
           onBlur={mention.close}
           {...mention.inputProps}
-          pasteAsFile={pasteAsFile}
+          pasteAsFile={standalone ? undefined : pasteAsFile}
           aria-label="消息"
           aria-describedby={sendProblem ? "chat-send-reason" : undefined}
           disabled={!chatReady}
@@ -373,8 +377,8 @@ export const DesktopComposer = memo(function DesktopComposer({
         <PromptInputTools className="composer__lead">
           {scope}
           {/* 插件的输入框工具（随草稿重新挂载，不同新对话的选择互不串）。 */}
-          <PluginUiSlot key={draftKey} name="composer.toolbar" sessionId={draftKey.startsWith("new:") ? undefined : draftKey}
-            refreshToken={generating ? 1 : 0} quiet />
+          {!standalone ? <PluginUiSlot key={draftKey} name="composer.toolbar" sessionId={draftKey.startsWith("new:") ? undefined : draftKey}
+            refreshToken={generating ? 1 : 0} quiet /> : null}
         </PromptInputTools>
         <PromptInputTools className="composer__trail">
           <ComposerAttachmentButton />

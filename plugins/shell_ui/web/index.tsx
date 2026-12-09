@@ -35,6 +35,10 @@ type ShellPage = WebEntry & {
   subscribeStatus?: (listener: (status: ShellSpaceStatus) => void) => WebUiDisposer;
 };
 
+// The dock and transition can render the same icon at once. Use the brand's
+// alpha channel directly rather than a document-wide SVG fragment ID.
+const CHAT_SPACE_ICON = `<svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="currentColor" style='mask: url("${akashicBrandIcon}") center / contain no-repeat; mask-mode: alpha'/></svg>`;
+
 const PAGES_MOUNT = "shell.pages.v1";
 const RAIL_ACTIONS_MOUNT = "shell.rail-actions.v1";
 const SETTINGS_MOUNT = "shell.settings.v1";
@@ -352,15 +356,15 @@ function Shell({ pages, railActions, settings, settingsPlugins, http, navigation
       const status = spaceStatusesRef.current.get(entry.id);
       return {
         id: entry.id,
-        label: entry.label,
+        label: entry.id === "conversation" ? assistantName : entry.label,
         route: entry.route,
-        iconSvg: entry.iconSvg,
+        iconSvg: entry.id === "conversation" ? CHAT_SPACE_ICON : entry.iconSvg,
         ...(status?.alert ? { alert: true } : {}),
         ...(status?.live ? { live: true } : {}),
         ...(status?.summary ? { summary: status.summary } : {}),
       };
     }),
-  }), [spaceEntries]);
+  }), [spaceEntries, assistantName]);
 
   const emitSpaces = useCallback((nextId: string) => {
     spacesSnapshotRef.current = buildSpacesSnapshot(nextId);

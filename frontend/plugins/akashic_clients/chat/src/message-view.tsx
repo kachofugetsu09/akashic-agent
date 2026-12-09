@@ -112,8 +112,9 @@ const MessageBody = memo(function MessageBody({
 });
 
 /** 草稿复用聊天的等待和思考组件，提交后由相同样式的历史行接替。 */
-export function ReplyActivityView({ activity, committed, onError, onStop, processMessages = [], toolResults = new Map(), inputStarts = new Map(), refreshToken }: {
+export function ReplyActivityView({ activity, committed, onError, onStop, processMessages = [], toolResults = new Map(), inputStarts = new Map(), refreshToken, standalone = false }: {
   activity: ReplyActivity;
+  standalone?: boolean;
   onStop?: () => void;
   inputStarts?: ReadonlyMap<string, number>;
   refreshToken?: string;
@@ -133,7 +134,7 @@ export function ReplyActivityView({ activity, committed, onError, onStop, proces
   // 重试中的整次尝试都显示一行进度；退避等待仍由状态卡负责。
   const attemptLine = activity.active && draft?.attempt && !draft.retry_status
     ? <AttemptStatus attempt={draft.attempt} onStop={onStop} /> : null;
-  const beforeReasoning = (message: TimelineMessage) => needsBeforeReasoningFallback(message, inputStarts)
+  const beforeReasoning = (message: TimelineMessage) => !standalone && needsBeforeReasoningFallback(message, inputStarts)
     ? <PluginUiSlot name="turn.before_reasoning" sessionId={message.session_id} messageId={message.id}
       block={{ source: message.source }} refreshToken={refreshToken} /> : null;
   return <div className="message-row agent-row reply-activity" data-reply-handle={activity.handle}
@@ -856,7 +857,9 @@ export function TimelineMessageView({ message, lookupMessage, toolResults, onNav
   const strip = looseAttachments.filter(ref => !figures.includes(ref));
   // 插图沿正文宽度展示，不进附件条。
   const attachmentList = !looseAttachments.length ? null : <>
-    {strip.length ? <SentAttachments items={strip.map(timelineAttachmentItem)} /> : null}
+    {strip.length ? renderAttachment
+      ? strip.map((ref) => <Fragment key={ref.artifact_id}>{renderAttachment(ref)}</Fragment>)
+      : <SentAttachments items={strip.map(timelineAttachmentItem)} /> : null}
     {figures.map((ref, index) => <Fragment key={`${ref.artifact_id}:${index}`}>{attachment(ref.artifact_id)}</Fragment>)}
   </>;
   const emptyBubble = input && !leadingContent && !leadingProcess && !afterBody && body.parts.every((part) => !isTimelinePartVisible(part)

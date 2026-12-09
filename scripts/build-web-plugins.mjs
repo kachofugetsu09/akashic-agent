@@ -184,7 +184,7 @@ for (const [plugin, entryPath] of webModuleEntries.entries()) {
         cssFileName: "web_module",
       },
       rollupOptions: {
-        external: ["react", "react/jsx-runtime", "react-dom/client", "@akashic/web-ui-v1"],
+        external: ["react", "react/jsx-runtime", "react-dom/client", "@akashic/web-ui-v1", "@akashic/chat-app-v1"],
         output: {
           inlineDynamicImports: true,
           entryFileNames: "web_module.js",
