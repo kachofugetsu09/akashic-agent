@@ -59,7 +59,7 @@ const CLONE_STYLE_PROPS: readonly string[] = [
   "width", "height", "min-width", "min-height", "max-width", "max-height",
   "padding", "margin", "border", "border-radius",
   "background-color", "background-image", "background-size", "background-position", "background-repeat",
-  "color", "opacity", "visibility",
+  "color", "opacity",
   "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-align",
   "white-space", "overflow", "text-overflow",
   "mask-image", "-webkit-mask-image", "mask-size", "-webkit-mask-size",
@@ -287,6 +287,19 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
       && dstHeroRect.width > 0 && dstHeroRect.height > 0
       && dstTileRect.width > 0 && dstTileRect.height > 0
     ) {
+      // 必须在 hideEl() 隐藏原节点之前克隆，避免 getComputedStyle 读到 visibility:hidden！
+      const outShrinkCard = fromHeroEl
+        ? cloneHeroNode(fromHeroEl, heroRect.width, heroRect.height, "is-shrinking")
+        : createMorphTile(fromSpace.iconSvg, heroRect.width, heroRect.height);
+      const outLiftTile = createMorphTile(toSpace.iconSvg, tileRect.width, tileRect.height);
+      sbOutCarrier.append(outShrinkCard, outLiftTile);
+
+      const inGrowCard = toHeroEl
+        ? cloneHeroNode(toHeroEl, dstHeroRect.width, dstHeroRect.height, "is-growing")
+        : createMorphTile(toSpace.iconSvg, dstHeroRect.width, dstHeroRect.height);
+      const inSettleTile = createMorphTile(fromSpace.iconSvg, dstTileRect.width, dstTileRect.height);
+      sbInCarrier.append(inGrowCard, inSettleTile);
+
       hideEl(fromHeroEl);
       hideEl(toHeroEl);
       hideEl(fromTileEl);
@@ -308,20 +321,6 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
       const syOut = tileRect.height / heroRect.height;
       const sxIn = dstTileRect.width / dstHeroRect.width;
       const syIn = dstTileRect.height / dstHeroRect.height;
-
-      // 出场棱面上：直接克隆原 3×5 顶卡 DOM 沿旋转平面向下压缩到 1×1 格位；原 1×1 内框向上浮升展开。
-      const outShrinkCard = fromHeroEl
-        ? cloneHeroNode(fromHeroEl, heroRect.width, heroRect.height, "is-shrinking")
-        : createMorphTile(fromSpace.iconSvg, heroRect.width, heroRect.height);
-      const outLiftTile = createMorphTile(toSpace.iconSvg, tileRect.width, tileRect.height);
-      sbOutCarrier.append(outShrinkCard, outLiftTile);
-
-      // 入场棱面上：直接克隆新 3×5 顶卡 DOM 从 1×1 格位在旋转平面上舒展就位；退回的 1×1 内框落位，首尾像素完全一致、零跳变。
-      const inGrowCard = toHeroEl
-        ? cloneHeroNode(toHeroEl, dstHeroRect.width, dstHeroRect.height, "is-growing")
-        : createMorphTile(toSpace.iconSvg, dstHeroRect.width, dstHeroRect.height);
-      const inSettleTile = createMorphTile(fromSpace.iconSvg, dstTileRect.width, dstTileRect.height);
-      sbInCarrier.append(inGrowCard, inSettleTile);
 
       animations.push(
         outShrinkCard.animate(
