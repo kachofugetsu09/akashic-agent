@@ -35,7 +35,9 @@ type ShellPage = WebEntry & {
   subscribeStatus?: (listener: (status: ShellSpaceStatus) => void) => WebUiDisposer;
 };
 
-const CHAT_SPACE_ICON = `<svg viewBox="0 0 96 96" aria-hidden="true"><defs><mask id="ak-space-brand-mask" mask-type="alpha"><image width="96" height="96" href="${akashicBrandIcon}"/></mask></defs><rect width="96" height="96" fill="currentColor" mask="url(#ak-space-brand-mask)"/></svg>`;
+// The dock and transition can render the same icon at once. Use the brand's
+// alpha channel directly rather than a document-wide SVG fragment ID.
+const CHAT_SPACE_ICON = `<svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="currentColor" style='mask: url("${akashicBrandIcon}") center / contain no-repeat; mask-mode: alpha'/></svg>`;
 
 const PAGES_MOUNT = "shell.pages.v1";
 const RAIL_ACTIONS_MOUNT = "shell.rail-actions.v1";
