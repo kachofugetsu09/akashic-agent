@@ -1,4 +1,4 @@
-import type { ToolIconSpec } from "@akashic/chat-ui-v1";
+import type { ToolIconSpec, ToolTaskSummary } from "@akashic/chat-ui-v1";
 import type { FileUIPart } from "ai";
 import type { SentAttachmentItem } from "./attachment-card";
 
@@ -19,6 +19,8 @@ export interface ToolBlock {
   icon?: ToolIconSpec;
   /** 后端注册声明的动作短语（例如"读取文件"）；没有时显示工具名。 */
   label?: string;
+  /** 外部对话面或插件预映射的委派任务摘要；命中时共用宿主原生任务卡。 */
+  taskSummary?: ToolTaskSummary;
   status: "input-available" | "output-available" | "output-error" | "output-unknown";
   input: unknown;
   output: unknown;

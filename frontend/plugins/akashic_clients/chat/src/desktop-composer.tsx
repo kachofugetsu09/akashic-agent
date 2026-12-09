@@ -9,11 +9,11 @@ import {
   AttachmentCard, attachmentCardKind, isTextLike, PASTED_TEXT_NAME, readAttachmentText, useAttachmentPreview, useTextFacts,
 } from "./attachment-card";
 import type { TimelineReply } from "./message-timeline";
-import { nextComposerExpanded, useComposerCrowded } from "./composer-layout";
+import { nextComposerExpanded } from "./composer-layout";
 import { ComposerActionButton } from "./composer-action";
 import { ComposerReply } from "./message-actions";
 import { isGeneratingChatStatus, type ChatStatus } from "./web-chat-status";
-import { useComposerSuggest } from "./composer-suggest";
+import { useComposerSuggest, type SurfaceSuggestProvider } from "./composer-suggest";
 import { ComposerReferences, useReferenceDrop } from "./composer-references-ui";
 import { adoptReferences, composerReferences, notifyReferencesSent, referenceParts, useComposerReferences } from "./composer-references";
 import { ComposerQuotes } from "./composer-quotes-ui";
@@ -58,7 +58,7 @@ const PASTE_AS_FILE_BYTES = 4096;
 
 export const DesktopComposer = memo(function DesktopComposer({
   chatReady, canSend, sendProblem, draftKey, autoFocus = false, fresh = false, status, stopPending, replyTarget,
-  onCancelReply, onSend, onSteer, onStop, scope, standalone = false, attachmentAccept, ref,
+  onCancelReply, onSend, onSteer, onStop, scope, standalone = false, surfaceSuggest, attachmentAccept, ref,
 }: {
   chatReady: boolean;
   canSend: boolean;
@@ -82,6 +82,8 @@ export const DesktopComposer = memo(function DesktopComposer({
   scope?: ReactNode;
   /** 外部对话仍用同一编辑器，不挂载原生模型、会话引用与指令目录。 */
   standalone?: boolean;
+  /** 外部对话面（如 Herdr）传入的补全数据源，复用原生 .composer-suggest 浮层。 */
+  surfaceSuggest?: readonly SurfaceSuggestProvider[];
   attachmentAccept?: string;
   ref?: Ref<ComposerApi>;
 }) {
@@ -199,7 +201,9 @@ export const DesktopComposer = memo(function DesktopComposer({
     setInput(next);
     syncExpanded(textareaRef.current, next);
   }, [setInput, syncExpanded]);
-  const mention = useComposerSuggest({ value: input, scope: draftKey, textareaRef, setValue: writeMention, enabled: !standalone });
+  const mention = useComposerSuggest({
+    value: input, scope: draftKey, textareaRef, setValue: writeMention, enabled: !standalone, surfaceProviders: surfaceSuggest,
+  });
   const syncMention = mention.sync;
   const onInputChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
@@ -216,7 +220,7 @@ export const DesktopComposer = memo(function DesktopComposer({
   const referenceDragActive = useReferenceDrop(cardRef, draftKey, chatReady && !standalone);
   const steerable = Boolean(onSteer) && generating && !hasAttachments && !replyTarget && references.length === 0 && quotes.length === 0;
   const submit = useCallback(async (text: string, files: ComposerFile[]) => {
-    if (!canSend) throw new Error(sendProblem || "聊天服务暂不可用，请稍后重试。");
+    if (!canSend && !steerable) throw new Error(sendProblem || "聊天服务暂不可用，请稍后重试。");
     const wasExpanded = expanded;
     setInput("");
     setExpanded(false);
@@ -296,9 +300,9 @@ export const DesktopComposer = memo(function DesktopComposer({
     setNotice(null);
     submit(text, []).catch((error: unknown) => setNotice({ text: error instanceof Error ? error.message : "插话没有送达", ms: 3200 }));
   };
-  const stacked = expanded || hasAttachments || Boolean(replyTarget) || references.length > 0 || quotes.length > 0;
-  const crowded = useComposerCrowded(cardRef, !stacked);
-  const shellExpanded = stacked || crowded;
+  // 新建态保持舒适双行净卡（Claude Desktop 风），已进行对话默认单行净卡，多行或带附件/引用时自动展开。
+  const stacked = fresh || expanded || hasAttachments || Boolean(replyTarget) || references.length > 0 || quotes.length > 0;
+  const shellExpanded = stacked;
   // 窄屏阅读时输入卡只保留一行。用户点进卡片才展开（程序 autofocus 不算）；
   // 焦点离开整张卡（含它弹出的模型菜单）才收回。
   const [engaged, setEngaged] = useState(false);
@@ -313,9 +317,10 @@ export const DesktopComposer = memo(function DesktopComposer({
     <>
     {draftStorageError ? <p role="status">浏览器无法保存本页草稿。刷新前请复制已输入的文字。</p> : null}
     {mention.menu ? <div className="composer-suggest-anchor">{mention.menu}</div> : null}
+    <div className={`composer-shell${fresh ? " is-fresh" : ""}`}>
     <PromptInput
       ref={cardRef}
-      className={`composer ${shellExpanded ? "is-expanded" : "is-compact"} ${input.trim() || replyTarget ? "has-text" : "empty"}${resting ? " is-resting" : ""}${fileDragActive ? " is-drop-target" : ""}${referenceDragActive ? " is-reference-target" : ""}`}
+      className={`composer ${shellExpanded ? "is-expanded" : "is-compact"}${fresh ? " is-fresh" : ""} ${input.trim() || replyTarget ? "has-text" : "empty"}${resting ? " is-resting" : ""}${fileDragActive ? " is-drop-target" : ""}${referenceDragActive ? " is-reference-target" : ""}`}
       multiple
       accept={attachmentAccept}
       attachmentKey={draftKey}
@@ -349,8 +354,8 @@ export const DesktopComposer = memo(function DesktopComposer({
     >
       {!standalone ? <WindowFileDrop enabled={chatReady} onActiveChange={setFileDragActive} /> : null}
       <ComposerAttachmentBridge onRegister={(fn) => { addAttachmentRef.current = fn; }} />
-      <ComposerReferences draftKey={draftKey} />
-      <ComposerQuotes draftKey={draftKey} sessionId={draftKey.startsWith("new:") ? "" : draftKey} />
+      {!standalone ? <ComposerReferences draftKey={draftKey} /> : null}
+      {!standalone ? <ComposerQuotes draftKey={draftKey} sessionId={draftKey.startsWith("new:") ? "" : draftKey} /> : null}
       {replyTarget ? <ComposerReply author={replyTarget.author} preview={replyTarget.preview} onCancel={onCancelReply} /> : null}
       {notice ? <p className="composer-queue-refused" role="status" title={notice.title}>{notice.text}</p> : null}
       {fileDragActive ? <ComposerDropScrim /> : null}
@@ -375,12 +380,6 @@ export const DesktopComposer = memo(function DesktopComposer({
         />
       </PromptInputBody>
       <PromptInputFooter className="composer__bar">
-        <PromptInputTools className="composer__lead">
-          {scope}
-          {/* 插件的输入框工具（随草稿重新挂载，不同新对话的选择互不串）。 */}
-          {!standalone ? <PluginUiSlot key={draftKey} name="composer.toolbar" sessionId={draftKey.startsWith("new:") ? undefined : draftKey}
-            refreshToken={generating ? 1 : 0} quiet /> : null}
-        </PromptInputTools>
         <PromptInputTools className="composer__trail">
           <ComposerAttachmentButton />
           <ComposerSubmit input={input} status={status} stopPending={stopPending} steerable={steerable}
@@ -388,6 +387,17 @@ export const DesktopComposer = memo(function DesktopComposer({
         </PromptInputTools>
       </PromptInputFooter>
     </PromptInput>
+    <div className="composer-chin" data-chat-composer-chin>
+      {scope ? <div className="composer-chin__lead">{scope}</div> : null}
+      {!standalone ? (
+        <div className="composer-chin__trail">
+          {/* 插件的输入框工具（随草稿重新挂载，不同新对话的选择互不串）。 */}
+          <PluginUiSlot key={draftKey} name="composer.toolbar" sessionId={draftKey.startsWith("new:") ? undefined : draftKey}
+            refreshToken={generating ? 1 : 0} quiet />
+        </div>
+      ) : null}
+    </div>
+    </div>
     </>
   );
 });

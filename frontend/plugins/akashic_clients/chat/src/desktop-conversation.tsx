@@ -356,7 +356,7 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
     if (message && actionsEnabled && (message.body.kind === "input" || message.body.kind === "output")) onReply(timelineReply(message));
   }, [byId, onReply, actionsEnabled]);
   useNarrowMessageGestures(scrollRef, swipeReply);
-  useMessageContextMenu(scrollRef);
+  useMessageContextMenu(scrollRef, !standalone);
   const toolResults = useMemo(() => timelineToolResults(messages), [messages]);
   const groups = useMemo(() => timelineReplyGroups(messages, activities, replySynced), [messages, activities, replySynced]);
   const inputStarts = useMemo(() => timelineInputStarts(messages), [messages]);
@@ -460,8 +460,9 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
       lead={<time dateTime={message.timestamp}>{formatMessageTime(message.timestamp)}</time>}
       slots={!standalone && message.body.kind === "output" && message.body.finish === "complete" ? { sessionId: message.session_id, messageId: message.id } : undefined}
       copied={copiedMessageId === message.id}
-      onReply={actionsEnabled && (message.body.kind === "input" || message.body.kind === "output") ? () => onReply(timelineReply(message)) : undefined}
-      onEdit={userInput(message) && timelineText(message) ? () => onEditInput(timelineText(message)) : undefined}
+      onReply={!standalone && actionsEnabled && (message.body.kind === "input" || message.body.kind === "output") ? () => onReply(timelineReply(message)) : undefined}
+      onEdit={!standalone && userInput(message) && timelineText(message) ? () => onEditInput(timelineText(message)) : undefined}
+      hideMoreMenu={Boolean(standalone)}
       onCopy={timelineText(message) ? () => { void copyText(timelineReplyText(messages, message)).then(() => onCopied(message.id)).catch(onError); } : undefined} /> : null}
     {!standalone && userInput(message) && !hostedInputs.has(message.id) ? <div className="message-row agent-row">
       <div className="agent-content">{recallSlot(message)}</div>

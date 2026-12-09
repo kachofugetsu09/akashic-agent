@@ -6,7 +6,7 @@
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 48px;
+  min-height: 52px;
   align-items: center;
   gap: 10px;
   border: 0;
@@ -17,6 +17,22 @@
   font: inherit;
   text-align: start;
   cursor: pointer;
+}
+.destination-row__open--static {
+  cursor: default;
+}
+/* 固定两行主标题槽位：即使副标题尚未加载，Akashic 标题始终停在同一顶线，只在下方填充、绝不居中→置顶跳变。 */
+.destination-row__copy {
+  display: grid;
+  min-width: 0;
+  min-height: 40px;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: 1px;
+}
+.destination-row__preview {
+  min-height: 1.35em;
+  line-height: 1.35;
 }
 
 .destination-row__open[data-active] {

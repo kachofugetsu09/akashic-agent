@@ -2,25 +2,38 @@ import { FileText } from "lucide-react";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { composerSuggestSources, subscribePluginUiCatalog, usePluginUiCatalogVersion, type ComposerSuggestSource, type ComposerSuggestion } from "./plugin-ui-runtime";
 
+export type SuggestSigil = "/" | "@" | "$";
+
+/** 外部对话面（如 Herdr）传入的轻量补全数据源，复用宿主原生建议浮层与键盘导航。 */
+export interface SurfaceSuggestProvider {
+  readonly id: string;
+  readonly label: string;
+  readonly sigils: readonly SuggestSigil[];
+  readonly prefix: SuggestSigil;
+  readonly empty: string;
+  readonly keepOpenOnMatch?: boolean;
+  load(query: string): Promise<readonly ComposerSuggestion[]>;
+}
+
 /** 菜单里的一项：插件给的建议加上宿主需要的来源身份与分组。 */
 interface SuggestItem extends ComposerSuggestion {
   key: string;
   source: string;
-  prefix: "/" | "@";
+  prefix: SuggestSigil;
   group: string;
 }
 
 /** 光标前正在输入的触发词：sigil 在行首或空白后，查询不含空白。 */
 export interface MentionTrigger {
-  sigil: "/" | "@";
+  sigil: SuggestSigil;
   query: string;
   start: number;
   end: number;
 }
 
 // 提及写法：前缀接名称，名称后不能紧跟路径字符（"/usr/bin" 不算）；插件后端按同一写法识别。
-const MENTION = /(^|\s)([/@])([\p{L}\p{N}_][\p{L}\p{N}_-]*(?:\.[\p{L}\p{N}_-]+)*)(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_])/gu;
-const TRIGGER = /(^|\s)([/@])([^\s/@]{0,50})$/u;
+const MENTION = /(^|\s)([/@$])([\p{L}\p{N}_][\p{L}\p{N}_:-]*(?:\.[\p{L}\p{N}_-]+)*)(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_])/gu;
+const TRIGGER = /(^|\s)([/@$])([^\s/@$]{0,50})$/u;
 
 // 每个数据源单独加载、单独超时：一个源悬挂或出错不拖住其他源；加载中再要求刷新排到这一轮之后。
 const LOAD_TIMEOUT_MS = 8_000;
@@ -104,7 +117,7 @@ function useSuggestions() {
 export function findTrigger(value: string, caret: number, sigils: ReadonlySet<string>): MentionTrigger | null {
   const match = TRIGGER.exec(value.slice(0, caret));
   if (!match || !sigils.has(match[2])) return null;
-  return { sigil: match[2] as "/" | "@", query: match[3], start: caret - match[3].length - 1, end: caret };
+  return { sigil: match[2] as SuggestSigil, query: match[3], start: caret - match[3].length - 1, end: caret };
 }
 
 // 名称或显示名前缀 > 包含 > 描述包含；不可用的照样列出，排在同分的后面；只取声明了该触发符的源，按源顺序分组。
@@ -129,27 +142,44 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, index)}<b>{text.slice(index, index + query.length)}</b>{text.slice(index + query.length)}</>;
 }
 
-/** 输入框里的建议菜单：选中后把 "前缀名称 " 写进草稿；条目由插件的 composer.suggest 数据源提供。 */
-export function useComposerSuggest({ value, scope, textareaRef, setValue, enabled = true }: {
+/** 输入框里的建议菜单：选中后把 "前缀名称 " 写进草稿；条目由插件的 composer.suggest 或外部 surfaceSuggest 提供。 */
+export function useComposerSuggest({ value, scope, textareaRef, setValue, enabled = true, surfaceProviders }: {
   enabled?: boolean;
   value: string;
   /** 草稿身份；切换会话后 Esc 记下的位置不再生效。 */
   scope: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   setValue: (next: string) => void;
+  surfaceProviders?: readonly SurfaceSuggestProvider[];
 }) {
-  const { items: all, status, error, sources } = useSuggestions();
-  const sigils = useMemo(() => new Set(sources.flatMap((source) => source.provider.sigils)), [sources]);
+  const useSurface = Boolean(surfaceProviders && surfaceProviders.length > 0);
+  const pluginData = useSuggestions();
+  const [surfaceState, setSurfaceState] = useState<{ status: "idle" | "loading" | "ready" | "error"; items: SuggestItem[]; error: string }>({
+    status: "idle", items: [], error: "",
+  });
+  const sigils = useMemo(() => new Set<string>(
+    useSurface
+      ? (surfaceProviders ?? []).flatMap((p) => p.sigils)
+      : pluginData.sources.flatMap((source) => source.provider.sigils),
+  ), [useSurface, surfaceProviders, pluginData.sources]);
   const [caret, setCaret] = useState<number | null>(null);
   // 高亮按条目身份记住；目录刷新后条目换位也不会选到别的。
   const [highlight, setHighlight] = useState({ query: "", key: "" });
   // Esc 按草稿与触发位置记住；之后继续输入都当普通文字，该位置的 sigil 被删掉才失效。
   const [dismissed, setDismissed] = useState<(MentionTrigger & { scope: string }) | null>(null);
-  const trigger = !enabled || caret === null ? null : findTrigger(value, caret, sigils);
+  const trigger = (!enabled && !useSurface) || caret === null ? null : findTrigger(value, caret, sigils);
   const query = trigger ? `${trigger.sigil}${trigger.start}:${trigger.query}` : "";
   const filter = trigger?.query ?? null;
-  const items = useMemo(() => filter === null || !trigger ? [] : rank(all, filter,
-    sources.filter((source) => source.provider.sigils.includes(trigger.sigil)).map((source) => source.key)), [all, filter, trigger, sources]);
+  const all = useSurface ? surfaceState.items : pluginData.items;
+  const status = useSurface ? surfaceState.status : pluginData.status;
+  const error = useSurface ? surfaceState.error : pluginData.error;
+  const matchedSourceKeys = useMemo(() => {
+    if (!trigger) return [] as string[];
+    if (useSurface) return (surfaceProviders ?? []).filter((p) => p.sigils.includes(trigger.sigil)).map((p) => p.id);
+    const sigil = trigger.sigil;
+    return sigil === "$" ? [] : pluginData.sources.filter((source) => source.provider.sigils.includes(sigil)).map((source) => source.key);
+  }, [trigger, useSurface, surfaceProviders, pluginData.sources]);
+  const items = useMemo(() => filter === null || !trigger ? [] : rank(all, filter, matchedSourceKeys), [all, filter, trigger, matchedSourceKeys]);
   const found = highlight.query === query ? items.findIndex((item) => item.key === highlight.key) : -1;
   const active = found >= 0 ? found : 0;
   const setActive = useCallback((index: number) => setHighlight({ query, key: items[index]?.key ?? "" }), [query, items]);
@@ -157,13 +187,45 @@ export function useComposerSuggest({ value, scope, textareaRef, setValue, enable
     && trigger?.start === dismissed.start && trigger.sigil === dismissed.sigil;
   // 完整提及关闭菜单；命令来源可保留用法提示，选中后的空格仍会结束触发。
   const matches = trigger === null ? [] : all.filter((item) => item.prefix === trigger.sigil && item.token === trigger.query);
-  const complete = matches.length > 0 && matches.every((item) =>
-    !sources.find((source) => source.key === item.source)?.provider.keepOpenOnMatch);
+  const complete = matches.length > 0 && matches.every((item) => {
+    if (useSurface) return !(surfaceProviders ?? []).find((p) => p.id === item.source)?.keepOpenOnMatch;
+    return !pluginData.sources.find((source) => source.key === item.source)?.provider.keepOpenOnMatch;
+  });
   const open = trigger !== null && !closed && !complete;
   const triggerStart = trigger?.start;
   const triggerSigil = trigger?.sigil;
+  const triggerQuery = trigger?.query ?? "";
   // 每次菜单打开都重新读取当前可用性。
-  useEffect(() => { if (open) loadSuggestions(true); }, [open, triggerStart, triggerSigil]);
+  useEffect(() => {
+    if (!open) return;
+    if (!useSurface) {
+      loadSuggestions(true);
+      return;
+    }
+    const activeProviders = (surfaceProviders ?? []).filter((p) => triggerSigil && p.sigils.includes(triggerSigil));
+    if (!activeProviders.length) return;
+    let dead = false;
+    setSurfaceState((prev) => ({ ...prev, status: prev.items.length ? "ready" : "loading", error: "" }));
+    void Promise.all(activeProviders.map(async (provider) => {
+      const rows = await provider.load(triggerQuery);
+      return rows.map((row): SuggestItem => ({
+        token: row.token,
+        label: row.label,
+        description: row.description,
+        unavailable: row.unavailable,
+        badge: row.badge,
+        key: `${provider.id}:${row.badge ?? ""}:${row.token}`,
+        source: provider.id,
+        prefix: provider.prefix,
+        group: provider.label,
+      }));
+    })).then((chunks) => {
+      if (!dead) setSurfaceState({ status: "ready", items: chunks.flat(), error: "" });
+    }).catch((err) => {
+      if (!dead) setSurfaceState({ status: "error", items: [], error: err instanceof Error ? err.message : String(err) });
+    });
+    return () => { dead = true; };
+  }, [open, useSurface, surfaceProviders, triggerStart, triggerSigil, triggerQuery]);
   const menuId = useId();
 
   const sync = useCallback(() => {
@@ -238,7 +300,9 @@ export function useComposerSuggest({ value, scope, textareaRef, setValue, enable
     return false;
   }, [open, items, active, setActive, trigger, scope, pick, value, all]);
 
-  const groups = sources.map((source) => source.provider).filter((provider) => trigger && provider.sigils.includes(trigger.sigil));
+  const groups = useSurface
+    ? (surfaceProviders ?? []).filter((provider) => trigger && provider.sigils.includes(trigger.sigil))
+    : trigger && trigger.sigil !== "$" ? (() => { const s = trigger.sigil; return pluginData.sources.map((source) => source.provider).filter((provider) => provider.sigils.includes(s)); })() : [];
   const menu = open && trigger ? <SuggestMenu id={menuId} items={items} query={trigger.query} sigil={trigger.sigil} active={active}
     title={groups.map((provider) => provider.label).join("、")} empty={groups.map((provider) => provider.empty).join("；")}
     status={status} error={error} onHover={setActive} onPick={pick} /> : null;

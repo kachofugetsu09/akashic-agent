@@ -599,20 +599,27 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   const showSearch = searchOpen || searching;
 
   return (
-    <aside ref={sidebarRef} className="chat-sidebar chat-sidebar--entry">
+    <aside ref={sidebarRef} className="chat-sidebar chat-sidebar--entry" data-space-region="sidebar">
       <div className="chat-sidebar__toolbar">
-        {destination?.value ? <div className="chat-sidebar__brand-row chat-sidebar__brand-row--destination">
+        {destination?.value ? <div className="chat-sidebar__brand-row chat-sidebar__brand-row--destination" data-space-hero="">
           <IdentityDestinationRow destination={destination.value} mark={brandMask} status={destinationRow?.status}
             updatedAt={destinationRow?.updatedAt} active={Boolean(destinationId) && activeSessionId === destinationId}
             viewOwnerKey={destination.source?.key} destinationView={destination.source?.view}
             actions={(destination.source?.provider.actions ?? []).map(({ label, form }) => ({
               label, icon: <ArrowUpToLine size={18} aria-hidden="true" />, onSelect: () => openDestinationForm(form) }))}
             onOpen={() => destinationId ? onSelectSession(destinationId) : destination.open()} />
-        </div> : <div className="chat-sidebar__brand-row">
-          <span className="chat-sidebar__brand">
-            <span className="chat-sidebar__mark" style={brandMask} aria-hidden="true" />
-            <strong>{brandName}</strong>
-          </span>
+        </div> : <div className="chat-sidebar__brand-row chat-sidebar__brand-row--destination" data-space-hero="">
+          <div className="navigation-menu-row destination-row">
+            <div className="destination-row__open destination-row__open--static">
+              <span className="destination-row__avatar" aria-hidden="true">
+                <span className="chat-sidebar__mark" style={brandMask} />
+              </span>
+              <span className="destination-row__copy">
+                <span className="destination-row__name"><strong>{brandName}</strong></span>
+                <span className="destination-row__preview" aria-hidden="true">{"\u00a0"}</span>
+              </span>
+            </div>
+          </div>
         </div>}
         {destination && destinationControls ? <DestinationNotice state={destination} controls={destinationControls} /> : null}
         <SpaceDock sidebarRef={sidebarRef} onBeforeActivate={onRailAction} />

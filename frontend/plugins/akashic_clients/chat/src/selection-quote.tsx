@@ -67,15 +67,17 @@ type Endpoints = Pick<StaticRange, "startContainer" | "startOffset" | "endContai
 
 // 取当前选区的行矩形：有文字、起止在同一条消息里、不在可编辑区域。高亮代码在 shadow DOM 里，要带上 shadow root 才取得到真实端点。
 function selectionLines(): DOMRect[] | null {
+  const root = chatPortalRoot();
+  if (!root || root.getClientRects().length === 0) return null;
   const selection = window.getSelection();
   if (!selection?.rangeCount || !selection.toString().trim()) return null;
   // 1. 普通 DOM 直接用；端点被折叠到宿主外时，改用 composed range 的真实端点（可能跨 shadow 边界）。
   const range = selection.getRangeAt(0);
   const ends: Endpoints | null = range.collapsed ? composedRange(selection) : range;
   if (!ends) return null;
-  // 2. 起止都要落在同一条消息里（越过 shadow 边界向上找），且不在可编辑区域。
+  // 2. 起止都要落在同一条消息里（越过 shadow 边界向上找），且属于当前可见的主聊天空间，不在可编辑区域。
   const message = closestComposed(ends.startContainer, MESSAGE);
-  if (!message || message !== closestComposed(ends.endContainer, MESSAGE)) return null;
+  if (!message || message !== closestComposed(ends.endContainer, MESSAGE) || !root.contains(message)) return null;
   if (closestComposed(ends.startContainer, EDITABLE) || closestComposed(ends.endContainer, EDITABLE)) return null;
   // 3. 取逐行矩形；跨树（代码块连着后面的正文）普通 Range 存不下，按树切段分别测量。
   return treeSegments(ends).flatMap((segment) => [...segment.getClientRects()]);

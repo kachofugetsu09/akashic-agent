@@ -203,7 +203,7 @@ const chatSlotModule = (source, outfile, localModules) => bundle({
   target: "es2022",
   minify: true,
   jsx: "automatic",
-  external: ["react", "react/jsx-runtime", "react-dom/client", "@akashic/chat-ui-v1"],
+  external: ["react", "react/jsx-runtime", "react-dom/client", "@akashic/chat-ui-v1", "@akashic/chat-app-v1"],
   plugins: [esbuildSdkAlias],
   ...(localModules ? { nodePaths: [localModules] } : {}),
   outfile: resolve(pluginsRoot, outfile),

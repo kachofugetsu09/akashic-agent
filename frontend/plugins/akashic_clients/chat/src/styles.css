@@ -2255,14 +2255,77 @@ form.composer:focus-within [data-slot="input-group"] {
   gap: 6px;
 }
 
-/* 单行：工具行拆进同一行，回形针排在文字前，「项目」、模型与发送在后（宽窄屏同一排法）。 */
+/* 净卡 + 静底栏容器（Claude Desktop Marlin 层次）：白卡仅承载输入与发送，元信息下沉至卡外 7px 静底栏。 */
+.composer-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.composer-chin {
+  display: flex;
+  width: 100%;
+  min-height: 24px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding-inline: 8px;
+  color: var(--ak-ink-secondary);
+  font-size: var(--chat-type-caption, 0.75rem);
+  line-height: 1.35;
+}
+
+.composer-chin__lead,
+.composer-chin__trail {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.composer-chin__lead:only-child {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.composer-chin__trail {
+  margin-inline-start: auto;
+  flex: 0 1 auto;
+}
+
+.composer-chin__trail > .plugin-ui-slot,
+.composer-chin__trail > .plugin-ui-slot > .plugin-ui-host {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.composer-chin .new-chat-scope {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--ak-radius-sm);
+  color: var(--ak-ink-secondary);
+  font-size: var(--chat-type-caption, 0.75rem);
+  font-weight: 450;
+}
+
+@media (hover: hover) {
+  .composer-chin .new-chat-scope:hover {
+    color: var(--ak-ink-primary);
+    background: color-mix(in oklab, var(--ak-ink-primary) 5%, transparent);
+  }
+}
+
+/* 单行净卡：回形针在左，文字占满中间，发送/停止在右。 */
 .composer.is-compact .composer__bar {
   display: contents !important;
 }
 
 .composer.is-compact .composer__trail { display: contents; }
 .composer.is-compact .composer-tool { order: -1; }
-.composer.is-compact .composer__lead { display: flex; order: 1; }
 .composer.is-compact .composer-action-button { order: 2; }
 
 .composer__lead,
@@ -2323,17 +2386,27 @@ form.composer:focus-within [data-slot="input-group"] {
   padding-inline: calc(var(--composer-text-inset) - 1px - var(--composer-control-inset)) 8px;
 }
 
-/* 两行：回形针留在左下角，「项目」、模型与发送在右下角，与单行时左右关系不变。 */
-.composer.is-expanded .composer__bar {
-  display: grid !important;
-  grid-template-columns: var(--composer-control-size) minmax(0, 1fr) var(--composer-control-size);
-  column-gap: 6px;
+.composer.is-fresh.is-expanded textarea,
+.composer.is-fresh.is-expanded .composer__textarea {
+  min-height: 44px;
 }
 
-.composer.is-expanded .composer__lead { grid-column: 2; grid-row: 1; justify-self: end; max-width: 100%; }
-.composer.is-expanded .composer__trail { display: contents; }
-.composer.is-expanded .composer-tool { grid-column: 1; grid-row: 1; }
-.composer.is-expanded .composer-action-button { grid-column: 3; grid-row: 1; }
+/* 两行净卡：回形针在左下角，发送/停止在右下角，卡片内保持零元信息噪声。 */
+.composer.is-expanded .composer__bar {
+  display: flex !important;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.composer.is-expanded .composer__trail {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
 
 /* 按钮与卡片同心：18 − 5 − 1 = 12。 */
 .composer .composer-tool,
@@ -3327,3 +3400,127 @@ form.composer:focus-within [data-slot="input-group"] {
 
 /* 输入区里的弹层（如模型面板）窄屏铺满时挂 data-chat-raise-composer：把输入区抬到浮动标题条（z 6）之上，遮罩才能盖住整屏。 */
 :where([data-chat-width~="820"], [data-chat-short]) .chat-main .composer-wrap:has([data-chat-raise-composer]) { z-index: 7; }
+
+/* 外部对话面（如 Herdr）的向上分页按钮、右侧轮次标尺与对话内查找条：统一纸张语法，仅使用合成属性过渡。 */
+.surface-load-older {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+.surface-load-older__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ak-rule-subtle);
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-paper-raised);
+  color: var(--chat-muted);
+  font: inherit;
+  font-size: var(--chat-type-caption);
+  cursor: pointer;
+  transition: opacity var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
+}
+@media (hover: hover) {
+  .surface-load-older__btn:hover:not(:disabled) {
+    color: var(--chat-ink);
+    border-color: var(--ak-rule-default);
+  }
+}
+.surface-load-older__btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.surface-find-bar {
+  position: absolute;
+  inset-block-start: 56px;
+  inset-inline-end: 16px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: min(320px, calc(100% - 32px));
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--ak-rule-subtle);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-paper-raised);
+  box-shadow: var(--ak-elevation-float);
+  font-size: var(--chat-type-caption);
+  color: var(--chat-ink);
+}
+.surface-find-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink);
+  font: inherit;
+  outline: none;
+}
+.surface-find-bar__count {
+  flex: none;
+  color: var(--chat-faint);
+  font-variant-numeric: tabular-nums;
+  padding-inline: 4px;
+}
+.surface-find-bar button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 0;
+  border-radius: var(--ak-radius-xs);
+  background: transparent;
+  color: var(--chat-muted);
+  font: inherit;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .surface-find-bar button:hover:not(:disabled) {
+    color: var(--chat-ink);
+    background: color-mix(in oklab, var(--chat-ink) 6%, transparent);
+  }
+}
+.surface-find-bar button:disabled { opacity: 0.35; cursor: default; }
+
+.surface-turn-ruler {
+  position: absolute;
+  inset-inline-end: 8px;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 4px;
+  opacity: 0.45;
+  transition: opacity var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
+}
+.surface-turn-ruler:hover,
+.surface-turn-ruler:focus-within { opacity: 1; }
+.surface-turn-ruler__tick {
+  width: 8px;
+  height: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-ink-muted);
+  cursor: pointer;
+  transform-origin: right center;
+  transition: transform var(--ak-sys-duration-short) var(--ak-sys-motion-standard), opacity var(--ak-sys-duration-short) var(--ak-sys-motion-standard);
+}
+.surface-turn-ruler__tick.is-current {
+  background: var(--ak-ink-primary);
+  transform: scaleX(1.75);
+}
+@media (hover: hover) {
+  .surface-turn-ruler__tick:hover {
+    background: var(--ak-ink-primary);
+    transform: scaleX(2);
+  }
+}
+:where([data-chat-width~="820"]) .surface-turn-ruler { display: none; }
