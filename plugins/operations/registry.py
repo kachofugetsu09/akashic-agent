@@ -5,13 +5,14 @@ import asyncio
 import logging
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import re
 from typing import cast
 
-from agent.plugin_composition.context import Context
-from agent.plugin_composition.effect import Effect
+from agent.plugin_composition import CompositionError, Context, Effect, FiberState
+from agent.plugin_composition.runtime_catalog import RUNTIME_CATALOG
 from plugins.ledger.contract import OwnerWrite
 
 from .contract import (
@@ -111,6 +112,43 @@ class OperationRegistry:
         # 回执与进行中的调用都绑定调用指纹（身份、会话、argv）：换身份或换参数不能借同一 ID 取结果。
         self._receipts: dict[str, tuple[_Fingerprint, OperationResult]] = {}
         self._inflight: dict[str, tuple[_Fingerprint, asyncio.Future[OperationResult]]] = {}
+        self._catalog_ctx: Context | None = None
+        self._changed = asyncio.Event()
+
+    def _notify_changed(self) -> None:
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    async def bind_runtime_catalog(self, ctx: Context) -> None:
+        def attach() -> object:
+            self._catalog_ctx = ctx
+            return lambda: setattr(self, "_catalog_ctx", None) if self._catalog_ctx is ctx else None
+
+        _ = await ctx.effect(attach, label="operations:runtime-catalog")
+
+    def _is_updating(self) -> bool:
+        ctx = self._catalog_ctx
+        if ctx is None or ctx.fiber.state is not FiberState.ACTIVE:
+            return False
+        try:
+            with ctx.call_scope(releasable=True), ctx.borrow(RUNTIME_CATALOG) as read_catalog:
+                return bool(read_catalog is not None and read_catalog(ctx).get("updating"))
+        except CompositionError:
+            return False
+
+    async def _resolve_active_op(self, path: tuple[str, ...]) -> _RegisteredOp | None:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while True:
+            op_id = self._by_path.get(path)
+            entry = self._ops.get(op_id) if op_id is not None else None
+            if entry is not None and entry.context.fiber.state is FiberState.ACTIVE:
+                return entry
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0 or (entry is None and not self._is_updating()):
+                return entry
+            waiter = self._changed
+            with suppress(TimeoutError):
+                await asyncio.wait_for(waiter.wait(), timeout=min(0.05, remaining))
 
     async def register(self, ctx: Context, spec: OperationSpec) -> Effect:
         if not spec.path or any(_IDENT.fullmatch(seg) is None for seg in spec.path):
@@ -118,16 +156,20 @@ class OperationRegistry:
         if spec.operation_id in self._ops or spec.path in self._by_path:
             raise ValueError(f"重复注册 operation 或路径: {spec.operation_id}")
         entry = _RegisteredOp(owner=ctx.runtime.plugin_id, spec=spec, context=ctx)
+        unhook = ctx.on_admission_closed(self._notify_changed)
 
         def attach() -> object:
             self._ops[spec.operation_id] = entry
             self._by_path[spec.path] = spec.operation_id
+            self._notify_changed()
 
             def detach() -> None:
+                unhook()
                 if self._ops.get(spec.operation_id) is entry:
                     self._ops.pop(spec.operation_id, None)
                 if self._by_path.get(spec.path) == spec.operation_id:
                     self._by_path.pop(spec.path, None)
+                self._notify_changed()
 
             return detach
 
@@ -270,10 +312,10 @@ class OperationRegistry:
         path, flag_tokens = tuple(argv[:split]), argv[split:]
         if "--help" in flag_tokens:
             return OperationResult(True, self.render_help(path, actor=actor))
-        op_id = self._by_path.get(path)
-        if op_id is None:
+        entry = await self._resolve_active_op(path)
+        if entry is None:
             return OperationResult(False, f"未知命令: {' '.join(path)}", error_code="unknown_operation")
-        spec = self._ops[op_id].spec
+        op_id, spec = entry.spec.operation_id, entry.spec
         if not self._visible(spec, actor):
             return OperationResult(False, f"命令仅限用户操作: {' '.join(path)}", error_code="forbidden")
 
@@ -341,8 +383,18 @@ class OperationRegistry:
                 return OperationResult(False, f"扩展 {ext.spec.namespace} 校验失败: {err}", error_code="validation_failed")
         try:
             # 处理函数在注册者自己的作用域里运行：它的能力借用与 owner 身份不经总线转手。
-            async with self._ops[op_id].context.runtime_scope():
-                result = await spec.handler(req)
+            for attempt in range(2):
+                try:
+                    async with entry.context.runtime_scope():
+                        result = await entry.spec.handler(req)
+                    break
+                except CompositionError as err:
+                    if attempt == 0 and err.code in {"OWNER_UNAVAILABLE", "STALE_ACTIVATION"}:
+                        resolved = await self._resolve_active_op(path)
+                        if resolved is not None and resolved is not entry:
+                            entry = resolved
+                            continue
+                    raise
         except (ValueError, LookupError, PermissionError) as err:
             return OperationResult(False, str(err) or type(err).__name__, error_code="rejected")
         except Exception as err:
