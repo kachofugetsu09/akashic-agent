@@ -1,0 +1,88 @@
+/* 侧栏顶部 3×5 主卡下方的 1×1 可扩展空间图标格阵：5 列等宽模数，与侧栏左竖线对齐。 */
+.chat-space-dock {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-block: 4px 8px;
+}
+
+.chat-space-dock__tile {
+  position: relative;
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 36px;
+  place-items: center;
+  border: 1px solid var(--ak-rule-subtle);
+  border-radius: var(--ak-radius-sm);
+  padding: 0;
+  background: color-mix(in oklab, var(--ak-paper-sheet) 76%, transparent);
+  color: var(--ak-ink-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.chat-space-dock__tile:focus-visible {
+  outline: 2px solid var(--ak-rule-focus);
+  outline-offset: 2px;
+  color: var(--ak-ink-primary);
+}
+
+.chat-space-dock__tile:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) {
+  .chat-space-dock__tile:hover {
+    background: var(--ak-paper-editing);
+    border-color: var(--ak-rule-strong);
+    color: var(--ak-ink-primary);
+  }
+}
+
+.chat-space-dock__icon {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+}
+
+.chat-space-dock__icon svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.75;
+}
+
+.chat-space-dock__dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--ak-radius-full);
+  border: 1.5px solid var(--ak-paper-quiet);
+}
+
+.chat-space-dock__dot.is-alert {
+  background: var(--ak-color-status-error);
+}
+
+.chat-space-dock__dot.is-live {
+  background: var(--ak-color-status-success);
+}
+
+@media (pointer: coarse) {
+  .chat-space-dock__tile {
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .chat-space-dock__tile {
+    border-color: CanvasText;
+  }
+  .chat-space-dock__dot {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

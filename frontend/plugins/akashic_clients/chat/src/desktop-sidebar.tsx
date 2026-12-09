@@ -29,6 +29,7 @@ import {
 import type { NavigationRowAction } from "./navigation-row-menu";
 import { PluginUiSlot } from "./plugin-ui-runtime";
 import { SidebarPanelLauncher } from "./sidebar-panels";
+import { SpaceDock } from "./space-dock";
 import { DestinationFormDialog, DestinationNotice, IdentityDestinationRow, type IdentityDestinationState } from "./navigation-destinations";
 import type { DestinationControls, DestinationForm } from "@akashic/chat-ui-v1";
 
@@ -614,6 +615,7 @@ export const DesktopSidebar = memo(function DesktopSidebar({
           </span>
         </div>}
         {destination && destinationControls ? <DestinationNotice state={destination} controls={destinationControls} /> : null}
+        <SpaceDock sidebarRef={sidebarRef} onBeforeActivate={onRailAction} />
         <div className="chat-sidebar__search-row">
           {showSearch ? <label className="chat-sidebar__search" onBlur={(event) => {
             if (!query && !event.currentTarget.contains(event.relatedTarget as Node | null)) setSearchOpen(false);
