@@ -339,7 +339,8 @@ export const DesktopComposer = memo(function DesktopComposer({
         // 触摸的 click 在 pointerdown 之后按当时布局命中目标；展开必须等这次点击落定，
         // 否则工具行会顶到手指下，把点击送进模型选择。卡片空白处的点击等同点进输入框。
         const target = event.target instanceof Element ? event.target : null;
-        if (target?.closest("button, a, [role='button'], [data-radix-popper-content-wrapper]")) return;
+        // Leave native controls in the shared toolbar in charge of their own focus.
+        if (target?.closest("button, a, input, select, label, summary, [role='button'], [data-radix-popper-content-wrapper]")) return;
         setEngaged(true);
         if (!target?.closest("textarea")) textareaRef.current?.focus();
       }}
