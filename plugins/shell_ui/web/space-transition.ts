@@ -52,17 +52,48 @@ function createShadeLayer(): HTMLDivElement {
   return shade;
 }
 
-function createCardShell(label: string, iconSvg: string, width: number, height: number, extraClass = ""): HTMLDivElement {
-  const shell = document.createElement("div");
-  shell.className = `shell-space-morph-shell${extraClass ? ` ${extraClass}` : ""}`;
-  shell.style.width = `${width}px`;
-  shell.style.height = `${height}px`;
-  const icon = createIconNode(iconSvg, "shell-space-morph-badge");
-  const title = document.createElement("span");
-  title.className = "shell-space-morph-title";
-  title.textContent = label;
-  shell.append(icon, title);
-  return shell;
+function cloneHeroNode(source: HTMLElement, width: number, height: number, extraClass = ""): HTMLDivElement {
+  const wrapper = document.createElement("div");
+  wrapper.className = `shell-space-morph-shell${extraClass ? ` ${extraClass}` : ""}`;
+  wrapper.style.width = `${width}px`;
+  wrapper.style.height = `${height}px`;
+  // 保留源插件的 [data-akashic-style] 作用域属性，确保克隆顶卡内所有子元素（头像/标题/副标题）100% 命中原样式、零跳变！
+  const styleHost = source.closest<HTMLElement>("[data-akashic-style]");
+  const styleScope = styleHost?.getAttribute("data-akashic-style");
+  if (styleScope) wrapper.setAttribute("data-akashic-style", styleScope);
+  const clone = source.cloneNode(true);
+  if (clone instanceof HTMLElement) {
+    clone.classList.remove("is-space-morph-hidden");
+    clone.removeAttribute("id");
+    clone.style.width = "100%";
+    clone.style.height = "100%";
+    clone.style.margin = "0";
+    clone.style.pointerEvents = "none";
+    for (const el of clone.querySelectorAll("[id]")) el.removeAttribute("id");
+    for (const btn of clone.querySelectorAll(".herdr-brand-refresh")) {
+      if (btn instanceof HTMLElement) btn.style.visibility = "hidden";
+    }
+    const cs = getComputedStyle(source);
+    wrapper.style.fontFamily = cs.fontFamily;
+    wrapper.style.fontSize = cs.fontSize;
+    wrapper.style.lineHeight = cs.lineHeight;
+    wrapper.style.color = cs.color;
+    // 复制原有边框与圆角，防止 520ms 结束时出现卡片背景/边框跳变
+    clone.style.border = cs.border;
+    clone.style.borderRadius = cs.borderRadius;
+    clone.style.background = cs.backgroundColor;
+    clone.style.padding = cs.padding;
+    clone.style.boxSizing = "border-box";
+    wrapper.append(clone);
+  }
+  return wrapper;
+}
+
+function createMorphTile(iconSvg: string, width: number, height: number): HTMLDivElement {
+  const tile = createIconNode(iconSvg, "shell-space-morph-tile");
+  tile.style.width = `${width}px`;
+  tile.style.height = `${height}px`;
+  return tile;
 }
 
 /**
@@ -135,19 +166,21 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
     const mainOutDeg = -sbOutDeg;
     const mainInDeg = -mainOutDeg;
 
-    // 必须在启动 3D 旋转动画之前量取两面侧边栏顶卡与 1×1 格位的真实屏幕坐标，
-    // 否则入场侧栏已处于 ±90° 侧身状态，getBoundingClientRect() 会塌成 0 宽并偏到棱边。
+    // 必须在启动 3D 旋转动画之前量取两面侧边栏顶卡与 1×1 格位内框（42×28）的真实屏幕坐标，
+    // 否则入场侧栏已处于 ±90° 侧身状态，getBoundingClientRect() 会塌成 0 宽；同时两侧统一量取内框，避免 48×44 ↔ 42×28 图标跳变。
     const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]");
     const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]");
     const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`)
       ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
     const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`)
       ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
+    const fromTileBox = fromTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? fromTileEl;
+    const toTileBox = toTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? toTileEl;
 
     const heroRect = geometry?.heroRect ?? fromHeroEl?.getBoundingClientRect();
-    const tileRect = geometry?.tileRect ?? fromTileEl?.getBoundingClientRect();
+    const tileRect = geometry?.tileRect ?? fromTileBox?.getBoundingClientRect();
     const dstHeroRect = toHeroEl?.getBoundingClientRect() ?? heroRect;
-    const dstTileRect = toTileEl?.getBoundingClientRect() ?? tileRect;
+    const dstTileRect = toTileBox?.getBoundingClientRect() ?? tileRect;
 
     for (const face of [fromSidebar, toSidebar, fromMain, toMain]) {
       face.classList.add("is-prism-face");
@@ -245,18 +278,18 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
       const sxIn = dstTileRect.width / dstHeroRect.width;
       const syIn = dstTileRect.height / dstHeroRect.height;
 
-      // 出场棱面上：原 3×5 顶卡沿旋转平面向下压缩到 1×1 格位；原 1×1 图标格向上浮升展开。
-      const outShrinkCard = createCardShell(fromSpace.label, fromSpace.iconSvg, heroRect.width, heroRect.height, "is-shrinking");
-      const outLiftTile = createIconNode(toSpace.iconSvg, "shell-space-morph-tile");
-      outLiftTile.style.width = `${tileRect.width}px`;
-      outLiftTile.style.height = `${tileRect.height}px`;
+      // 出场棱面上：直接克隆原 3×5 顶卡 DOM 沿旋转平面向下压缩到 1×1 格位；原 1×1 内框向上浮升展开。
+      const outShrinkCard = fromHeroEl
+        ? cloneHeroNode(fromHeroEl, heroRect.width, heroRect.height, "is-shrinking")
+        : createMorphTile(fromSpace.iconSvg, heroRect.width, heroRect.height);
+      const outLiftTile = createMorphTile(toSpace.iconSvg, tileRect.width, tileRect.height);
       sbOutCarrier.append(outShrinkCard, outLiftTile);
 
-      // 入场棱面上：新 3×5 顶卡从 1×1 位置在旋转平面上舒展就位；退回的 1×1 图标格从顶卡位置落入 1×1 格位。
-      const inGrowCard = createCardShell(toSpace.label, toSpace.iconSvg, dstHeroRect.width, dstHeroRect.height, "is-growing");
-      const inSettleTile = createIconNode(fromSpace.iconSvg, "shell-space-morph-tile");
-      inSettleTile.style.width = `${dstTileRect.width}px`;
-      inSettleTile.style.height = `${dstTileRect.height}px`;
+      // 入场棱面上：直接克隆新 3×5 顶卡 DOM 从 1×1 格位在旋转平面上舒展就位；退回的 1×1 内框落位，首尾像素完全一致、零跳变。
+      const inGrowCard = toHeroEl
+        ? cloneHeroNode(toHeroEl, dstHeroRect.width, dstHeroRect.height, "is-growing")
+        : createMorphTile(toSpace.iconSvg, dstHeroRect.width, dstHeroRect.height);
+      const inSettleTile = createMorphTile(fromSpace.iconSvg, dstTileRect.width, dstTileRect.height);
       sbInCarrier.append(inGrowCard, inSettleTile);
 
       animations.push(

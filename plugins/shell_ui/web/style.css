@@ -207,43 +207,10 @@
     position: absolute;
     top: 0;
     left: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 10px;
-    border-radius: var(--ak-radius-md);
-    border: 1px solid var(--ak-rule-default);
-    background: var(--ak-paper-raised);
-    color: var(--ak-ink-primary);
+    display: block;
     transform-origin: top left;
     backface-visibility: hidden;
     will-change: transform, opacity;
-  }
-
-  .shell-space-morph-shell.is-growing {
-    background: var(--ak-paper-editing);
-  }
-
-  .shell-space-morph-badge {
-    display: grid;
-    width: 20px;
-    height: 20px;
-    flex: none;
-    place-items: center;
-    color: var(--ak-ink-primary);
-  }
-
-  .shell-space-morph-badge svg {
-    width: 20px;
-    height: 20px;
-  }
-
-  .shell-space-morph-title {
-    font-size: 0.9375rem;
-    font-weight: 650;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .shell-space-morph-tile {
@@ -255,8 +222,8 @@
     border-radius: var(--ak-radius-sm);
     border: 1px solid var(--ak-rule-subtle);
     background: var(--ak-paper-sheet);
-    color: var(--ak-ink-primary);
-    transform-origin: center center;
+    color: var(--ak-ink-secondary);
+    transform-origin: top left;
     backface-visibility: hidden;
     will-change: transform, opacity;
   }
