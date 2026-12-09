@@ -130,7 +130,8 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 /** 输入框里的建议菜单：选中后把 "前缀名称 " 写进草稿；条目由插件的 composer.suggest 数据源提供。 */
-export function useComposerSuggest({ value, scope, textareaRef, setValue }: {
+export function useComposerSuggest({ value, scope, textareaRef, setValue, enabled = true }: {
+  enabled?: boolean;
   value: string;
   /** 草稿身份；切换会话后 Esc 记下的位置不再生效。 */
   scope: string;
@@ -144,7 +145,7 @@ export function useComposerSuggest({ value, scope, textareaRef, setValue }: {
   const [highlight, setHighlight] = useState({ query: "", key: "" });
   // Esc 按草稿与触发位置记住；之后继续输入都当普通文字，该位置的 sigil 被删掉才失效。
   const [dismissed, setDismissed] = useState<(MentionTrigger & { scope: string }) | null>(null);
-  const trigger = caret === null ? null : findTrigger(value, caret, sigils);
+  const trigger = !enabled || caret === null ? null : findTrigger(value, caret, sigils);
   const query = trigger ? `${trigger.sigil}${trigger.start}:${trigger.query}` : "";
   const filter = trigger?.query ?? null;
   const items = useMemo(() => filter === null || !trigger ? [] : rank(all, filter,

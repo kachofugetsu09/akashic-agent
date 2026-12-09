@@ -42,8 +42,8 @@ function toggle(frame: HTMLElement, name: string, on: boolean): void {
   else if (name in frame.dataset) delete frame.dataset[name];
 }
 
-export function observeChatLayout(frame: HTMLElement): () => void {
-  portalRoot = frame;
+export function observeChatLayout(frame: HTMLElement, publish = true): () => void {
+  if (publish) portalRoot = frame;
   const low = window.matchMedia(LOW);
   const shortCoarse = window.matchMedia(SHORT_COARSE);
   const touch = window.matchMedia(TOUCH);
@@ -58,6 +58,7 @@ export function observeChatLayout(frame: HTMLElement): () => void {
     toggle(frame, "chatLow", low.matches);
     toggle(frame, "chatShort", shortCoarse.matches);
     toggle(frame, "chatTouch", touch.matches);
+    if (!publish) return;
     const next = { compact: width <= 820 || shortCoarse.matches, narrow: width <= 36 * rem, wide: width >= WIDE };
     if (next.compact === current.compact && next.narrow === current.narrow && next.wide === current.wide) return;
     current = next;

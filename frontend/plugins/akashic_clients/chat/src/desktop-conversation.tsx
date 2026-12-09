@@ -329,7 +329,7 @@ function DaySeparator({ label }: { label: string }) {
 }
 
 /** 展示完整日志，引用只定位原消息，不给工具结果补造助手身份。 */
-export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessages({ messages, activities, replySynced, refresh = 0, actionsEnabled, messageElementsRef, copiedMessageId, onReply, onEditInput, onRetry, onAbandon, onCopied, onError }: {
+export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessages({ messages, activities, replySynced, refresh = 0, actionsEnabled, messageElementsRef, copiedMessageId, onReply, onEditInput, onRetry, onAbandon, onCopied, onError, standalone = false, renderAttachment }: {
   messages: TimelineMessage[];
   activities: ReplyActivity[];
   /** 本会话的回复状态已同步（收到 reply.status）：之后没有实时活动的未收尾轮次按已结束显示。 */
@@ -343,6 +343,8 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
   onRetry: (inputId: string) => Promise<void>;
   /** 引擎放弃撞到步数上限的轮次后，用户看不到任何可点的出口；这个动作补齐它。 */
   onAbandon: () => Promise<void>;
+  standalone?: boolean;
+  renderAttachment?: React.ComponentProps<typeof TimelineMessageView>["renderAttachment"];
   onCopied: (id: string) => void;
   onError: (error: unknown) => void;
 }) {
@@ -402,7 +404,7 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
     return hosts;
   }, [visibleMessages, groups]);
   const hostedInputs = useMemo(() => new Set([...recallHosts.values()].map((input) => input.id)), [recallHosts]);
-  const recallSlot = (origin: TimelineMessage) => <PluginUiSlot name="turn.before_reasoning"
+  const recallSlot = (origin: TimelineMessage) => standalone ? null : <PluginUiSlot name="turn.before_reasoning"
     sessionId={origin.session_id} messageId={origin.id} block={{ source: origin.source }}
     refreshToken={refreshTokens.get(timelineSourceKey(origin))} />;
   const onNavigate = useCallback((id: string, partIndex?: number) => {
@@ -418,9 +420,10 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
   }, [activities, anchorIndexes, groups.completed, groups.inline.leading, messageElementsRef, stopScroll, visibleMessages]);
   // 查找跳到收在别的轮次过程里的消息时，借这里的定位展开持有它的那一轮。
   useEffect(() => {
+    if (standalone) return;
     registerFindNavigation(onNavigate);
     return () => registerFindNavigation(null);
-  }, [onNavigate]);
+  }, [onNavigate, standalone]);
   // 末尾一段不跳过渲染：新插入或刚切到 content-visibility:auto 的元素首帧按 160px 占位布局，
   // 一轮落定时正式回复会先塌成占位高度、滚动被夹紧，下一帧再弹回，形成整屏闪跳。
   // 窗口取得足够宽，切换只发生在远离视口的上方，由原生滚动锚定吸收。
@@ -441,11 +444,11 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
     }}>
     <TimelineMessageView message={message} turnStartedAt={turnStarts.get(message.id)} hideBody={groups.hiddenBodies.has(message.id) || groups.moved.has(message.id)} processMessages={groups.completed.get(message.id)} turnOpen={groups.unsettled.has(message.id)}
       inlineReply={groups.inline.outputs.has(message.id)} leadingProcess={groups.inline.leading.get(message.id)}
-      hideProcess={groups.moved.has(message.id)} lookupMessage={lookupMessage} toolResults={toolResults} onNavigate={onNavigate} onError={onError}
+      hideProcess={groups.moved.has(message.id)} renderAttachment={renderAttachment} lookupMessage={lookupMessage} toolResults={toolResults} onNavigate={onNavigate} onError={onError}
       beforeReasoning={partOnly ? undefined : (origin) => recallHosts.has(message.id) ? recallSlot(recallHosts.get(message.id)!)
         : needsBeforeReasoningFallback(origin, inputStarts) ? recallSlot(origin) : null}
       afterBody={partOnly ? undefined
-        : message.body.kind === "output" && message.body.finish === "complete" ? <PluginUiSlot
+        : !standalone && message.body.kind === "output" && message.body.finish === "complete" ? <PluginUiSlot
         name="turn.after_answer" sessionId={message.session_id} messageId={message.id} />
         : message.body.kind === "control" && message.body.action === "failure" ? <FailureRetry
           inputId={failures.retryable.get(message.id)} earlier={failures.earlier.get(message.id)}
@@ -455,12 +458,12 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
     {!partOnly && !groups.hiddenBodies.has(message.id) && !groups.moved.has(message.id) && !groups.joined.has(message.id) && !groups.unsettled.has(message.id) ? <MessageInfo
       role={message.body.kind === "input" ? "user" : "assistant"} timestamp={message.timestamp}
       lead={<time dateTime={message.timestamp}>{formatMessageTime(message.timestamp)}</time>}
-      slots={message.body.kind === "output" && message.body.finish === "complete" ? { sessionId: message.session_id, messageId: message.id } : undefined}
+      slots={!standalone && message.body.kind === "output" && message.body.finish === "complete" ? { sessionId: message.session_id, messageId: message.id } : undefined}
       copied={copiedMessageId === message.id}
       onReply={actionsEnabled && (message.body.kind === "input" || message.body.kind === "output") ? () => onReply(timelineReply(message)) : undefined}
       onEdit={userInput(message) && timelineText(message) ? () => onEditInput(timelineText(message)) : undefined}
       onCopy={timelineText(message) ? () => { void copyText(timelineReplyText(messages, message)).then(() => onCopied(message.id)).catch(onError); } : undefined} /> : null}
-    {userInput(message) && !hostedInputs.has(message.id) ? <div className="message-row agent-row">
+    {!standalone && userInput(message) && !hostedInputs.has(message.id) ? <div className="message-row agent-row">
       <div className="agent-content">{recallSlot(message)}</div>
     </div> : null}
   </div>
@@ -469,6 +472,8 @@ export const DesktopTimelineMessages = React.memo(function DesktopTimelineMessag
 }, (previous, next) => {
   // 草稿正文只更新活动行；身份/活动阶段变化才让稳定输入槽位重新读取事实。
   return previous.messages === next.messages
+    && previous.standalone === next.standalone
+    && previous.renderAttachment === next.renderAttachment
     && previous.actionsEnabled === next.actionsEnabled
     && previous.replySynced === next.replySynced
     && previous.refresh === next.refresh

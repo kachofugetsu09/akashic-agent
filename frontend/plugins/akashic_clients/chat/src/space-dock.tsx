@@ -10,7 +10,7 @@ function toRect(node: Element | null | undefined): ShellSpaceRect | undefined {
 }
 
 /**
- * 侧栏顶部 3×5 主卡下方的 1×1 可扩展空间图标格阵（每排 5 格，自动折行）。
+ * 侧栏主卡下方的紧凑空间入口，自动折行。
  * 未安装其他空间扩展时完全不渲染，保持原有侧栏零像素变化。
  */
 export function SpaceDock({ sidebarRef, onBeforeActivate }: {
@@ -38,7 +38,7 @@ export function SpaceDock({ sidebarRef, onBeforeActivate }: {
             const heroNode = sidebarRef.current?.querySelector(".chat-sidebar__brand-row");
             const geometry = {
               heroRect: toRect(heroNode),
-              tileRect: toRect(event.currentTarget),
+              tileRect: toRect(event.currentTarget.querySelector(".chat-space-dock__icon")),
             };
             const run = () => activateShellSpace(item.id, geometry);
             if (onBeforeActivate) onBeforeActivate(run);

@@ -454,7 +454,7 @@ function HistoryWindowEnd({ loading, onLoadNewer, onLatest }: {
 
 // 输入卡浮在消息区底部，展开（多行、附件、引用、排队、触屏聚焦）时会长高；消息区底部留白只按紧凑态预留，
 // 多出来的部分写进 --composer-grown，留白与回到底部按钮一起让开，最新一条回复不会被盖在卡片下面。
-function useComposerClearance(wrapRef: React.RefObject<HTMLDivElement | null>): void {
+export function useComposerClearance(wrapRef: React.RefObject<HTMLDivElement | null>): void {
   // 必要 effect：输入卡高度只能在布局后量到。
   useEffect(() => {
     const wrap = wrapRef.current;

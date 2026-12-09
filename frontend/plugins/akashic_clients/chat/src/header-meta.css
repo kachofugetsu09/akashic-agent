@@ -1,5 +1,6 @@
 /* 标题下的说明行：「在哪」与「在做什么」两组，组内小间距，组间大间距；收起与排序由脚本决定。 */
 .conversation-heading__stack { display: grid; flex: 1 1 auto; min-inline-size: 0; }
+.conversation-heading__surface-subtitle { overflow: hidden; color: var(--chat-muted); font-size: var(--chat-type-caption); text-overflow: ellipsis; white-space: nowrap; }
 .conversation-heading__stack > h1 { min-inline-size: 0; }
 .header-meta { display: flex; min-inline-size: 0; align-items: center; gap: 16px; overflow: hidden; color: var(--chat-faint);
   font-size: var(--chat-type-caption, 0.75rem); line-height: 1.5; white-space: nowrap; }

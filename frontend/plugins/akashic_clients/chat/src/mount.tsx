@@ -17,6 +17,7 @@ import { setPageBuild } from "./use-desktop-chat-controller";
 import { WebUiErrorBoundary } from "./webui-error-boundary";
 
 export type { ChatHandle, ChatHostLink } from "./chat-host";
+export { mountConversationSurface } from "./conversation-surface";
 
 export interface MountedChat extends ChatHandle {
   dispose(): void;
@@ -26,7 +27,7 @@ export interface MountedChat extends ChatHandle {
 const MODULE_BUILD = "__AKASHIC_CHAT_BUILD__";
 
 // 样式与本模块同目录发布；同一文档只插一次。开发服务器经模块注入样式，没有这份文件。
-function ensureStylesheet(): void {
+export function ensureStylesheet(): void {
   if (import.meta.env.DEV) return;
   const stylesheet = new URL(/* @vite-ignore */ "./chat-app.css", import.meta.url);
   stylesheet.search = new URL(import.meta.url).search;

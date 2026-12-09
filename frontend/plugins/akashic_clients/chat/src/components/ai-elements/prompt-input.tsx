@@ -72,6 +72,7 @@ export type PromptInputProps = Omit<
   "onSubmit" | "onError"
 > & {
   multiple?: boolean;
+  accept?: string;
   /** 附件归属（会话草稿键）；变化时当前附件存到旧键名下，换出新键的那一份。 */
   attachmentKey?: string;
   /** 单个附件上限（字节）；超出的文件不入列，交给 onRejectFiles 提示。 */
@@ -92,6 +93,7 @@ export type PromptInputProps = Omit<
 export const PromptInput = ({
   className,
   multiple,
+  accept,
   attachmentKey = "",
   maxFileSize,
   maxFiles = Number.POSITIVE_INFINITY,
@@ -304,6 +306,7 @@ export const PromptInput = ({
         ref={inputRef}
         title="选择要上传的文件"
         type="file"
+          accept={accept}
       />
       <form
         className={cn("w-full", className)}
