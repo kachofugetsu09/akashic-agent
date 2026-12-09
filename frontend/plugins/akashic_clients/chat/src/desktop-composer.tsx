@@ -220,7 +220,7 @@ export const DesktopComposer = memo(function DesktopComposer({
   const referenceDragActive = useReferenceDrop(cardRef, draftKey, chatReady && !standalone);
   const steerable = Boolean(onSteer) && generating && !hasAttachments && !replyTarget && references.length === 0 && quotes.length === 0;
   const submit = useCallback(async (text: string, files: ComposerFile[]) => {
-    if (!canSend) throw new Error(sendProblem || "聊天服务暂不可用，请稍后重试。");
+    if (!canSend && !steerable) throw new Error(sendProblem || "聊天服务暂不可用，请稍后重试。");
     const wasExpanded = expanded;
     setInput("");
     setExpanded(false);
