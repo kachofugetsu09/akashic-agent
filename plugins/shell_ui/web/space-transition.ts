@@ -135,6 +135,20 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
     const mainOutDeg = -sbOutDeg;
     const mainInDeg = -mainOutDeg;
 
+    // 必须在启动 3D 旋转动画之前量取两面侧边栏顶卡与 1×1 格位的真实屏幕坐标，
+    // 否则入场侧栏已处于 ±90° 侧身状态，getBoundingClientRect() 会塌成 0 宽并偏到棱边。
+    const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]");
+    const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]");
+    const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`)
+      ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
+    const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`)
+      ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
+
+    const heroRect = geometry?.heroRect ?? fromHeroEl?.getBoundingClientRect();
+    const tileRect = geometry?.tileRect ?? fromTileEl?.getBoundingClientRect();
+    const dstHeroRect = toHeroEl?.getBoundingClientRect() ?? heroRect;
+    const dstTileRect = toTileEl?.getBoundingClientRect() ?? tileRect;
+
     for (const face of [fromSidebar, toSidebar, fromMain, toMain]) {
       face.classList.add("is-prism-face");
       markedFaces.push(face);
@@ -158,18 +172,21 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
 
     const sbOutCarrier = document.createElement("div");
     sbOutCarrier.className = "shell-prism-carrier is-sidebar-carrier";
+    sbOutCarrier.dataset.prismRole = "sb-out";
     sbOutCarrier.style.width = `${sbW}px`;
     const sbOutShade = createShadeLayer();
     sbOutCarrier.append(sbOutShade);
 
     const sbInCarrier = document.createElement("div");
     sbInCarrier.className = "shell-prism-carrier is-sidebar-carrier";
+    sbInCarrier.dataset.prismRole = "sb-in";
     sbInCarrier.style.width = `${sbW}px`;
     const sbInShade = createShadeLayer();
     sbInCarrier.append(sbInShade);
 
     const mainOutCarrier = document.createElement("div");
     mainOutCarrier.className = "shell-prism-carrier is-main-carrier";
+    mainOutCarrier.dataset.prismRole = "main-out";
     mainOutCarrier.style.left = `${sbW}px`;
     mainOutCarrier.style.width = `${mainW}px`;
     const mainOutShade = createShadeLayer();
@@ -177,6 +194,7 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
 
     const mainInCarrier = document.createElement("div");
     mainInCarrier.className = "shell-prism-carrier is-main-carrier";
+    mainInCarrier.dataset.prismRole = "main-in";
     mainInCarrier.style.left = `${sbW}px`;
     mainInCarrier.style.width = `${mainW}px`;
     const mainInShade = createShadeLayer();
@@ -198,22 +216,12 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
     );
 
     // 3×5 ⇄ 1×1 空间互换：直接贴合在旋转的侧边栏棱柱平面（sbOutCarrier / sbInCarrier）上完成位移与缩放。
-    const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]");
-    const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]");
-    const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`)
-      ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
-    const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`)
-      ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
-
-    const heroRect = geometry?.heroRect ?? fromHeroEl?.getBoundingClientRect();
-    const tileRect = geometry?.tileRect ?? fromTileEl?.getBoundingClientRect();
-    const dstHeroRect = toHeroEl?.getBoundingClientRect() ?? heroRect;
-    const dstTileRect = toTileEl?.getBoundingClientRect() ?? tileRect;
-
     if (
       heroRect && tileRect && dstHeroRect && dstTileRect
       && heroRect.width > 0 && heroRect.height > 0
       && tileRect.width > 0 && tileRect.height > 0
+      && dstHeroRect.width > 0 && dstHeroRect.height > 0
+      && dstTileRect.width > 0 && dstTileRect.height > 0
     ) {
       hideEl(fromHeroEl);
       hideEl(toHeroEl);
@@ -225,10 +233,12 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
       const tx = tileRect.left - fromSbRect.left;
       const ty = tileRect.top - fromSbRect.top;
 
-      const dhx = dstHeroRect.left - fromSbRect.left;
-      const dhy = dstHeroRect.top - fromSbRect.top;
-      const dtx = dstTileRect.left - fromSbRect.left;
-      const dty = dstTileRect.top - fromSbRect.top;
+      const dstBaseX = toSbRect?.left ?? fromSbRect.left;
+      const dstBaseY = toSbRect?.top ?? fromSbRect.top;
+      const dhx = dstHeroRect.left - dstBaseX;
+      const dhy = dstHeroRect.top - dstBaseY;
+      const dtx = dstTileRect.left - dstBaseX;
+      const dty = dstTileRect.top - dstBaseY;
 
       const sxOut = tileRect.width / heroRect.width;
       const syOut = tileRect.height / heroRect.height;
