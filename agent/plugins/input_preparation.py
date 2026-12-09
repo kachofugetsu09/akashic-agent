@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from agent.plugin_composition.config_input import load_config, config_bytes, CONFIG_INPUT
+from agent.plugins.drain_safety import check_drain_safety_source, PluginDrainSafetyError
 from agent.plugins.importer import (
     ensure_source_compiles,
     record_source_compile,
@@ -32,6 +34,7 @@ from agent.plugins.static_manifest import (
 )
 
 PLUGIN_INPUT_API = 3
+logger = logging.getLogger(__name__)
 # watcher 与运行变化比较共用排除规则；安装来源摘要仍包含来源标签。
 SOURCE_EXCLUDED_NAMES = frozenset({
     ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv",
@@ -81,7 +84,8 @@ def read_initial_config(plugin_dir: Path) -> tuple[dict[str, object], str] | Non
 
 
 # Check every Python source before publishing an installation pointer.
-def check_plugin_source(code_dir: Path) -> None:
+def check_plugin_source(code_dir: Path, *, enforce_drain_safety: bool = False) -> None:
+    drain_violations: list[str] = []
     for source_path in sorted(code_dir.rglob("*.py")):
         if any(part in {"__pycache__", ".venv", "node_modules"} for part in source_path.parts):
             continue
@@ -89,7 +93,7 @@ def check_plugin_source(code_dir: Path) -> None:
             source_bytes = source_path.read_bytes()
             # UTF-8 严格性保持不变；同一内容只在首次真正编译，之后以内容哈希
             # 事实命中；未命中时经与导入共用的 PEP 552 缓存编译，同时温暖导入。
-            source_bytes.decode("utf-8")
+            source_text = source_bytes.decode("utf-8")
             if not source_compile_verified(source_bytes):
                 ensure_source_compiles(source_bytes, str(source_path))
                 record_source_compile(source_bytes)
@@ -97,6 +101,12 @@ def check_plugin_source(code_dir: Path) -> None:
             raise PluginSourceCompileError(
                 f"插件源码无法编译: {source_path}"
             ) from error
+        rel = source_path.relative_to(code_dir).as_posix()
+        drain_violations.extend(check_drain_safety_source(source_text, rel))
+    if drain_violations:
+        if enforce_drain_safety:
+            raise PluginDrainSafetyError("插件排空安全检查未通过:\n" + "\n".join(drain_violations))
+        logger.warning("已安装插件存在排空安全告警 (%s): %s", code_dir.name, "; ".join(drain_violations))
 
 
 def prepare_plugin_input(

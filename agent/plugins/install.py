@@ -204,7 +204,7 @@ def install_git_plugin(
         if re.fullmatch(r"[0-9a-f]{40}", source_revision) is None:
             raise RuntimeError(f"插件 Git HEAD 无效: {source_revision}")
         static_manifest = load_static_plugin_manifest(clone_root)
-        check_plugin_source(clone_root)
+        check_plugin_source(clone_root, enforce_drain_safety=True)
         _ = read_initial_config(clone_root)
         plugin_name = _validate_path_segment(static_manifest.name, "插件 name")
         # 已被 Core 吸收的身份不再作为外置插件安装：在写 cache、patch 和安装记录之前拒绝，与 pkg install 的说明一致。

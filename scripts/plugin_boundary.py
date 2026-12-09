@@ -52,6 +52,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from agent.plugins.drain_safety import check_drain_safety_source
 POLICY_PATH = REPO_ROOT / "plugin_boundary.toml"
 EXTRA_TIERS_FILE = "extra_tiers.toml"
 BASELINE_PATH = REPO_ROOT / "plugin_boundary_baseline.toml"
@@ -1057,6 +1061,9 @@ def run_check(base: str | None = None) -> int:
     errors.extend(ui_errors)
     errors.extend(check_shared_layout())
     errors.extend(check_plugin_dag(imports))
+    for rel, source_text in sorted(current_sources.items()):
+        if is_plugin_file(rel):
+            errors.extend(f"DRAIN: {item}" for item in check_drain_safety_source(source_text, rel))
 
     if errors:
         print("插件边界门未通过：", file=sys.stderr)

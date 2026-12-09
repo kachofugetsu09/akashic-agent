@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import MutableMapping
+from contextlib import suppress
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -112,8 +113,11 @@ class LiveDashboardMiddleware:
             await _reject_web_request(*rejection, scope, receive, send)
             return
         if ui_passthrough:
-            async with ui_context.runtime_scope():
-                await self._app(scope, receive, send)  # type: ignore[operator]
+            if scope_type == "http" and scope.get("method") in {"GET", "HEAD"}:
+                await _run_read_http(ui_context, lambda tracked: self._app(scope, receive, tracked), scope, receive, send)  # type: ignore[operator,arg-type]
+            else:
+                async with ui_context.runtime_scope():
+                    await self._app(scope, receive, send)  # type: ignore[operator]
             return
         if scope_type == "websocket":
             assert captured is not None
@@ -122,6 +126,16 @@ class LiveDashboardMiddleware:
             return
         assert binding is not None
         assert route is not None
+        if scope_type == "http" and scope.get("method") in {"GET", "HEAD"}:
+            async def run_bound(tracked_send: Any) -> None:
+                with plugin_entrypoint(
+                    plugin_id=binding.plugin_id, generation_id=binding.generation_id,
+                    fiber=binding.plugin_id, operation="dashboard.http", entrypoint=route.path,
+                ):
+                    await binding.app(scope, receive, tracked_send)
+
+            await _run_read_http(binding.context, run_bound, scope, receive, send)
+            return
         async with binding.context.runtime_scope():
             with plugin_entrypoint(
                 plugin_id=binding.plugin_id,
@@ -131,6 +145,50 @@ class LiveDashboardMiddleware:
                 entrypoint=route.path,
             ):
                 await binding.app(scope, receive, send)
+
+
+async def _run_read_http(
+    owner_context: Context,
+    run_app: Any,
+    scope: dict[str, Any],
+    receive: Any,
+    send: Any,
+) -> None:
+    """运行无副作用 Dashboard GET/HEAD 请求；owner 卸载时在协议边界即时收尾。"""
+    started = False
+    fixed_length = False
+
+    async def tracked_send(message: MutableMapping[str, Any]) -> None:
+        nonlocal started, fixed_length
+        is_start = message.get("type") == "http.response.start"
+        has_len = is_start and any(
+            bytes(k).lower() == b"content-length" for k, _ in message.get("headers", ())
+        )
+        await send(message)
+        if is_start:
+            started = True
+            fixed_length = has_len
+
+    read_scope = None
+    try:
+        async with owner_context.read_scope() as entered:
+            read_scope = entered
+            await run_app(tracked_send)
+    except CompositionError as error:
+        if not started and error.code in {"OWNER_UNAVAILABLE", "STALE_ACTIVATION", "INACTIVE_SERVICE"}:
+            await _reject_web_request(409, "stale_catalog", scope, receive, send)
+            return
+        raise
+    except asyncio.CancelledError:
+        if read_scope is None or not read_scope.consume_unload_cancel():
+            raise
+        if not started:
+            await _reject_web_request(409, "stale_catalog", scope, receive, send)
+            return
+        if fixed_length:
+            raise RuntimeError("Dashboard 静态固定长度响应在换代期间中断") from None
+        with suppress(OSError, RuntimeError):
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
 async def _run_dashboard_websocket(

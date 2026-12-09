@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Literal
@@ -93,22 +93,27 @@ logger = logging.getLogger(__name__)
 class _HttpClient:
     client: httpx.AsyncClient
     requests: int = 0
+    retired: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class _HttpClients:
-    """Web Shell 独占端点连接池；已撤回端点只排空已有响应。"""
+    """Web Shell 独占端点连接池；已撤回端点通知长流收尾并排空已有响应。"""
 
     def __init__(self) -> None:
         self._current: dict[Endpoint, _HttpClient] = {}
         self._retired: set[_HttpClient] = set()
+        self._known: frozenset[Endpoint] | None = None
         self._lock = asyncio.Lock()
 
     async def update(self, endpoints: tuple[Endpoint, ...]) -> None:
-        """按实际发布计划退休旧池；长流结束前不关闭其底层连接。"""
+        """按实际发布计划退休旧池并通知其事件流在块边界收尾。"""
+        active = frozenset(endpoints)
         async with self._lock:
+            self._known = active
             for endpoint, entry in tuple(self._current.items()):
-                if endpoint not in endpoints:
+                if endpoint not in active:
                     del self._current[endpoint]
+                    entry.retired.set()
                     self._retired.add(entry)
             for entry in tuple(self._retired):
                 if entry.requests == 0:
@@ -116,7 +121,7 @@ class _HttpClients:
                     self._retired.remove(entry)
 
     @asynccontextmanager
-    async def open(self, endpoint: Endpoint) -> AsyncIterator[httpx.AsyncClient]:
+    async def open_entry(self, endpoint: Endpoint) -> AsyncIterator[_HttpClient]:
         """请求持有借用直到响应结束；Cookie 与鉴权只来自当前浏览器请求。"""
         # 1. 完整端点身份含 owner、generation 和地址，不跨换代复用旧 socket。
         async with self._lock:
@@ -130,10 +135,14 @@ class _HttpClients:
                     base_url="http://akashic-runtime", timeout=httpx.Timeout(30.0, read=None),
                     cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
                 ))
-                self._current[endpoint] = entry
+                if self._known is not None and endpoint not in self._known:
+                    entry.retired.set()
+                    self._retired.add(entry)
+                else:
+                    self._current[endpoint] = entry
             entry.requests += 1
         try:
-            yield entry.client
+            yield entry
         finally:
             # 2. 最后一个响应负责完成旧池的排空。
             async with self._lock:
@@ -160,7 +169,7 @@ class _ProxyStreamingResponse(StreamingResponse):
         status_code: int,
         headers: Mapping[str, str],
         close: Callable[[], Awaitable[None]],
-        stopping: asyncio.Event | None = None,
+        stopping: tuple[asyncio.Event, ...] = (),
     ) -> None:
         super().__init__(content, status_code=status_code, headers=headers)
         self._close = close
@@ -168,7 +177,7 @@ class _ProxyStreamingResponse(StreamingResponse):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            if self._stopping is None:
+            if not self._stopping:
                 await super().__call__(scope, receive, send)
             else:
                 await self._relay_until_stopping(self._stopping, scope, receive, send)
@@ -177,8 +186,8 @@ class _ProxyStreamingResponse(StreamingResponse):
         finally:
             await self._close()
 
-    # 事件流没有自然结尾；停机时在块边界正常收尾，浏览器按自身重连策略连到新进程。
-    async def _relay_until_stopping(self, stopping: asyncio.Event, scope: Scope,
+    # 事件流没有自然结尾；停机或旧代端点退休时在块边界正常收尾，浏览器按自身重连策略连到新端点。
+    async def _relay_until_stopping(self, stopping: tuple[asyncio.Event, ...], scope: Scope,
                                     receive: Receive, send: Send) -> None:
         started = False
 
@@ -188,9 +197,9 @@ class _ProxyStreamingResponse(StreamingResponse):
             await send(message)
 
         relay = asyncio.ensure_future(super().__call__(scope, receive, tracked))
-        stop = asyncio.ensure_future(stopping.wait())
+        stops = tuple(asyncio.ensure_future(event.wait()) for event in stopping)
         try:
-            _ = await asyncio.wait({relay, stop}, return_when=asyncio.FIRST_COMPLETED)
+            _ = await asyncio.wait({relay, *stops}, return_when=asyncio.FIRST_COMPLETED)
             if relay.done():
                 return relay.result()
             _ = relay.cancel()
@@ -200,7 +209,7 @@ class _ProxyStreamingResponse(StreamingResponse):
                 with suppress(OSError, ClientDisconnect):
                     await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
-            for task in (relay, stop):
+            for task in (relay, *stops):
                 if not task.done():
                     _ = task.cancel()
                     with suppress(asyncio.CancelledError):
@@ -378,8 +387,8 @@ async def _guard_verdict(clients: _HttpClients, guard: Endpoint, headers: Mappin
     verdict: httpx.Response | None = None
     for attempt in range(2):
         try:
-            async with clients.open(guard) as client:
-                verdict = await client.get("/_guard/check", headers=forwarded, timeout=10)
+            async with clients.open_entry(guard) as entry:
+                verdict = await entry.client.get("/_guard/check", headers=forwarded, timeout=10)
             last_error = None
             break
         except httpx.HTTPError as error:
@@ -631,7 +640,8 @@ async def _proxy_http(
 
     # 2. 借用跨越整个流式响应；异常、取消和浏览器断连都先关闭响应再归还借用。
     async with AsyncExitStack() as lifetime:
-        client = await lifetime.enter_async_context(clients.open(endpoint))
+        entry = await lifetime.enter_async_context(clients.open_entry(endpoint))
+        client = entry.client
         try:
             logger.debug("[web_shell.proxy] http relay start socket=%s target=%s method=%s",
                          socket_path, target_path, request.method)
@@ -648,9 +658,11 @@ async def _proxy_http(
         response_headers = {name: value for name, value in upstream.headers.items()
                             if name.lower() in _RESPONSE_HEADERS_ALLOWED}
         event_stream = upstream.headers.get("content-type", "").startswith("text/event-stream")
-        return _ProxyStreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
-                                       headers=response_headers, close=lifetime.pop_all().aclose,
-                                       stopping=streams_stopping if event_stream else None)
+        return _ProxyStreamingResponse(
+            upstream.aiter_raw(), status_code=upstream.status_code,
+            headers=response_headers, close=lifetime.pop_all().aclose,
+            stopping=(streams_stopping, entry.retired) if event_stream else (),
+        )
 
 
 # 只接手长度已知且不大的 JSON；没有长度（流式生成）或超过上限的正文照旧边收边转，HEAD 没有正文也照旧。

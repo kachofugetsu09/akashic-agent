@@ -2875,10 +2875,14 @@ class PluginManager:
             await asyncio.wait((previous.task,))
         if self._handoffs:
             _ = await asyncio.wait(tuple(self._handoffs.values()))
-        # 各 Fiber 的在途调用排空共用本次关闭的期限，不各自从头等满上限；
-        # 容器停止宽限按这一个期限配置，超时走既有的代清理交接。
+        # 各 Fiber 的在途调用排空预留停机收尾窗口，避免 Fiber 排空超时与外层操作截止同刻触发而冲掉 GenerationCleanupPending 交接。
         operation = current_operation.get()
-        token = drain_deadline.set(None if operation is None else operation.deadline)
+        fiber_deadline: float | None = None
+        if operation is not None:
+            remaining = max(0.0, operation.deadline - asyncio.get_running_loop().time())
+            reserve = min(20.0, remaining * 0.2)
+            fiber_deadline = operation.deadline - reserve
+        token = drain_deadline.set(fiber_deadline)
         try:
             await self._terminate_all()
         finally:
