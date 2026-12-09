@@ -112,11 +112,9 @@
     overscroll-behavior: contain;
   }
 
-  /* 空间页 90° 立方体翻转舞台与 3×5⇄1×1 FLIP 共享元素层（纯合成线程 transform/opacity）。 */
+  /* 空间页双反旋 3D 棱柱舞台与棱面贴合 3×5⇄1×1 互换（纯合成线程 transform/opacity）。 */
   .shell-view-stack.is-cube-turning {
-    perspective: 2400px;
-    perspective-origin: 50% 50%;
-    background: var(--ak-paper-sheet);
+    background: color-mix(in oklab, var(--ak-ink-primary) 6%, var(--ak-paper-sheet));
   }
 
   .shell-view.is-cube-leaving,
@@ -130,26 +128,94 @@
     will-change: transform, opacity;
   }
 
+  .shell-view-stack.is-dual-prism-turning .shell-view.is-cube-leaving,
+  .shell-view-stack.is-dual-prism-turning .shell-view.is-cube-entering {
+    overflow: visible;
+    background: transparent;
+  }
+
+  .shell-view-stack.is-dual-prism-turning .conversation-page,
+  .shell-view-stack.is-dual-prism-turning .conversation-page-chat,
+  .shell-view-stack.is-dual-prism-turning .akashic-chat,
+  .shell-view-stack.is-dual-prism-turning .chat-shell,
+  .shell-view-stack.is-dual-prism-turning .chat-shell-body,
+  .shell-view-stack.is-dual-prism-turning .herdr-root {
+    overflow: visible;
+  }
+
   .shell-view.is-cube-leaving { z-index: 1; pointer-events: none; }
   .shell-view.is-cube-entering { z-index: 2; }
 
-  .shell-space-morph-layer {
+  .is-prism-face {
+    position: relative;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform-origin: 50% 50%;
+    will-change: transform;
+  }
+
+  .is-prism-sidebar {
+    z-index: 6;
+  }
+
+  .is-prism-main {
+    z-index: 2;
+  }
+
+  .is-space-morph-hidden {
+    visibility: hidden;
+  }
+
+  .shell-prism-fx-layer {
     position: absolute;
     inset: 0;
-    z-index: 20;
+    z-index: 25;
     pointer-events: none;
     overflow: hidden;
+  }
+
+  .shell-prism-carrier {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    transform-origin: 50% 50%;
+    will-change: transform;
+  }
+
+  .shell-prism-carrier.is-sidebar-carrier {
+    z-index: 8;
+  }
+
+  .shell-prism-carrier.is-main-carrier {
+    z-index: 4;
+  }
+
+  .shell-prism-shade {
+    position: absolute;
+    inset: 0;
+    background: var(--ak-color-shadow);
+    pointer-events: none;
+    will-change: opacity;
   }
 
   .shell-space-morph-shell {
     position: absolute;
     top: 0;
     left: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
     border-radius: var(--ak-radius-md);
     border: 1px solid var(--ak-rule-default);
     background: var(--ak-paper-raised);
-    box-shadow: var(--ak-elevation-float);
+    color: var(--ak-ink-primary);
     transform-origin: top left;
+    backface-visibility: hidden;
     will-change: transform, opacity;
   }
 
@@ -157,25 +223,46 @@
     background: var(--ak-paper-editing);
   }
 
-  .shell-space-morph-icon {
+  .shell-space-morph-badge {
+    display: grid;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    place-items: center;
+    color: var(--ak-ink-primary);
+  }
+
+  .shell-space-morph-badge svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .shell-space-morph-title {
+    font-size: 0.9375rem;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .shell-space-morph-tile {
     position: absolute;
     top: 0;
     left: 0;
     display: grid;
-    width: 32px;
-    height: 32px;
     place-items: center;
     border-radius: var(--ak-radius-sm);
     border: 1px solid var(--ak-rule-subtle);
-    background: var(--ak-paper-editing);
+    background: var(--ak-paper-sheet);
     color: var(--ak-ink-primary);
     transform-origin: center center;
+    backface-visibility: hidden;
     will-change: transform, opacity;
   }
 
-  .shell-space-morph-icon svg {
-    width: 17px;
-    height: 17px;
+  .shell-space-morph-tile svg {
+    width: 22px;
+    height: 22px;
   }
 
   /* 功能设置：居中面板，左栏分节导航与右栏内容同一张纸，不另铺底色；

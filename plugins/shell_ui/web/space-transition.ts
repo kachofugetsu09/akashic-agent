@@ -1,7 +1,7 @@
 import type { ShellSpaceItem, ShellSpaceTransitionGeometry } from "@akashic/shell-ui-v1";
 
-const CUBE_DURATION_MS = 480;
-const CUBE_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
+const PRISM_DURATION_MS = 520;
+const PRISM_EASING = "cubic-bezier(0.28, 0.78, 0.16, 1)";
 
 export interface SpaceTransitionRequest {
   stack: HTMLElement;
@@ -27,10 +27,49 @@ function createIconNode(iconSvg: string, className: string): HTMLDivElement {
   return el;
 }
 
+function prismFrames(perspectivePx: number, halfPx: number, fromDeg: number, toDeg: number): Keyframe[] {
+  const midDeg = (fromDeg + toDeg) / 2;
+  return [
+    {
+      transform: `perspective(${perspectivePx}px) translateZ(-${halfPx}px) rotateY(${fromDeg}deg) translateZ(${halfPx}px)`,
+      offset: 0,
+    },
+    {
+      transform: `perspective(${perspectivePx}px) translateZ(-${halfPx}px) rotateY(${midDeg}deg) translateZ(${halfPx}px)`,
+      offset: 0.5,
+    },
+    {
+      transform: `perspective(${perspectivePx}px) translateZ(-${halfPx}px) rotateY(${toDeg}deg) translateZ(${halfPx}px)`,
+      offset: 1,
+    },
+  ];
+}
+
+function createShadeLayer(): HTMLDivElement {
+  const shade = document.createElement("div");
+  shade.className = "shell-prism-shade";
+  shade.setAttribute("aria-hidden", "true");
+  return shade;
+}
+
+function createCardShell(label: string, iconSvg: string, width: number, height: number, extraClass = ""): HTMLDivElement {
+  const shell = document.createElement("div");
+  shell.className = `shell-space-morph-shell${extraClass ? ` ${extraClass}` : ""}`;
+  shell.style.width = `${width}px`;
+  shell.style.height = `${height}px`;
+  const icon = createIconNode(iconSvg, "shell-space-morph-badge");
+  const title = document.createElement("span");
+  title.className = "shell-space-morph-title";
+  title.textContent = label;
+  shell.append(icon, title);
+  return shell;
+}
+
 /**
- * 120Hz 合成线程空间转场：整页绕共享竖轴做 90° 立方体棱面翻转，
- * 并在提供 heroRect/tileRect 时同步播前景 3×5 ⇄ 1×1 FLIP 共享元素形变。
- * 返回清理函数：连续切面或卸载时可随时取消，不留残留样式与临时节点。
+ * 120Hz 合成线程双反旋 3D 棱柱转场：
+ * - 宽屏双列模式：侧边栏棱柱向左旋（0°→-90° / +90°→0°），主对话棱柱向右旋（0°→+90° / -90°→0°）；
+ * - 3×5 ⇄ 1×1 空间卡互换贴合在正在旋转的侧边栏棱柱平面上，随棱面一起转向新平面，绝不浮在 2D 屏幕前；
+ * - 窄屏或侧栏收起时自动降级为单棱柱翻转，减少动态偏好下直接切换。
  */
 export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void {
   const { stack, fromView, toView, fromSpace, toSpace, direction, geometry } = req;
@@ -39,101 +78,217 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
   const stackRect = stack.getBoundingClientRect();
   if (stackRect.width <= 0 || stackRect.height <= 0) return () => {};
 
-  const half = Math.round(stackRect.width / 2);
   const animations: Animation[] = [];
-  let morphLayer: HTMLDivElement | null = null;
+  const hiddenNodes: HTMLElement[] = [];
+  const tempNodes: HTMLElement[] = [];
+  const markedFaces: HTMLElement[] = [];
   let disposed = false;
+
+  const hideEl = (el: Element | null) => {
+    if (el instanceof HTMLElement) {
+      el.classList.add("is-space-morph-hidden");
+      hiddenNodes.push(el);
+    }
+  };
 
   stack.classList.add("is-cube-turning");
   fromView.classList.add("is-cube-leaving");
   fromView.inert = true;
   toView.classList.add("is-cube-entering");
 
-  const outAngle = direction === 1 ? -90 : 90;
-  const inAngle = direction === 1 ? 90 : -90;
+  const fromSidebar = fromView.querySelector<HTMLElement>('[data-space-region="sidebar"]');
+  const toSidebar = toView.querySelector<HTMLElement>('[data-space-region="sidebar"]');
+  const fromMain = fromView.querySelector<HTMLElement>('[data-space-region="main"]');
+  const toMain = toView.querySelector<HTMLElement>('[data-space-region="main"]');
 
-  animations.push(
-    fromView.animate(
-      [
-        { transform: `translateZ(-${half}px) rotateY(0deg) translateZ(${half}px)`, opacity: 1 },
-        { transform: `translateZ(-${half}px) rotateY(${outAngle}deg) translateZ(${half}px)`, opacity: 0.82 },
-      ],
-      { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-    ),
-    toView.animate(
-      [
-        { transform: `translateZ(-${half}px) rotateY(${inAngle}deg) translateZ(${half}px)`, opacity: 0.82 },
-        { transform: `translateZ(-${half}px) rotateY(0deg) translateZ(${half}px)`, opacity: 1 },
-      ],
-      { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-    ),
+  const fromSbRect = fromSidebar?.getBoundingClientRect();
+  const toSbRect = toSidebar?.getBoundingClientRect();
+  const fromMainRect = fromMain?.getBoundingClientRect();
+  const toMainRect = toMain?.getBoundingClientRect();
+
+  const canDualPrism = Boolean(
+    stackRect.width > 760
+    && fromSidebar && toSidebar && fromMain && toMain
+    && fromSbRect && toSbRect && fromMainRect && toMainRect
+    && fromSbRect.width >= 140 && toSbRect.width >= 140
+    && fromMainRect.width >= 280 && toMainRect.width >= 280,
   );
 
-  // 前景 3×5 ⇄ 1×1 共享元素 FLIP：外壳缩放 + 图标等比飞行，零文字拉伸。
-  const hero = geometry?.heroRect;
-  const tile = geometry?.tileRect;
-  if (hero && tile && hero.width > 0 && hero.height > 0 && tile.width > 0 && tile.height > 0) {
-    morphLayer = document.createElement("div");
-    morphLayer.className = "shell-space-morph-layer";
-    morphLayer.setAttribute("aria-hidden", "true");
+  const timing: KeyframeAnimationOptions = {
+    duration: PRISM_DURATION_MS,
+    easing: PRISM_EASING,
+    fill: "both",
+  };
 
-    const hx = hero.left - stackRect.left;
-    const hy = hero.top - stackRect.top;
-    const tx = tile.left - stackRect.left;
-    const ty = tile.top - stackRect.top;
-    const sx = tile.width / hero.width;
-    const sy = tile.height / hero.height;
+  if (canDualPrism && fromSidebar && toSidebar && fromMain && toMain && fromSbRect && fromMainRect) {
+    stack.classList.add("is-dual-prism-turning");
+    const sbW = Math.round(fromSbRect.width);
+    const mainW = Math.round(fromMainRect.width);
+    const halfS = Math.max(80, Math.round(sbW / 2));
+    const halfM = Math.min(420, Math.max(160, Math.round(mainW / 2)));
+    const perspS = Math.max(1200, Math.round(sbW * 4.8));
+    const perspM = Math.max(1900, Math.round(mainW * 1.9));
 
-    const shrinkShell = document.createElement("div");
-    shrinkShell.className = "shell-space-morph-shell is-shrinking";
-    shrinkShell.style.width = `${hero.width}px`;
-    shrinkShell.style.height = `${hero.height}px`;
+    // 正向（如 Akashic → Herdr）：侧栏向左转 (-90°)，主对话区向右转 (+90°)；返回时优雅回旋归位。
+    const sbOutDeg = direction === 1 ? -90 : 90;
+    const sbInDeg = -sbOutDeg;
+    const mainOutDeg = -sbOutDeg;
+    const mainInDeg = -mainOutDeg;
 
-    const growShell = document.createElement("div");
-    growShell.className = "shell-space-morph-shell is-growing";
-    growShell.style.width = `${hero.width}px`;
-    growShell.style.height = `${hero.height}px`;
-
-    const outIcon = createIconNode(fromSpace.iconSvg, "shell-space-morph-icon");
-    const inIcon = createIconNode(toSpace.iconSvg, "shell-space-morph-icon is-incoming");
-
-    morphLayer.append(shrinkShell, growShell, outIcon, inIcon);
-    stack.append(morphLayer);
-
-    const heroIconX = hx + 11;
-    const heroIconY = hy + 10;
-    const tileIconX = tx + (tile.width - 32) / 2;
-    const tileIconY = ty + (tile.height - 32) / 2;
+    for (const face of [fromSidebar, toSidebar, fromMain, toMain]) {
+      face.classList.add("is-prism-face");
+      markedFaces.push(face);
+    }
+    fromSidebar.classList.add("is-prism-sidebar");
+    toSidebar.classList.add("is-prism-sidebar");
+    fromMain.classList.add("is-prism-main");
+    toMain.classList.add("is-prism-main");
 
     animations.push(
-      shrinkShell.animate(
-        [
-          { transform: `translate3d(${hx}px, ${hy}px, 0) scale(1, 1)`, opacity: 0.94 },
-          { transform: `translate3d(${tx}px, ${ty}px, 0) scale(${sx}, ${sy})`, opacity: 0.78 },
-        ],
-        { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-      ),
-      growShell.animate(
-        [
-          { transform: `translate3d(${tx}px, ${ty}px, 0) scale(${sx}, ${sy})`, opacity: 0.88 },
-          { transform: `translate3d(${hx}px, ${hy}px, 0) scale(1, 1)`, opacity: 1 },
-        ],
-        { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-      ),
-      outIcon.animate(
-        [
-          { transform: `translate3d(${heroIconX}px, ${heroIconY}px, 0) scale(1)`, opacity: 1 },
-          { transform: `translate3d(${tileIconX}px, ${tileIconY}px, 0) scale(0.84)`, opacity: 0.92 },
-        ],
-        { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-      ),
-      inIcon.animate(
-        [
-          { transform: `translate3d(${tileIconX}px, ${tileIconY}px, 0) scale(0.84)`, opacity: 0.92 },
-          { transform: `translate3d(${heroIconX}px, ${heroIconY}px, 0) scale(1)`, opacity: 1 },
-        ],
-        { duration: CUBE_DURATION_MS, easing: CUBE_EASING, fill: "both" },
-      ),
+      fromSidebar.animate(prismFrames(perspS, halfS, 0, sbOutDeg), timing),
+      toSidebar.animate(prismFrames(perspS, halfS, sbInDeg, 0), timing),
+      fromMain.animate(prismFrames(perspM, halfM, 0, mainOutDeg), timing),
+      toMain.animate(prismFrames(perspM, halfM, mainInDeg, 0), timing),
+    );
+
+    // 立体光影层（贴合在左右棱柱旋转平面上，纯 opacity + transform 合成线程，零重绘）：
+    const fxLayer = document.createElement("div");
+    fxLayer.className = "shell-prism-fx-layer";
+    fxLayer.setAttribute("aria-hidden", "true");
+
+    const sbOutCarrier = document.createElement("div");
+    sbOutCarrier.className = "shell-prism-carrier is-sidebar-carrier";
+    sbOutCarrier.style.width = `${sbW}px`;
+    const sbOutShade = createShadeLayer();
+    sbOutCarrier.append(sbOutShade);
+
+    const sbInCarrier = document.createElement("div");
+    sbInCarrier.className = "shell-prism-carrier is-sidebar-carrier";
+    sbInCarrier.style.width = `${sbW}px`;
+    const sbInShade = createShadeLayer();
+    sbInCarrier.append(sbInShade);
+
+    const mainOutCarrier = document.createElement("div");
+    mainOutCarrier.className = "shell-prism-carrier is-main-carrier";
+    mainOutCarrier.style.left = `${sbW}px`;
+    mainOutCarrier.style.width = `${mainW}px`;
+    const mainOutShade = createShadeLayer();
+    mainOutCarrier.append(mainOutShade);
+
+    const mainInCarrier = document.createElement("div");
+    mainInCarrier.className = "shell-prism-carrier is-main-carrier";
+    mainInCarrier.style.left = `${sbW}px`;
+    mainInCarrier.style.width = `${mainW}px`;
+    const mainInShade = createShadeLayer();
+    mainInCarrier.append(mainInShade);
+
+    fxLayer.append(mainOutCarrier, mainInCarrier, sbOutCarrier, sbInCarrier);
+    stack.append(fxLayer);
+    tempNodes.push(fxLayer);
+
+    animations.push(
+      sbOutCarrier.animate(prismFrames(perspS, halfS, 0, sbOutDeg), timing),
+      sbInCarrier.animate(prismFrames(perspS, halfS, sbInDeg, 0), timing),
+      mainOutCarrier.animate(prismFrames(perspM, halfM, 0, mainOutDeg), timing),
+      mainInCarrier.animate(prismFrames(perspM, halfM, mainInDeg, 0), timing),
+      sbOutShade.animate([{ opacity: 0 }, { opacity: 0.14 }], timing),
+      sbInShade.animate([{ opacity: 0.14 }, { opacity: 0 }], timing),
+      mainOutShade.animate([{ opacity: 0 }, { opacity: 0.12 }], timing),
+      mainInShade.animate([{ opacity: 0.12 }, { opacity: 0 }], timing),
+    );
+
+    // 3×5 ⇄ 1×1 空间互换：直接贴合在旋转的侧边栏棱柱平面（sbOutCarrier / sbInCarrier）上完成位移与缩放。
+    const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]");
+    const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]");
+    const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`)
+      ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
+    const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`)
+      ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
+
+    const heroRect = geometry?.heroRect ?? fromHeroEl?.getBoundingClientRect();
+    const tileRect = geometry?.tileRect ?? fromTileEl?.getBoundingClientRect();
+    const dstHeroRect = toHeroEl?.getBoundingClientRect() ?? heroRect;
+    const dstTileRect = toTileEl?.getBoundingClientRect() ?? tileRect;
+
+    if (
+      heroRect && tileRect && dstHeroRect && dstTileRect
+      && heroRect.width > 0 && heroRect.height > 0
+      && tileRect.width > 0 && tileRect.height > 0
+    ) {
+      hideEl(fromHeroEl);
+      hideEl(toHeroEl);
+      hideEl(fromTileEl);
+      hideEl(toTileEl);
+
+      const hx = heroRect.left - fromSbRect.left;
+      const hy = heroRect.top - fromSbRect.top;
+      const tx = tileRect.left - fromSbRect.left;
+      const ty = tileRect.top - fromSbRect.top;
+
+      const dhx = dstHeroRect.left - fromSbRect.left;
+      const dhy = dstHeroRect.top - fromSbRect.top;
+      const dtx = dstTileRect.left - fromSbRect.left;
+      const dty = dstTileRect.top - fromSbRect.top;
+
+      const sxOut = tileRect.width / heroRect.width;
+      const syOut = tileRect.height / heroRect.height;
+      const sxIn = dstTileRect.width / dstHeroRect.width;
+      const syIn = dstTileRect.height / dstHeroRect.height;
+
+      // 出场棱面上：原 3×5 顶卡沿旋转平面向下压缩到 1×1 格位；原 1×1 图标格向上浮升展开。
+      const outShrinkCard = createCardShell(fromSpace.label, fromSpace.iconSvg, heroRect.width, heroRect.height, "is-shrinking");
+      const outLiftTile = createIconNode(toSpace.iconSvg, "shell-space-morph-tile");
+      outLiftTile.style.width = `${tileRect.width}px`;
+      outLiftTile.style.height = `${tileRect.height}px`;
+      sbOutCarrier.append(outShrinkCard, outLiftTile);
+
+      // 入场棱面上：新 3×5 顶卡从 1×1 位置在旋转平面上舒展就位；退回的 1×1 图标格从顶卡位置落入 1×1 格位。
+      const inGrowCard = createCardShell(toSpace.label, toSpace.iconSvg, dstHeroRect.width, dstHeroRect.height, "is-growing");
+      const inSettleTile = createIconNode(fromSpace.iconSvg, "shell-space-morph-tile");
+      inSettleTile.style.width = `${dstTileRect.width}px`;
+      inSettleTile.style.height = `${dstTileRect.height}px`;
+      sbInCarrier.append(inGrowCard, inSettleTile);
+
+      animations.push(
+        outShrinkCard.animate(
+          [
+            { transform: `translate3d(${hx}px, ${hy}px, 1px) scale(1, 1)`, opacity: 1 },
+            { transform: `translate3d(${tx}px, ${ty}px, 1px) scale(${sxOut}, ${syOut})`, opacity: 0.65 },
+          ],
+          timing,
+        ),
+        outLiftTile.animate(
+          [
+            { transform: `translate3d(${tx}px, ${ty}px, 2px) scale(1)`, opacity: 1 },
+            { transform: `translate3d(${hx}px, ${hy}px, 2px) scale(1.18)`, opacity: 0.72 },
+          ],
+          timing,
+        ),
+        inGrowCard.animate(
+          [
+            { transform: `translate3d(${dtx}px, ${dty}px, 1px) scale(${sxIn}, ${syIn})`, opacity: 0.72 },
+            { transform: `translate3d(${dhx}px, ${dhy}px, 1px) scale(1, 1)`, opacity: 1 },
+          ],
+          timing,
+        ),
+        inSettleTile.animate(
+          [
+            { transform: `translate3d(${dhx}px, ${dhy}px, 2px) scale(1.18)`, opacity: 0.72 },
+            { transform: `translate3d(${dtx}px, ${dty}px, 2px) scale(1)`, opacity: 1 },
+          ],
+          timing,
+        ),
+      );
+    }
+  } else {
+    // 窄屏或侧栏收起：整页单棱柱旋转。
+    const half = Math.min(420, Math.round(stackRect.width / 2));
+    const persp = Math.max(1600, Math.round(stackRect.width * 2.1));
+    const outAngle = direction === 1 ? -90 : 90;
+    const inAngle = -outAngle;
+    animations.push(
+      fromView.animate(prismFrames(persp, half, 0, outAngle), timing),
+      toView.animate(prismFrames(persp, half, inAngle, 0), timing),
     );
   }
 
@@ -141,12 +296,15 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
     if (disposed) return;
     disposed = true;
     for (const anim of animations) anim.cancel();
-    stack.classList.remove("is-cube-turning");
+    for (const el of hiddenNodes) el.classList.remove("is-space-morph-hidden");
+    for (const face of markedFaces) {
+      face.classList.remove("is-prism-face", "is-prism-sidebar", "is-prism-main");
+    }
+    for (const node of tempNodes) node.remove();
+    stack.classList.remove("is-cube-turning", "is-dual-prism-turning");
     fromView.classList.remove("is-cube-leaving");
     fromView.inert = false;
     toView.classList.remove("is-cube-entering");
-    morphLayer?.remove();
-    morphLayer = null;
   };
 
   void Promise.allSettled(animations.map((anim) => anim.finished)).then(cleanup);

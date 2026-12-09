@@ -57,7 +57,7 @@ function usePluginEntries() {
 }
 
 // 回答与提问下方的一行：时间和插件信息是一行淡色小字（点开看明细）；动作不常驻，悬停只露复制与「⋯」，完整菜单在「⋯」和右键里。
-export function MessageInfo({ role, lead, timestamp, slots, copied, onCopy, onReply, onEdit }: {
+export function MessageInfo({ role, lead, timestamp, slots, copied, onCopy, onReply, onEdit, hideMoreMenu = false }: {
   role: "user" | "assistant";
   /** 时间或发送状态。 */
   lead: ReactNode;
@@ -69,6 +69,8 @@ export function MessageInfo({ role, lead, timestamp, slots, copied, onCopy, onRe
   onReply?: () => void;
   /** 只给用户自己的提问：把原文放回输入框，改一改再问。 */
   onEdit?: () => void;
+  /** 外部独立空间没有宿主 MessageMenuHost 时隐藏「⋯」与右键登记。 */
+  hideMoreMenu?: boolean;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -85,10 +87,10 @@ export function MessageInfo({ role, lead, timestamp, slots, copied, onCopy, onRe
   menuRef.current = entries;
   useEffect(() => {
     const row = rowRef.current;
-    if (!row) return;
+    if (!row || hideMoreMenu) return;
     rowMenus.set(row, () => menuRef.current());
     return () => { rowMenus.delete(row); };
-  }, []);
+  }, [hideMoreMenu]);
   return <>
     <div ref={rowRef} className={`shared-message-meta ${role}`}>
       {plugins.meta.length ? <button type="button" className="message-info" aria-expanded={open} data-perf="message.info"
@@ -100,12 +102,12 @@ export function MessageInfo({ role, lead, timestamp, slots, copied, onCopy, onRe
           aria-label={copied ? "已复制" : "复制消息"}>
           <IconSwap state={copied} a={<Copy size={16} aria-hidden="true" />} b={<CheckGlyph />} />
         </button> : null}
-        <button type="button" aria-label="更多操作" aria-haspopup="menu" data-perf="message.more" onClick={(event) => {
+        {!hideMoreMenu ? <button type="button" aria-label="更多操作" aria-haspopup="menu" data-perf="message.more" onClick={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
           showMenu?.({ x: box.left, y: box.bottom, items: entries(), restore: event.currentTarget });
         }}>
           <Ellipsis size={16} aria-hidden="true" />
-        </button>
+        </button> : null}
       </div>
       {slots ? <span className="message-info__sources">
         <PluginUiSlot name="message.meta" sessionId={slots.sessionId} messageId={slots.messageId} quiet extra={plugins.extra} />
@@ -144,8 +146,9 @@ export function MessageMenuHost() {
 }
 
 // 右键一条消息打开同一份菜单；选着文字、点在链接、代码、图片或插件内容上时保留浏览器自己的菜单。
-export function useMessageContextMenu(scrollRef: React.RefObject<HTMLElement | null>) {
+export function useMessageContextMenu(scrollRef: React.RefObject<HTMLElement | null>, enabled = true) {
   useEffect(() => {
+    if (!enabled) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
     const onContextMenu = (event: MouseEvent) => {
@@ -160,5 +163,5 @@ export function useMessageContextMenu(scrollRef: React.RefObject<HTMLElement | n
     };
     scroller.addEventListener("contextmenu", onContextMenu);
     return () => scroller.removeEventListener("contextmenu", onContextMenu);
-  }, [scrollRef]);
+  }, [scrollRef, enabled]);
 }

@@ -599,16 +599,16 @@ export const DesktopSidebar = memo(function DesktopSidebar({
   const showSearch = searchOpen || searching;
 
   return (
-    <aside ref={sidebarRef} className="chat-sidebar chat-sidebar--entry">
+    <aside ref={sidebarRef} className="chat-sidebar chat-sidebar--entry" data-space-region="sidebar">
       <div className="chat-sidebar__toolbar">
-        {destination?.value ? <div className="chat-sidebar__brand-row chat-sidebar__brand-row--destination">
+        {destination?.value ? <div className="chat-sidebar__brand-row chat-sidebar__brand-row--destination" data-space-hero="">
           <IdentityDestinationRow destination={destination.value} mark={brandMask} status={destinationRow?.status}
             updatedAt={destinationRow?.updatedAt} active={Boolean(destinationId) && activeSessionId === destinationId}
             viewOwnerKey={destination.source?.key} destinationView={destination.source?.view}
             actions={(destination.source?.provider.actions ?? []).map(({ label, form }) => ({
               label, icon: <ArrowUpToLine size={18} aria-hidden="true" />, onSelect: () => openDestinationForm(form) }))}
             onOpen={() => destinationId ? onSelectSession(destinationId) : destination.open()} />
-        </div> : <div className="chat-sidebar__brand-row">
+        </div> : <div className="chat-sidebar__brand-row" data-space-hero="">
           <span className="chat-sidebar__brand">
             <span className="chat-sidebar__mark" style={brandMask} aria-hidden="true" />
             <strong>{brandName}</strong>

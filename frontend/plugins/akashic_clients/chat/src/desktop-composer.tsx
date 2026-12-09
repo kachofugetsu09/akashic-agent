@@ -349,8 +349,8 @@ export const DesktopComposer = memo(function DesktopComposer({
     >
       {!standalone ? <WindowFileDrop enabled={chatReady} onActiveChange={setFileDragActive} /> : null}
       <ComposerAttachmentBridge onRegister={(fn) => { addAttachmentRef.current = fn; }} />
-      <ComposerReferences draftKey={draftKey} />
-      <ComposerQuotes draftKey={draftKey} sessionId={draftKey.startsWith("new:") ? "" : draftKey} />
+      {!standalone ? <ComposerReferences draftKey={draftKey} /> : null}
+      {!standalone ? <ComposerQuotes draftKey={draftKey} sessionId={draftKey.startsWith("new:") ? "" : draftKey} /> : null}
       {replyTarget ? <ComposerReply author={replyTarget.author} preview={replyTarget.preview} onCancel={onCancelReply} /> : null}
       {notice ? <p className="composer-queue-refused" role="status" title={notice.title}>{notice.text}</p> : null}
       {fileDragActive ? <ComposerDropScrim /> : null}

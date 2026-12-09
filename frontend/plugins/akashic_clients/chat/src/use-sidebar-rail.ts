@@ -548,6 +548,12 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     commit(null);
   }, [cancelSpring, clearDirect, commit]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    if (widthRem === null) root.style.removeProperty("--ak-space-rail-width");
+    else root.style.setProperty("--ak-space-rail-width", `${widthRem}rem`);
+  }, [widthRem]);
+
   const style = useMemo<CSSProperties | undefined>(() => widthRem === null
     ? undefined
     : { "--chat-rail-width": `${widthRem}rem` } as CSSProperties, [widthRem]);

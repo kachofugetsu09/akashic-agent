@@ -194,7 +194,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
         {/* 面板外框挂在侧栏之外：手机上侧栏随导航抽屉卸载，面板仍要留着；短值随一轮回答结束重读。 */}
         <SidebarPanelHost sessionId={activeSessionId || undefined} refreshToken={generating ? "busy" : "idle"} />
 
-        <section className={`chat-main${conversationLayout ? "" : " is-empty"}`}>
+        <section className={`chat-main${conversationLayout ? "" : " is-empty"}`} data-space-region="main">
         <header className={`conversation-heading${!activeSessionId && !activeGroup ? " is-blank" : ""}`}>
           {/* 宽屏侧栏收起后，展开入口落在标题行最前；紧凑外壳由样式隐藏，用抽屉。 */}
           {rail.collapsed ? <button type="button" className="conversation-heading__rail" aria-label="展开侧栏" data-tip="展开侧栏"

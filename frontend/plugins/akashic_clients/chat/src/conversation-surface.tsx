@@ -18,6 +18,7 @@ export interface ConversationSurfaceState {
   readonly id: string;
   readonly messages: TimelineMessage[];
   readonly busy: boolean;
+  readonly stopping?: boolean;
   readonly canSend: boolean;
   readonly sendProblem?: string;
   readonly waiting?: string;
@@ -25,6 +26,8 @@ export interface ConversationSurfaceState {
   readonly title: string;
   readonly subtitle?: string;
   readonly navigation?: ReactNode;
+  readonly headerActions?: ReactNode;
+  readonly emptyState?: ReactNode;
   readonly tools?: ReactNode;
   readonly afterMessages?: ReactNode;
   readonly attachmentAccept?: string;
@@ -57,7 +60,7 @@ export function mountConversationSurface(host: HTMLElement) {
 }
 
 function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
-  const { id, messages, busy, canSend, sendProblem = "", waiting, error, title, subtitle, navigation, tools, afterMessages, send, stop } = state;
+  const { id, messages, busy, stopping = false, canSend, sendProblem = "", waiting, error, title, subtitle, navigation, headerActions, emptyState, tools, afterMessages, send, stop } = state;
   const [copied, setCopied] = useState("");
   const [localError, setLocalError] = useState("");
   const editor = useRef<ComposerApi>(null);
@@ -76,7 +79,7 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
     <section className={`chat-main${fresh ? " is-empty" : ""}`}>
       <header className={`conversation-heading${fresh ? " is-blank" : ""}`}>{navigation}<div className="conversation-heading__stack">
         <h1 title={title}>{title}</h1>{subtitle ? <span className="conversation-heading__surface-subtitle" title={subtitle}>{subtitle}</span> : null}
-      </div></header>
+      </div>{headerActions ? <div className="conversation-heading__actions">{headerActions}</div> : null}</header>
       <Conversation key={id} className="conversation" resize="instant">
         <ConversationContent className={fresh ? "conversation-content empty" : "conversation-content"}>
           {messages.length ? <DesktopTimelineMessages standalone messages={messages} activities={active} replySynced
@@ -84,7 +87,8 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
             renderAttachment={state.renderAttachment} onCopied={setCopied} onError={onError}
             onEditInput={(text) => editor.current?.insertDraft(text, { append: true })}
             onReply={noAction} onRetry={noTurnAction} onAbandon={noTurnAction} />
-            : waiting ? <p className="history-switch-loading" role="status">{waiting}</p> : null}
+            : waiting ? <p className="history-switch-loading" role="status">{waiting}</p>
+            : fresh && emptyState ? emptyState : null}
           {active.map((activity) => <ReplyActivityView standalone key={activity.handle} activity={activity}
             processMessages={grouping.active.get(activity.handle)} committed={committed} toolResults={toolResults} onError={onError} />)}
           {afterMessages}
@@ -94,7 +98,7 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
       <div ref={composerWrap} className={`composer-wrap${fresh ? " home" : ""}`}>
         {sendProblem ? <p className="chat-send-notice" role="status">{sendProblem}</p> : null}
         <DesktopComposer ref={editor} standalone attachmentAccept={state.attachmentAccept} chatReady canSend={canSend}
-          sendProblem={sendProblem} draftKey={id} fresh={fresh} status={busy ? "streaming" : "idle"} stopPending={busy && !stop}
+          sendProblem={sendProblem} draftKey={id} fresh={fresh} status={busy ? "streaming" : "idle"} stopPending={stopping}
           replyTarget={null} onCancelReply={noAction} onSend={async (text, files) => {
             setLocalError("");
             try { return await send(text, files); } catch (issue) { onError(issue); throw issue; }
