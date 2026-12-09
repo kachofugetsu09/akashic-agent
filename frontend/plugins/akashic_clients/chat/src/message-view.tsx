@@ -339,7 +339,9 @@ function timelineFlow(messages: TimelineMessage[], finalId: string | undefined, 
         const outcome = result?.body.kind === "tool_result" ? result.body.outcome : null;
         return [{ kind: "tool", key, origin, index, part, block: {
           kind: "tool", callId: key, name: part.name, owner: part.owner, icon: readToolIcon(part.icon),
-          label: typeof part.label === "string" && part.label.trim() ? part.label.trim() : undefined, input: part.arguments,
+          label: typeof part.label === "string" && part.label.trim() ? part.label.trim() : undefined,
+          taskSummary: part.task_summary,
+          input: part.arguments,
           output: result ? timelineToolOutput(result) : undefined,
           attachments: toolImages(result),
           status: outcome === null ? active ? "input-available" : "output-unknown" : outcome === "success" ? "output-available" : "output-error",
@@ -1597,6 +1599,7 @@ const taskSummaryCache = new WeakMap<object, { status: ToolBlock["status"]; raw:
 
 /** 工具 owner 把这次调用描述成委派任务时返回摘要；其他调用（含没有 owner 的归档调用）返回 null。 */
 function toolTaskSummary(block: ToolBlock, version: number): ToolTaskSummary | null {
+  if (block.taskSummary) return block.taskSummary;
   if (!block.owner || typeof block.input !== "object" || block.input === null) return null;
   const raw = block.output === undefined ? block.errorText : block.output;
   const hit = taskSummaryCache.get(block.input);

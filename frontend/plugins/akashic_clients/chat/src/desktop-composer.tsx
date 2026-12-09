@@ -13,7 +13,7 @@ import { nextComposerExpanded, useComposerCrowded } from "./composer-layout";
 import { ComposerActionButton } from "./composer-action";
 import { ComposerReply } from "./message-actions";
 import { isGeneratingChatStatus, type ChatStatus } from "./web-chat-status";
-import { useComposerSuggest } from "./composer-suggest";
+import { useComposerSuggest, type SurfaceSuggestProvider } from "./composer-suggest";
 import { ComposerReferences, useReferenceDrop } from "./composer-references-ui";
 import { adoptReferences, composerReferences, notifyReferencesSent, referenceParts, useComposerReferences } from "./composer-references";
 import { ComposerQuotes } from "./composer-quotes-ui";
@@ -58,7 +58,7 @@ const PASTE_AS_FILE_BYTES = 4096;
 
 export const DesktopComposer = memo(function DesktopComposer({
   chatReady, canSend, sendProblem, draftKey, autoFocus = false, fresh = false, status, stopPending, replyTarget,
-  onCancelReply, onSend, onSteer, onStop, scope, standalone = false, attachmentAccept, ref,
+  onCancelReply, onSend, onSteer, onStop, scope, standalone = false, surfaceSuggest, attachmentAccept, ref,
 }: {
   chatReady: boolean;
   canSend: boolean;
@@ -82,6 +82,8 @@ export const DesktopComposer = memo(function DesktopComposer({
   scope?: ReactNode;
   /** 外部对话仍用同一编辑器，不挂载原生模型、会话引用与指令目录。 */
   standalone?: boolean;
+  /** 外部对话面（如 Herdr）传入的补全数据源，复用原生 .composer-suggest 浮层。 */
+  surfaceSuggest?: readonly SurfaceSuggestProvider[];
   attachmentAccept?: string;
   ref?: Ref<ComposerApi>;
 }) {
@@ -199,7 +201,9 @@ export const DesktopComposer = memo(function DesktopComposer({
     setInput(next);
     syncExpanded(textareaRef.current, next);
   }, [setInput, syncExpanded]);
-  const mention = useComposerSuggest({ value: input, scope: draftKey, textareaRef, setValue: writeMention, enabled: !standalone });
+  const mention = useComposerSuggest({
+    value: input, scope: draftKey, textareaRef, setValue: writeMention, enabled: !standalone, surfaceProviders: surfaceSuggest,
+  });
   const syncMention = mention.sync;
   const onInputChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;

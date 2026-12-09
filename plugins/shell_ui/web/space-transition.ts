@@ -158,10 +158,10 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
   fromView.inert = true;
   toView.classList.add("is-cube-entering");
 
-  const fromSidebar = fromView.querySelector<HTMLElement>('[data-space-region="sidebar"]');
-  const toSidebar = toView.querySelector<HTMLElement>('[data-space-region="sidebar"]');
-  const fromMain = fromView.querySelector<HTMLElement>('[data-space-region="main"]');
-  const toMain = toView.querySelector<HTMLElement>('[data-space-region="main"]');
+  const fromSidebar = fromView.querySelector<HTMLElement>('[data-space-region="sidebar"]'); // boundary-ok: 空间双棱柱公共协议属性
+  const toSidebar = toView.querySelector<HTMLElement>('[data-space-region="sidebar"]'); // boundary-ok: 空间双棱柱公共协议属性
+  const fromMain = fromView.querySelector<HTMLElement>('[data-space-region="main"]'); // boundary-ok: 空间双棱柱公共协议属性
+  const toMain = toView.querySelector<HTMLElement>('[data-space-region="main"]'); // boundary-ok: 空间双棱柱公共协议属性
 
   const fromSbRect = fromSidebar?.getBoundingClientRect();
   const toSbRect = toSidebar?.getBoundingClientRect();
@@ -199,14 +199,14 @@ export function playSpaceCubeTransition(req: SpaceTransitionRequest): () => void
 
     // 必须在启动 3D 旋转动画之前量取两面侧边栏顶卡与 1×1 格位内框（42×28）的真实屏幕坐标，
     // 否则入场侧栏已处于 ±90° 侧身状态，getBoundingClientRect() 会塌成 0 宽；同时两侧统一量取内框，避免 48×44 ↔ 42×28 图标跳变。
-    const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]");
-    const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]");
-    const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`)
-      ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
-    const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`)
-      ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile");
-    const fromTileBox = fromTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? fromTileEl;
-    const toTileBox = toTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? toTileEl;
+    const fromHeroEl = fromSidebar.querySelector<HTMLElement>("[data-space-hero]"); // boundary-ok: 空间双棱柱公共协议属性
+    const toHeroEl = toSidebar.querySelector<HTMLElement>("[data-space-hero]"); // boundary-ok: 空间双棱柱公共协议属性
+    const fromTileEl = fromSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(toSpace.id)}"]`) // boundary-ok: 空间双棱柱公共协议属性
+      ?? fromSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile"); // boundary-ok: 兼容历史空间格位节点
+    const toTileEl = toSidebar.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(fromSpace.id)}"]`) // boundary-ok: 空间双棱柱公共协议属性
+      ?? toSidebar.querySelector<HTMLElement>(".chat-space-dock__tile, .herdr-space-tile"); // boundary-ok: 兼容历史空间格位节点
+    const fromTileBox = fromTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? fromTileEl; // boundary-ok: 统一量取 1x1 格位内框防跳变
+    const toTileBox = toTileEl?.querySelector<HTMLElement>(".chat-space-dock__icon, .herdr-space-tile-icon") ?? toTileEl; // boundary-ok: 统一量取 1x1 格位内框防跳变
 
     const heroRect = geometry?.heroRect ?? fromHeroEl?.getBoundingClientRect();
     const tileRect = geometry?.tileRect ?? fromTileBox?.getBoundingClientRect();

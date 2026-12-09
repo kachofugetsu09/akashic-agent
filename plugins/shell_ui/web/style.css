@@ -134,6 +134,7 @@
     background: transparent;
   }
 
+  /* boundary-ok: 空间主容器双棱柱旋转时保持 3D 透视不裁切 */
   .shell-view-stack.is-dual-prism-turning .conversation-page,
   .shell-view-stack.is-dual-prism-turning .conversation-page-chat,
   .shell-view-stack.is-dual-prism-turning .akashic-chat,

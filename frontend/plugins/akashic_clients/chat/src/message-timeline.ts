@@ -1,4 +1,4 @@
-import type { ToolIconSpec } from "@akashic/chat-ui-v1";
+import type { ToolIconSpec, ToolTaskSummary } from "@akashic/chat-ui-v1";
 import { toolDataText } from "./message-rendering-policy";
 import { markdownPlainText } from "./static-markdown";
 
@@ -13,7 +13,7 @@ export interface TimelineAttachment {
 
 export type TimelinePart =
   | { kind: "text" | "artifact_ref" | "reply_ref"; value: string }
-  | { kind: "tool_call"; binding_id: string; name: string; owner?: string; icon?: ToolIconSpec; label?: string; arguments: Record<string, unknown> }
+  | { kind: "tool_call"; binding_id: string; name: string; owner?: string; icon?: ToolIconSpec; label?: string; task_summary?: ToolTaskSummary; arguments: Record<string, unknown> }
   | { kind: "context.notice"; value: { text: string } }
   | { kind: "history.provenance" | "history.transcript" | "history.record" | "history.turn_input"; archive: unknown }
   | { kind: string; display: "unavailable" | "hidden" }

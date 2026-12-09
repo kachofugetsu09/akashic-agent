@@ -17,7 +17,17 @@ import { setPageBuild } from "./use-desktop-chat-controller";
 import { WebUiErrorBoundary } from "./webui-error-boundary";
 
 export type { ChatHandle, ChatHostLink } from "./chat-host";
-export { mountConversationSurface } from "./conversation-surface";
+export { mountConversationSurface, type ConversationSurfaceState, type SurfaceTurnAnchor } from "./conversation-surface";
+export type { SurfaceSuggestProvider } from "./composer-suggest";
+export {
+  ModelCapsulePicker,
+  ModelPickerBody,
+  EFFORT_LABELS,
+  compatibleEffort,
+  type ChatModelRuntime,
+  type ModelCapsulePickerProps,
+  type ModelPickerBodyProps,
+} from "./model-capsule-picker";
 
 export interface MountedChat extends ChatHandle {
   dispose(): void;
