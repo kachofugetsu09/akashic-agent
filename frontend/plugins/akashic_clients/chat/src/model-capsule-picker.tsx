@@ -1,5 +1,5 @@
 /** 共享模型与思考强度胶囊选择器：供全装 Akashic Chat（models 插件）与 Herdr 共用同一实现与样式。 */
-import { Check, ChevronDown, Eye, LayoutGrid, Search, Sparkles, Star } from "lucide-react";
+import { Check, Eye, LayoutGrid, Search, Sparkles, Star } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import "./model-capsule-picker.css";
 
@@ -112,7 +112,10 @@ function useFixedPanelStyle(open: boolean, triggerRef: RefObject<HTMLElement | n
       const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - PANEL_GAP - PANEL_MARGIN);
       const openUp = spaceAbove >= Math.min(PANEL_MAX_HEIGHT, 280) || spaceAbove >= spaceBelow;
       const maxHeight = Math.min(PANEL_MAX_HEIGHT, Math.max(spaceAbove, spaceBelow));
-      const left = Math.max(PANEL_MARGIN, Math.min(rect.left, window.innerWidth - width - PANEL_MARGIN));
+      // 静底栏右侧锚定时优先右对齐面板，防止弹出层越过右侧阅读边线。
+      const preferRight = rect.left + rect.width / 2 > window.innerWidth / 2;
+      const desiredLeft = preferRight ? rect.right - width : rect.left;
+      const left = Math.max(PANEL_MARGIN, Math.min(desiredLeft, window.innerWidth - width - PANEL_MARGIN));
       const originX = Math.max(8, Math.min(rect.left + rect.width / 2 - left, width - 8));
       setStyle(
         openUp
@@ -458,9 +461,91 @@ function EffortRow({ runtime, effort, explicit, onChange }: { runtime: ChatModel
   );
 }
 
+const MODEL_BRAND_TOKENS: Record<string, string> = {
+  gpt: "GPT",
+  glm: "GLM",
+  deepseek: "DeepSeek",
+  kimi: "Kimi",
+  grok: "Grok",
+  claude: "Claude",
+  gemini: "Gemini",
+  qwen: "Qwen",
+  llama: "Llama",
+  mistral: "Mistral",
+  longcat: "LongCat",
+  minimax: "MiniMax",
+  doubao: "Doubao",
+  step: "Step",
+  yi: "Yi",
+  vl: "VL",
+  omni: "Omni",
+  ai: "AI",
+  o1: "o1",
+  o3: "o3",
+  o4: "o4",
+};
+
+const HYPHEN_VERSION_BRANDS = new Set(["GPT", "GLM", "o1", "o3", "o4"]);
+
+/**
+ * 面向多源海量线上模型的安全短名格式化：
+ * - 已有自然大小写/空格的名称（如 GPT-6 Luna、Claude Opus 4.6）仅精简冗余 Claude 前缀；
+ * - 原始 kebab slug（deepseek-v4-flash、kimi-k2.7-code、glm-5.3-flash、agy-tui/gemini-4-hydrogen 等）
+ *   保留完整家族辨识度、剔除 provider/ 与日期后缀，转为自然词组，避免同名冲突。
+ */
+export function formatModelDisplayName(rawModel: string): string {
+  const trimmed = rawModel.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.slice(trimmed.lastIndexOf("/") + 1) || trimmed;
+
+  // 若上游已提供含空格的自然展示名，保留原意（Claude 系列对照 Claude Desktop 去掉冗余 "Claude " 前缀）
+  if (/\s/.test(stripped) && /[A-Z]/.test(stripped)) {
+    return stripped.replace(/^Claude\s+(?=(?:Opus|Sonnet|Haiku)\b)/i, "").trim();
+  }
+
+  // 去掉尾部日期戳 (-20250929) 与 -latest
+  const withoutDate = stripped.replace(/-\d{8}(?=$|\s|\[)/, "").replace(/-latest$/i, "");
+
+  // Claude 系列专门规整：claude-opus-4-6[1m] -> Opus 4.6 (1M)
+  const claudeMatch = withoutDate.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:\[([^\]]+)\])?$/i);
+  if (claudeMatch) {
+    const [, family, major, minor, ctx] = claudeMatch;
+    const fam = family[0].toUpperCase() + family.slice(1).toLowerCase();
+    const ver = minor ? `${major}.${minor}` : major;
+    return ctx ? `${fam} ${ver} (${ctx.toUpperCase()})` : `${fam} ${ver}`;
+  }
+
+  // 通用 kebab slug 词元美化
+  const rawTokens = withoutDate.split("-").filter(Boolean);
+  if (!rawTokens.length) return stripped;
+
+  const formatted = rawTokens.map((tok) => {
+    const lower = tok.toLowerCase();
+    if (MODEL_BRAND_TOKENS[lower]) return MODEL_BRAND_TOKENS[lower];
+    // 版本/代号词元：v4 / k2.7 / hy4 / r1 / v3.2 -> 大写字母前缀
+    if (/^[a-z]{1,2}\d+(?:\.\d+)*$/i.test(tok)) return tok.toUpperCase();
+    // 纯数字或小数版本原样保留
+    if (/^\d+(?:\.\d+)*$/.test(tok)) return tok;
+    return lower[0].toUpperCase() + lower.slice(1);
+  });
+
+  // 保留 GPT-6 / GLM-5.3 / o3-mini 等惯用连字符，其余用空格分隔
+  let result = formatted[0];
+  for (let i = 1; i < formatted.length; i += 1) {
+    const prev = formatted[i - 1];
+    const curr = formatted[i];
+    if (i === 1 && HYPHEN_VERSION_BRANDS.has(prev) && /^\d/.test(curr)) {
+      result += `-${curr}`;
+    } else {
+      result += ` ${curr}`;
+    }
+  }
+  return result || stripped;
+}
+
 function triggerLabel(model: string, hasSelection: boolean, pinned: boolean): string {
   if (!hasSelection) return pinned ? "所选模型不可用" : "选择对话模型";
-  return model.slice(model.lastIndexOf("/") + 1) || model;
+  return formatModelDisplayName(model);
 }
 
 export function ModelCapsulePicker({
@@ -513,7 +598,7 @@ export function ModelCapsulePicker({
         className="model-picker__trigger"
         aria-expanded={open}
         title={hasSelection ? `${fullModelName} · ${visibleModel.sourceName}${effortText}` : undefined}
-        aria-label={hasSelection ? `选择模型，当前 ${fullModelName}${effortText}` : selectionLabel}
+        aria-label={hasSelection ? `选择模型，当前 ${selectionLabel}${effortText}` : selectionLabel}
         disabled={disabled}
         onClick={() => {
           if (open) closePicker(false);
@@ -522,9 +607,8 @@ export function ModelCapsulePicker({
       >
         {triggerPrefix}
         {multiSource && visibleModel.icon ? <img className="model-picker__group-icon" src={visibleModel.icon} alt="" aria-hidden="true" /> : null}
-        <span className="model-picker__name" style={{ minWidth: `${Math.min(selectionLabel.length, 6)}ch` }}><bdi>{selectionLabel}</bdi></span>
-        {effort && effort !== visibleModel.reasoningEffort ? <EffortTag effort={effort} /> : null}
-        <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true" />
+        <span className="model-picker__name"><bdi>{selectionLabel}</bdi></span>
+        {effort && visibleModel.supportedReasoningEfforts.length > 0 ? <EffortTag effort={effort} /> : null}
       </button>
       {open && panelStyle ? (
         <div className="model-picker__panel" role="dialog" aria-label="选择模型" style={panelStyle}>

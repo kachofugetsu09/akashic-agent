@@ -10,32 +10,35 @@
 
 .model-picker__trigger {
   position: relative;
-  display: flex;
-  max-width: 12rem;
-  height: 28px;
+  display: inline-flex;
+  max-width: 18rem;
+  height: 24px;
   align-items: center;
   gap: 5px;
   border: 0;
-  border-radius: var(--ak-radius-full);
-  padding: 0 7px 0 10px;
-  color: var(--md-sys-color-on-surface-variant);
+  border-radius: var(--ak-radius-sm);
+  padding: 0 6px;
+  color: var(--ak-ink-secondary);
   background: transparent;
   font: inherit;
   font-size: var(--chat-type-caption);
-  font-weight: 500;
+  font-weight: 450;
   line-height: 20px;
   cursor: pointer;
-  transition-property: color, scale;
+  transition-property: color, background-color, scale;
   transition-duration: var(--ak-sys-duration-short);
   transition-timing-function: var(--ak-sys-motion-standard);
 }
 
 .model-picker.is-open .model-picker__trigger {
-  color: var(--md-sys-color-on-surface);
-  background: color-mix(in oklab, var(--md-sys-color-on-surface) 6%, transparent);
+  color: var(--ak-ink-primary);
+  background: color-mix(in oklab, var(--ak-ink-primary) 6%, transparent);
 }
 @media (hover: hover) {
-  .model-picker__trigger:hover { color: var(--md-sys-color-on-surface); }
+  .model-picker__trigger:hover {
+    color: var(--ak-ink-primary);
+    background: color-mix(in oklab, var(--ak-ink-primary) 5%, transparent);
+  }
   .model-picker__trigger:hover > svg { opacity: 1; }
 }
 
@@ -44,7 +47,7 @@
   outline-offset: 2px;
 }
 
-.model-picker__trigger:active { scale: 0.96; }
+.model-picker__trigger:active { scale: 0.98; }
 
 .model-picker__trigger:disabled {
   color: color-mix(in oklab, var(--ak-ink-primary) 38%, transparent);
@@ -52,26 +55,26 @@
 }
 
 .model-picker.is-pinned .model-picker__name {
-  color: var(--ak-ink-primary);
-  font-weight: 600;
+  color: var(--ak-ink-secondary);
+  font-weight: 500;
 }
 
 .model-picker__name {
-  translate: 0 -0.5px;
   overflow: hidden;
-  direction: rtl;
+  direction: ltr;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .model-picker__trigger > svg {
   flex: 0 0 auto;
-  opacity: 0.7;
-  translate: 0 0.5px;
+  opacity: 0.72;
 }
 
 .model-picker__effort-tag {
   flex: 0 0 auto;
+  color: var(--ak-ink-muted);
+  font-weight: 400;
   white-space: nowrap;
 }
 
