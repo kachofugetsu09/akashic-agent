@@ -184,11 +184,13 @@ class PluginUiSlots:
                 f"插件只能声明一个 Plugin UI: {plugin_id}",
             )
 
-        # 2. 每个 owner 只持有一条注册，Effect 关闭后解除归属。
+        # 2. 每个 owner 只持有一条注册，进入卸载即通知跟随方收流，Effect 关闭后解除归属。
         self._registrations[plugin_id] = binding
+        unhook = ctx.on_admission_closed(self._notify)
         self._notify()
 
         def cleanup() -> None:
+            unhook()
             del self._registrations[plugin_id]
             self._notify()
 

@@ -32,7 +32,7 @@ class PluginProcesses:
         self._manager: ShellProcessManagerProtocol | None = None
         self._closed = False
         self._operations = 0
-        self._terminal_writes: set[asyncio.Task[object]] = set()
+        self._releasable_ops: set[asyncio.Task[object]] = set()
         self._drained = asyncio.Event()
         self._drained.set()
 
@@ -47,25 +47,25 @@ class PluginProcesses:
         self, ctx: Context, key: str,
         service: tuple[ServiceKey[Processes] | ServiceKey[Terminals] | ServiceKey[ProcessStreams], object]
         | None = None,
-        *, terminal_write: bool = False,
+        *, releasable: bool = False,
     ) -> Generator[str]:
-        """同步接纳实际调用，关闭时先排空，防止已接纳 spawn 晚于 shutdown。"""
+        """同步接纳实际调用；宿主关闭或调用方卸载时主动取消可释放阻塞读与满缓冲写。"""
         if not self._formal or self._closed:
             raise RuntimeError("当前不能操作正式进程")
         service_key, provider = service or (PROCESSES, self)
         owner = ctx.require_runtime_identity(service_key, provider).plugin_id
         if not isinstance(key, str) or not key:
             raise ValueError("进程 owner key 不能为空")
-        task = asyncio.current_task() if terminal_write else None
+        task = asyncio.current_task() if releasable else None
         if task is not None:
-            self._terminal_writes.add(task)
+            self._releasable_ops.add(task)
         self._operations += 1
         self._drained.clear()
         try:
             yield json.dumps((owner, key), ensure_ascii=False, separators=(",", ":"))
         finally:
             if task is not None:
-                self._terminal_writes.remove(task)
+                self._releasable_ops.discard(task)
             self._operations -= 1
             if self._operations == 0:
                 self._drained.set()
@@ -118,8 +118,8 @@ class PluginProcesses:
     async def close(self) -> None:
         """关闭准入并核对全部清理；失败保留原 manager 和进程证据。"""
         self._closed = True
-        # 写满 PTY 的请求没有时限；先取消等待（远端同时收到取消），避免等它排空才关闭 PTY。
-        for task in tuple(self._terminal_writes):
+        # 阻塞读取与写满 PTY 的请求不自带换代信号；先取消等待（远端同时收到取消），避免拖住排空。
+        for task in tuple(self._releasable_ops):
             _ = task.cancel()
         _ = await self._drained.wait()
         if self._manager is not None:
@@ -136,8 +136,8 @@ class PluginTerminals:
         self._processes = processes
 
     @contextmanager
-    def _operation(self, ctx: Context, key: str, *, terminal_write: bool = False) -> Generator[str]:
-        with self._processes._operation(ctx, key, (TERMINALS, self), terminal_write=terminal_write) as owner:
+    def _operation(self, ctx: Context, key: str, *, releasable: bool = False) -> Generator[str]:
+        with self._processes._operation(ctx, key, (TERMINALS, self), releasable=releasable) as owner:
             yield owner
 
     async def open(
@@ -149,7 +149,7 @@ class PluginTerminals:
             )
 
     async def write(self, ctx: Context, owner_key: str, terminal_id: int, data: bytes) -> None:
-        with self._operation(ctx, owner_key, terminal_write=True) as owner:
+        with self._operation(ctx, owner_key, releasable=True) as owner:
             await self._processes._backend().terminals.write_terminal(
                 owner_session_key=owner, terminal_id=terminal_id, data=data,
             )
@@ -163,7 +163,7 @@ class PluginTerminals:
     async def read(
         self, ctx: Context, owner_key: str, terminal_id: int, *, offset: int, wait_ms: int,
     ) -> TerminalOutput:
-        with self._operation(ctx, owner_key) as owner:
+        with self._operation(ctx, owner_key, releasable=True) as owner:
             return await self._processes._backend().terminals.read_terminal(
                 owner_session_key=owner, terminal_id=terminal_id, offset=offset, wait_ms=wait_ms,
             )
@@ -191,7 +191,7 @@ class PluginProcessStreams:
 
     async def read(self, ctx: Context, owner_key: str, *, identity: str,
                    stream: str, offset: int) -> RawProcessOutput:
-        with self._processes._operation(ctx, owner_key, (PROCESS_STREAMS, self)) as owner:
+        with self._processes._operation(ctx, owner_key, (PROCESS_STREAMS, self), releasable=True) as owner:
             return await self._processes._backend().raw.read(
                 owner=owner, identity=identity, stream=stream, offset=offset)
 

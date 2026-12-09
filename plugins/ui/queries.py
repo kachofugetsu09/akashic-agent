@@ -264,9 +264,6 @@ class LivePluginUiProvider:
                 raise PluginUiQueryTimeout(
                     f"插件 UI query 超时: {plugin_id}.{method}"
                 ) from error
-            except asyncio.CancelledError:
-                task.cancel()
-                raise
         except BaseException:
             if task is None:
                 if captured_scope is not None:
@@ -421,7 +418,7 @@ class LivePluginUiProvider:
     async def follow(self, session_id: str, emit: PluginUiEmit) -> None:
         """One stream per visible registration; realign whenever the registrations change."""
 
-        streams: dict[str, asyncio.Task[None]] = {}
+        streams: dict[str, tuple[PluginUiBinding, asyncio.Task[None]]] = {}
         # 撤下的流仍归这里所有，直到它真正结束，退出时一并排空。
         retiring: set[asyncio.Task[None]] = set()
         closed = asyncio.ensure_future(self._closed.wait())
@@ -436,13 +433,14 @@ class LivePluginUiProvider:
                     return
                 current, failed = found
                 for key in [key for key in streams if key not in current]:
-                    task = streams.pop(key)
-                    _ = task.cancel()
+                    old_binding, task = streams.pop(key)
+                    if old_binding.context.fiber.state is FiberState.ACTIVE:
+                        _ = task.cancel()
                     retiring.add(task)
                     task.add_done_callback(retiring.discard)
                 for key, binding in current.items():
                     if key not in streams:
-                        streams[key] = asyncio.create_task(self._pump(binding, session_id, emit))
+                        streams[key] = (binding, asyncio.create_task(self._pump(binding, session_id, emit)))
                 # available 回调出错的插件没有变化通知可等，按退避重新检查，恢复后重开它的流。
                 _ = await asyncio.wait((waiting, closed), timeout=retry if failed else None,
                                        return_when=asyncio.FIRST_COMPLETED)
@@ -453,7 +451,7 @@ class LivePluginUiProvider:
             for waiter in (closed, changed):
                 if waiter is not None:
                     _ = waiter.cancel()
-            tasks = (*streams.values(), *retiring)
+            tasks = (*(task for _, task in streams.values()), *retiring)
             for task in tasks:
                 _ = task.cancel()
             _ = await asyncio.gather(*tasks, return_exceptions=True)
@@ -531,17 +529,26 @@ class LivePluginUiProvider:
         frame: dict[str, object] = {"plugin_id": owner, "plugin_revision": self._plugin_revision(binding)}
         follow = cast(PluginUiFollowHandler, binding.follow)
         broken = False
+        read_scope: RuntimeScope | None = None
         try:
-            with plugin_entrypoint(plugin_id=owner, generation_id=binding.context.runtime.generation_id,
-                                   fiber=binding.context.fiber.name, operation="plugin_ui.follow"):
-                stream = follow(session_id)
-            async with aclosing(stream) as values:
-                async for value in values:
-                    try:
-                        await emit({**frame, "value": dict(value)})
-                    except Exception:
-                        broken = True
-                        raise
+            async with binding.context.read_scope() as entered:
+                read_scope = entered
+                with plugin_entrypoint(plugin_id=owner, generation_id=binding.context.runtime.generation_id,
+                                       fiber=binding.context.fiber.name, operation="plugin_ui.follow"):
+                    stream = follow(session_id)
+                async with aclosing(stream) as values:
+                    async for value in values:
+                        try:
+                            await emit({**frame, "value": dict(value)})
+                        except Exception:
+                            broken = True
+                            raise
+        except CompositionError as error:
+            if error.code not in {"OWNER_UNAVAILABLE", "STALE_ACTIVATION"}:
+                logger.exception("plugin ui follow failed: %s", owner)
+        except asyncio.CancelledError:
+            if read_scope is None or not read_scope.consume_unload_cancel():
+                raise
         except Exception:
             if not broken:
                 logger.exception("plugin ui follow failed: %s", owner)

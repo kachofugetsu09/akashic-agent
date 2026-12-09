@@ -107,7 +107,7 @@ class Task:
         try:
             current_scope = _current_runtime_scope()
             if current_scope is not None:
-                self._scope = current_scope.capture()
+                self._scope = current_scope.capture(releasable=False)
             context = independent_task_context()
             run_coroutine = self._run(operation, admitted)
             task = asyncio.create_task(run_coroutine, context=context)

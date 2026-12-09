@@ -7,6 +7,7 @@ from agent.plugins.artifacts import read_pointers, resolve_pointer
 from agent.plugins.manifest import installed_plugin_ids, plugins_root
 from agent.plugins.reload_journal import ReloadJournal
 from agent.plugins.bundles import plugin_choices
+from agent.plugins.drain_safety import check_plugin_drain_safety
 from agent.plugins.static_manifest import (
     load_static_plugin_manifest,
 )
@@ -96,6 +97,7 @@ def _inspect_plugin(
         )
         try:
             load_static_plugin_manifest(installed_root)
+            check_plugin_drain_safety(installed_root)
             checks.append(_check("runtime", "deferred", "运行能力由实际装配确定"))
         except (OSError, RuntimeError, ValueError) as e:
             checks.append(_check("declaration", "error", str(e)))
