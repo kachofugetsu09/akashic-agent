@@ -3058,11 +3058,11 @@ form.composer:focus-within [data-slot="input-group"] {
   }
 
   .chat-main.is-reading .conversation-heading { translate: 0 -100%; }
-  /* 标题栏在场时吸顶的工具/思考行停在它下面（44px 按钮 + 上下 6px + 发丝线），向下阅读它移出后贴回顶缘。 */
-  .chat-main:not(.is-empty) { --heading-cover: 57px; }
+  /* 标题栏在场时吸顶的工具/思考行停在它下面（优先取实测顶栏高度，兜底 57px），向下阅读它移出后贴回顶缘。 */
+  .chat-main:not(.is-empty) { --heading-cover: var(--heading-measured-height, 57px); }
   .chat-main.is-reading { --heading-cover: 0px; }
   .chat-main :is(.tool-step-sticky, .process-trigger-sticky) { /* motion-exempt: 窄屏阅读时顶栏收起，吸顶偏移跟着过渡；合成写法要逐个吸顶元素做 FLIP，ADR 0166 已知限制 */ transition: top var(--ak-sys-duration-short) var(--ak-sys-motion-standard); }
-  .chat-main:not(.is-empty) .conversation-content { padding-block-start: calc(1.5rem + 53px); }
+  .chat-main:not(.is-empty) .conversation-content { padding-block-start: calc(1.5rem + var(--heading-measured-height, 53px)); }
 
   .chat-main .composer.is-compact {
     padding: var(--composer-control-inset);
