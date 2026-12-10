@@ -17,7 +17,6 @@ import { onWorkbenchQuote } from "./shell-workbench";
 import { DesktopConversationMessages, DesktopTimelineMessages, messageDayKey, withoutLeadingOrphanResults } from "./desktop-conversation";
 import { ReplyActivityView } from "./message-view";
 import { useReplyImagePopup } from "./media-popup";
-import { PanelLeftOpen } from "lucide-react";
 import { NewChatIcon } from "./new-chat-icon";
 import { ThreadFind, useThreadFind } from "./thread-find";
 import { MessageSelectionLayer } from "./message-selection";
@@ -26,6 +25,7 @@ import { NewChatScope } from "./new-chat-scope";
 import { DesktopSidebar } from "./desktop-sidebar";
 import { SidebarPanelHost } from "./sidebar-panels";
 import { useSidebarRail } from "./use-sidebar-rail";
+import { SidebarEdgePull, SidebarExpandButton } from "./sidebar-rail-controls";
 import type { DesktopChatController } from "./use-desktop-chat-controller";
 import { PluginUiSlot } from "./plugin-ui-runtime";
 import { HeaderActions } from "./header-actions";
@@ -46,8 +46,6 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   const composerApi = useRef<ComposerApi | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const rail = useSidebarRail(shellRef);
-  const edgePullCleanup = useRef<(() => void) | null>(null);
-  useEffect(() => () => edgePullCleanup.current?.(), []);
   useReplyImagePopup();
   // 改一改再问：原文接在已有草稿之后，不覆盖用户正在写的内容。
   const editInput = useCallback((text: string) => composerApi.current?.insertDraft(text, { append: true }), []);
@@ -140,48 +138,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
   return (
     <main className="chat-shell">
       <div className="chat-shell-body" ref={shellRef} style={rail.style} data-rail-collapsed={rail.collapsed || undefined}>
-        {rail.collapsed ? <div
-          className="chat-sidebar__edge-pull"
-          role="button"
-          tabIndex={0}
-          aria-label="向右拖动或点击展开侧栏"
-          title="向右拖动或点击展开侧栏"
-          onClick={() => rail.setCollapsed(false)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              rail.setCollapsed(false);
-            }
-          }}
-          onPointerDown={(event) => {
-            if (!event.isPrimary || event.button !== 0) return;
-            edgePullCleanup.current?.();
-            const startX = event.clientX;
-            const pointerId = event.pointerId;
-            const move = (moveEvent: PointerEvent) => {
-              if (moveEvent.pointerId !== pointerId) return;
-              if (moveEvent.clientX - startX >= 48) {
-                cleanup();
-                rail.setCollapsed(false);
-              }
-            };
-            const end = (endEvent: PointerEvent) => {
-              if (endEvent.pointerId === pointerId) cleanup();
-            };
-            const cleanup = () => {
-              window.removeEventListener("pointermove", move);
-              window.removeEventListener("pointerup", end);
-              window.removeEventListener("pointercancel", end);
-              window.removeEventListener("blur", cleanup);
-              if (edgePullCleanup.current === cleanup) edgePullCleanup.current = null;
-            };
-            edgePullCleanup.current = cleanup;
-            window.addEventListener("pointermove", move);
-            window.addEventListener("pointerup", end);
-            window.addEventListener("pointercancel", end);
-            window.addEventListener("blur", cleanup);
-          }}
-        /> : null}
+        <SidebarEdgePull rail={rail} />
         <DesktopSidebar
             surface={surface} sessions={sidebarSessions}
             activeSessionId={activeSessionId} pendingSessionId={pendingSessionId} chatReady={chatReady}
@@ -197,10 +154,7 @@ export function DesktopChatView({ controller }: DesktopChatViewProps) {
         <section className={`chat-main${conversationLayout ? "" : " is-empty"}`} data-space-region="main">
         <header className={`conversation-heading${!activeSessionId && !activeGroup ? " is-blank" : ""}`}>
           {/* 宽屏侧栏收起后，展开入口落在标题行最前；紧凑外壳由样式隐藏，用抽屉。 */}
-          {rail.collapsed ? <button type="button" className="conversation-heading__rail" aria-label="展开侧栏" data-tip="展开侧栏"
-            onClick={() => rail.setCollapsed(false)}>
-            <PanelLeftOpen size={20} strokeWidth={1.75} aria-hidden="true" />
-          </button> : null}
+          <SidebarExpandButton rail={rail} />
           <CompactNavigation
             surface={surface} sessions={sidebarSessions}
             activeSessionId={activeSessionId} pendingSessionId={pendingSessionId} chatReady={chatReady}

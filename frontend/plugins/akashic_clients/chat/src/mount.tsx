@@ -28,6 +28,18 @@ export {
   type ModelCapsulePickerProps,
   type ModelPickerBodyProps,
 } from "./model-capsule-picker";
+export {
+  useSidebarRail,
+  SIDEBAR_RAIL_MIN_REM,
+  SIDEBAR_RAIL_MAX_REM,
+  SIDEBAR_RAIL_STEP_REM,
+  type SidebarRailControl,
+} from "./use-sidebar-rail";
+export {
+  SidebarRailResizer,
+  SidebarEdgePull,
+  SidebarExpandButton,
+} from "./sidebar-rail-controls";
 
 export interface MountedChat extends ChatHandle {
   dispose(): void;

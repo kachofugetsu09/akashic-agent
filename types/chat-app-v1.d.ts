@@ -12,4 +12,12 @@ declare module "@akashic/chat-app-v1" {
   export type ChatModelRuntime = import("../frontend/plugins/akashic_clients/chat/src/model-capsule-picker").ChatModelRuntime;
   export type ModelCapsulePickerProps = import("../frontend/plugins/akashic_clients/chat/src/model-capsule-picker").ModelCapsulePickerProps;
   export type ModelPickerBodyProps = import("../frontend/plugins/akashic_clients/chat/src/model-capsule-picker").ModelPickerBodyProps;
+  export const useSidebarRail: typeof import("../frontend/plugins/akashic_clients/chat/src/use-sidebar-rail").useSidebarRail;
+  export const SIDEBAR_RAIL_MIN_REM: typeof import("../frontend/plugins/akashic_clients/chat/src/use-sidebar-rail").SIDEBAR_RAIL_MIN_REM;
+  export const SIDEBAR_RAIL_MAX_REM: typeof import("../frontend/plugins/akashic_clients/chat/src/use-sidebar-rail").SIDEBAR_RAIL_MAX_REM;
+  export const SIDEBAR_RAIL_STEP_REM: typeof import("../frontend/plugins/akashic_clients/chat/src/use-sidebar-rail").SIDEBAR_RAIL_STEP_REM;
+  export type SidebarRailControl = import("../frontend/plugins/akashic_clients/chat/src/use-sidebar-rail").SidebarRailControl;
+  export const SidebarRailResizer: typeof import("../frontend/plugins/akashic_clients/chat/src/sidebar-rail-controls").SidebarRailResizer;
+  export const SidebarEdgePull: typeof import("../frontend/plugins/akashic_clients/chat/src/sidebar-rail-controls").SidebarEdgePull;
+  export const SidebarExpandButton: typeof import("../frontend/plugins/akashic_clients/chat/src/sidebar-rail-controls").SidebarExpandButton;
 }
