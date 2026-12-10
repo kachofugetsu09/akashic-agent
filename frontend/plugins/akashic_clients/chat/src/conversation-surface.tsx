@@ -6,7 +6,7 @@ import { observeChatLayout } from "./chat-layout";
 import { DesktopComposer, type ComposerApi, type ComposerFile } from "./desktop-composer";
 import { DesktopTimelineMessages } from "./desktop-conversation";
 import { useComposerClearance } from "./desktop-chat-view";
-import { ReadingReturnButton } from "./desktop-auto-scroll";
+import { NarrowReadingChrome, ReadingReturnButton } from "./desktop-auto-scroll";
 import { ReplyActivityView } from "./message-view";
 import { PaperTooltipLayer } from "./paper-tooltip";
 import { timelineReplyGroups, timelineToolResults, type ReplyActivity, type TimelineAttachment, type TimelineMessage } from "./message-timeline";
@@ -206,6 +206,7 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
             processMessages={grouping.active.get(activity.handle)} committed={committed} toolResults={toolResults} onError={onError} />)}
           {afterMessages}
         </ConversationContent>
+        <NarrowReadingChrome />
         <ReadingReturnButton generating={busy} />
       </Conversation>
       {turns && turns.length > 1 ? (

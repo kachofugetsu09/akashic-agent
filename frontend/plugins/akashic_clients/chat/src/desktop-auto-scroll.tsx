@@ -413,15 +413,35 @@ export function ToggleKeepsPlace() {
   return null;
 }
 
-/** 窄屏阅读态：向下读时收起浮动标题栏，向上翻或回到顶部时放回。 */
+function isNarrowSurface(main: HTMLElement): boolean {
+  const frame = main.closest<HTMLElement>("[data-chat-width]");
+  if (frame?.dataset.chatWidth !== undefined) {
+    return frame.dataset.chatWidth.split(/\s+/).includes("36rem");
+  }
+  return chatLayout().narrow;
+}
+
+/** 窄屏阅读态：向下读时收起浮动标题栏，向上翻或回到顶部时放回；并同步顶栏实测高度给吸顶工具条。 */
 export function NarrowReadingChrome() {
   const { scrollRef } = useStickToBottomContext();
 
   // 必要 effect：订阅滚动方向并切换 chat-main 的阅读态 class（纯 DOM 副作用，不触发渲染）
   useEffect(() => {
     const scroller = scrollRef.current;
-    const main = scroller?.closest(".chat-main");
+    const main = scroller?.closest<HTMLElement>(".chat-main");
     if (!scroller || !main) return;
+    main.dataset.readingChrome = "core";
+
+    const heading = main.querySelector<HTMLElement>(":scope > .conversation-heading");
+    const syncHeadingHeight = () => {
+      if (!heading) return;
+      const h = Math.round(heading.getBoundingClientRect().height);
+      if (h > 0) main.style.setProperty("--heading-measured-height", `${h}px`);
+    };
+    syncHeadingHeight();
+    const ro = heading && typeof ResizeObserver === "function" ? new ResizeObserver(syncHeadingHeight) : null;
+    if (heading) ro?.observe(heading);
+
     let last = scroller.scrollTop;
     let touchedAt = Number.NEGATIVE_INFINITY;
     // 只认用户手势带来的滚动（含松手后的惯性）；贴底跟随、加载定位等程序滚动不收起标题栏。
@@ -430,7 +450,7 @@ export function NarrowReadingChrome() {
       const top = scroller.scrollTop;
       const delta = top - last;
       last = top;
-      if (!chatLayout().narrow || top < 64) main.classList.remove("is-reading");
+      if (!isNarrowSurface(main) || top < 64) main.classList.remove("is-reading");
       else if (performance.now() - touchedAt > 1200) return;
       else if (delta > 8) main.classList.add("is-reading");
       else if (delta < -8) main.classList.remove("is-reading");
@@ -442,7 +462,10 @@ export function NarrowReadingChrome() {
     return () => {
       inputs.forEach((type) => scroller.removeEventListener(type, onInput));
       scroller.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
       main.classList.remove("is-reading");
+      main.style.removeProperty("--heading-measured-height");
+      delete main.dataset.readingChrome;
     };
   }, [scrollRef]);
   return null;
