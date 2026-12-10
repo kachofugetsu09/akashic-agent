@@ -237,6 +237,11 @@ function rootFontPx(): number {
   return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 }
 
+const railSyncListeners = new Set<() => void>();
+function notifyRailSync(): void {
+  for (const listener of railSyncListeners) listener();
+}
+
 export interface SidebarRailControl {
   /** 用户覆盖值（rem）；null 表示回到 CSS 的 clamp 默认。 */
   widthRem: number | null;
@@ -260,10 +265,36 @@ export interface SidebarRailControl {
 }
 
 /** 侧栏宽度偏好：静置时只写 --chat-rail-width 一个值；首次渲染前同步读取，挂载无回跳。 */
-export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): SidebarRailControl {
+export function useSidebarRail(shellRef: RefObject<HTMLElement | null>): SidebarRailControl {
   const [widthRem, setWidthRem] = useState<number | null>(readRailWidth);
   const [samples, setSamples] = useState<RailSample[]>(readRailSamples);
   const [collapsed, setCollapsedState] = useState<boolean>(readRailCollapsed);
+
+  // 同页面多空间（Akashic / Herdr 等）与跨标签页共享侧栏宽度、习惯样本与收起状态。
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setWidthRem(readRailWidth());
+      setSamples(readRailSamples());
+      setCollapsedState(readRailCollapsed());
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === null
+        || event.key === RAIL_WIDTH_KEY
+        || event.key === RAIL_SAMPLES_KEY
+        || event.key === RAIL_COLLAPSED_KEY
+      ) {
+        syncFromStorage();
+      }
+    };
+    railSyncListeners.add(syncFromStorage);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      railSyncListeners.delete(syncFromStorage);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
   const setCollapsed = useCallback((next: boolean) => {
     setCollapsedState(next);
     try {
@@ -272,6 +303,7 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     } catch {
       /* 存储禁用时只影响本次浏览。 */
     }
+    notifyRailSync();
   }, []);
   const favourite = useMemo(() => favouriteRailWidth(samples), [samples]);
   const drag = useRef<{
@@ -313,6 +345,7 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     } catch {
       /* 存储禁用时仍允许本次浏览的调整。 */
     }
+    notifyRailSync();
   }, []);
 
   const commitSample = useCallback((edgePx: number) => {
@@ -325,13 +358,14 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
       }
       return next;
     });
+    notifyRailSync();
   }, []);
 
   // 清拖拽期直写的列宽与透明度：dragEnd、reset、弹簧收尾共用，pointer capture 丢失时也走这里兜底。
   const clearDirect = useCallback((sidebarEl?: HTMLElement | null) => {
     const shell = shellRef.current;
     if (shell) shell.style.gridTemplateColumns = "";
-    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar");
+    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar, :scope > aside");
     if (aside) aside.style.opacity = "";
   }, [shellRef]);
 
@@ -341,7 +375,7 @@ export function useSidebarRail(shellRef: RefObject<HTMLDivElement | null>): Side
     // 列宽只被容器自己的 grid-template-columns 消费，直写只重算容器一个元素。
     const shell = shellRef.current;
     if (shell) shell.style.gridTemplateColumns = `${Math.max(0, px).toFixed(1)}px minmax(0, 1fr)`;
-    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar");
+    const aside = sidebarEl ?? shell?.querySelector<HTMLElement>(":scope > .chat-sidebar, :scope > aside");
     if (aside) aside.style.opacity = opacity >= 0.999 ? "" : opacity.toFixed(3);
   }, [shellRef]);
 
