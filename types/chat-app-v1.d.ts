@@ -42,6 +42,9 @@ declare module "@akashic/chat-app-v1" {
   export const SessionStatusMark: typeof import("../frontend/plugins/akashic_clients/chat/src/session-status-mark").SessionStatusMark;
   export const SessionStatusLabel: typeof import("../frontend/plugins/akashic_clients/chat/src/session-status-mark").SessionStatusLabel;
   export type SessionStatus = import("../frontend/plugins/akashic_clients/chat/src/session-status-mark").SessionStatus;
+  export const NavigationRowMenu: typeof import("../frontend/plugins/akashic_clients/chat/src/navigation-row-menu").NavigationRowMenu;
+  export type NavigationRowAction = import("../frontend/plugins/akashic_clients/chat/src/navigation-row-menu").NavigationRowAction;
+  export const MarqueeText: typeof import("../frontend/plugins/akashic_clients/chat/src/marquee-text").MarqueeText;
   export const ChatSpaceShell: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").ChatSpaceShell;
   export const SidebarToolbar: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SidebarToolbar;
   export const SidebarBrandCard: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SidebarBrandCard;
@@ -50,8 +53,10 @@ declare module "@akashic/chat-app-v1" {
   export const SidebarScrollArea: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SidebarScrollArea;
   export const SidebarDisclosure: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SidebarDisclosure;
   export const SidebarFooter: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SidebarFooter;
+  export const SpaceHeaderActions: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").SpaceHeaderActions;
   export const useWorkbenchSplitter: typeof import("../frontend/plugins/akashic_clients/chat/src/space-shell").useWorkbenchSplitter;
   export type ChatSpaceShellProps = import("../frontend/plugins/akashic_clients/chat/src/space-shell").ChatSpaceShellProps;
   export type ChatSpaceShellRenderContext = import("../frontend/plugins/akashic_clients/chat/src/space-shell").ChatSpaceShellRenderContext;
+  export type SpaceHeaderActionItem = import("../frontend/plugins/akashic_clients/chat/src/space-shell").SpaceHeaderActionItem;
   export type WorkbenchSplitterOptions = import("../frontend/plugins/akashic_clients/chat/src/space-shell").WorkbenchSplitterOptions;
 }

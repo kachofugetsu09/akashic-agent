@@ -219,6 +219,209 @@ export function DesktopAutoScroll({
   return null;
 }
 
+/**
+ * 供外部空间（如 Herdr）经 ConversationSurface 复用的同源回合锚定与自动滚动：
+ * 与主聊天 DesktopAutoScroll 共用同一套 holdTurnRoom / offsetToReadingTop / turnAnchorReleasers，
+ * 保证发出用户输入后立刻将本轮提问平滑锚定至阅读区顶缘、下方预留整屏留白供 AI 回复自然长出。
+ */
+export function SurfaceAutoScroll({
+  sessionId,
+  messages,
+  busy,
+  sendNonce = 0,
+}: {
+  sessionId: string;
+  messages: TimelineMessage[];
+  busy: boolean;
+  sendNonce?: number;
+}) {
+  const { contentRef, escapedFromLock, isAtBottom, scrollRef, scrollToBottom, stopScroll } = useStickToBottomContext();
+  const latestUserInputId = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.body.kind === "input" && m.actor === "user") return m.id;
+    }
+    return "";
+  })();
+  const lastSessionRef = useRef(sessionId);
+  const lastUserIdRef = useRef(latestUserInputId);
+  const lastSendNonceRef = useRef(sendNonce);
+  const pendingSendRef = useRef(false);
+  const anchoredAnswerRef = useRef("");
+  const turnAnchoredRef = useRef(false);
+
+  const lastMessage = messages.at(-1);
+  const lastPartsLen = lastMessage && "parts" in lastMessage.body ? lastMessage.body.parts.length : 0;
+  const lastPart = lastMessage && "parts" in lastMessage.body ? lastMessage.body.parts.at(-1) : undefined;
+  const lastTextLen = lastPart && "text" in lastPart && typeof lastPart.text === "string"
+    ? lastPart.text.length
+    : lastPart && "value" in lastPart && typeof lastPart.value === "string"
+      ? lastPart.value.length
+      : 0;
+  const scrollKey = `${messages.length}:${lastMessage?.id ?? ""}:${lastPartsLen}:${lastTextLen}:${busy ? 1 : 0}`;
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const release = () => {
+      turnAnchoredRef.current = false;
+      delete scroller.dataset.turnAnchored;
+    };
+    turnAnchorReleasers.set(scroller, release);
+    return () => {
+      if (turnAnchorReleasers.get(scroller) === release) turnAnchorReleasers.delete(scroller);
+      delete scroller.dataset.turnAnchored;
+    };
+  }, [scrollRef]);
+
+  useEffect(() => {
+    const sessionChanged = lastSessionRef.current !== sessionId;
+    if (sessionChanged) {
+      lastSessionRef.current = sessionId;
+      lastUserIdRef.current = latestUserInputId;
+      lastSendNonceRef.current = sendNonce;
+      pendingSendRef.current = false;
+      turnAnchoredRef.current = false;
+      anchoredAnswerRef.current = "";
+      const scroller = scrollRef.current;
+      const content = contentRef.current;
+      if (scroller) delete scroller.dataset.turnAnchored;
+      if (content?.style.minHeight) content.style.minHeight = "";
+      return;
+    }
+
+    if (sendNonce !== lastSendNonceRef.current) {
+      lastSendNonceRef.current = sendNonce;
+      pendingSendRef.current = true;
+    }
+
+    const userChanged = Boolean(latestUserInputId) && latestUserInputId !== lastUserIdRef.current;
+    // 只有非初次空→有加载（已有历史或用户刚点击发送）才判定为新一轮发送；
+    // 首屏刚从空载入历史记录时交给 SessionReadingMemory 恢复定位，不重复触发平滑滚动。
+    const hadBaseline = Boolean(lastUserIdRef.current);
+    const shouldAnchorNewTurn = (userChanged && (hadBaseline || pendingSendRef.current))
+      || (pendingSendRef.current && Boolean(latestUserInputId));
+
+    if (userChanged) lastUserIdRef.current = latestUserInputId;
+
+    if (shouldAnchorNewTurn) {
+      pendingSendRef.current = false;
+      const scroller = scrollRef.current;
+      const content = contentRef.current;
+      if (scroller && content) {
+        scroller.closest(".chat-main")?.classList.remove("is-reading");
+        holdTurnRoom(scroller, content);
+        turnAnchoredRef.current = true;
+        scroller.dataset.turnAnchored = "true";
+        stopScroll();
+        const start = latestTurnStart(scroller);
+        if (start) {
+          const key = start.dataset.messageId ?? "";
+          if (key) anchoredAnswerRef.current = key;
+          const targetTop = Math.max(0, scroller.scrollTop + offsetToReadingTop(scroller, start));
+          if (Math.abs(targetTop - scroller.scrollTop) > 1) {
+            const reduce = media("(prefers-reduced-motion: reduce)").matches;
+            scroller.scrollTo({ top: targetTop, behavior: reduce ? "auto" : "smooth" });
+          }
+        }
+      }
+      return;
+    }
+
+    if (turnAnchoredRef.current || scrollRef.current?.dataset.turnAnchored === "true") return;
+
+    if (isAtBottom && !escapedFromLock) {
+      void scrollToBottom({ animation: "instant", ignoreEscapes: false });
+    }
+  }, [contentRef, escapedFromLock, isAtBottom, latestUserInputId, scrollKey, scrollRef, sendNonce, sessionId, scrollToBottom, stopScroll]);
+
+  useLayoutEffect(() => {
+    if ((turnAnchoredRef.current || scrollRef.current?.dataset.turnAnchored === "true") && (isAtBottom || !escapedFromLock)) stopScroll();
+  }, [escapedFromLock, isAtBottom, scrollRef, stopScroll]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let timer = 0;
+    const onScroll = () => {
+      if (!turnAnchoredRef.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (turnAnchoredRef.current) stopScroll();
+      }, 1);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, [scrollRef, stopScroll]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return;
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      if (content.style.minHeight) holdTurnRoom(scroller, content);
+    };
+    const schedule = () => {
+      if (content.style.minHeight && !frame) frame = window.requestAnimationFrame(sync);
+    };
+    const resizeObserver = new ResizeObserver(schedule);
+    resizeObserver.observe(scroller);
+    resizeObserver.observe(content);
+    const contentMutation = new MutationObserver(schedule);
+    contentMutation.observe(content, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open", "aria-expanded", "data-state", "hidden", "class"],
+    });
+    const main = scroller.closest(".chat-main");
+    const heading = main?.querySelector(".conversation-heading");
+    const mainMutation = main ? new MutationObserver(schedule) : null;
+    mainMutation?.observe(main!, { attributes: true, attributeFilter: ["class"] });
+    content.addEventListener("transitionend", schedule);
+    heading?.addEventListener("transitionend", schedule);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      contentMutation.disconnect();
+      mainMutation?.disconnect();
+      content.removeEventListener("transitionend", schedule);
+      heading?.removeEventListener("transitionend", schedule);
+    };
+  }, [contentRef, scrollRef]);
+
+  const followingRef = useRef(false);
+  useEffect(() => {
+    followingRef.current = isAtBottom && !escapedFromLock && !turnAnchoredRef.current;
+    const scroller = scrollRef.current;
+    const answer = scroller && busy && escapedFromLock ? currentAnswer(scroller) : undefined;
+    if (scroller && answer && offsetToReadingTop(scroller, answer.element) <= 0) anchoredAnswerRef.current = answer.key;
+  }, [busy, escapedFromLock, isAtBottom, scrollRef]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !busy) return;
+    const onScroll = () => {
+      if (turnAnchoredRef.current) return;
+      const answer = anchorableAnswer(scroller, anchoredAnswerRef.current);
+      if (!answer || !followingRef.current) return;
+      anchoredAnswerRef.current = answer.key;
+      stopScroll();
+      scroller.scrollTop += answer.offset;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [busy, scrollRef, stopScroll]);
+
+  return null;
+}
+
 // MediaQueryList 的 matches 是实时的；每个滚动帧重新 matchMedia 会重复解析查询，这里只建一次。
 const mediaLists = new Map<string, MediaQueryList>();
 function media(query: string): MediaQueryList {

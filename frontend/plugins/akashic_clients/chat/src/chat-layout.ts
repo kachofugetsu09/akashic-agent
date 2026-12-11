@@ -1,3 +1,5 @@
+import { createContext } from "react";
+
 // 聊天的响应式断点按聊天根节点自身的宽度判断，不按窗口宽度：聊天只占外壳页面的一部分（工作台展开时更窄）。
 // 样式表读 frame 上的属性（data-chat-width 列出已满足的 max-width 断点），脚本读 chatLayout()；两边同一个来源。
 // rem 断点保留原媒体查询的语义：随用户的默认字号缩放（外壳不改 html 的字号，根节点字号就是默认字号）。
@@ -25,6 +27,9 @@ const listeners = new Set<() => void>();
 export function chatLayout(): ChatLayout {
   return current;
 }
+
+/** 供空间外壳（ChatSpaceShell）隔离自身弹层挂载点，避免外部空间的 Radix 菜单挂到隐藏的主聊天或 body 上。 */
+export const ChatPortalContext = createContext<HTMLElement | null>(null);
 
 // 弹层（对话框、菜单、浮动按钮）挂进聊天根节点：同文档挂载时才能命中按根节点写的布局与作用域样式。
 export function chatPortalRoot(): HTMLElement {

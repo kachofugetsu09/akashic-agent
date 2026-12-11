@@ -3,7 +3,7 @@
  * 让外部空间（如 Herdr）直接挂载在同一套 .akashic-chat 样式根、--chat-* / --ak-* 令牌、
  * 磁吸弹簧侧栏轨道、移动端抽屉过渡与 FLIP 项目树动效之上，确保设计语言单源同步。
  */
-import { Menu, Search, X } from "lucide-react";
+import { Menu, MoreHorizontal, Search, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -12,16 +12,25 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import { observeChatLayout } from "./chat-layout";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ChatPortalContext, observeChatLayout } from "./chat-layout";
 import { followingInView, motionTiming, settle, slideClose, slideOpen } from "./motion";
 import { ensureStylesheet } from "./mount";
 import { NewChatIcon } from "./new-chat-icon";
 import { useExitPresence } from "./presence";
 import { SidebarEdgePull, SidebarExpandButton, SidebarRailResizer } from "./sidebar-rail-controls";
+import { keepAt } from "./tool-result-view";
 import {
   favouriteRailWidth,
   mapErgonomicRailPx,
@@ -61,7 +70,12 @@ export interface ChatSpaceShellRenderContext {
 export interface ChatSpaceShellProps {
   className?: string;
   sidebarLabel?: string;
-  renderSidebar: (ctx: { inDrawer: boolean; closeDrawer: () => void }) => ReactNode;
+  renderSidebar: (ctx: {
+    inDrawer: boolean;
+    closeDrawer: () => void;
+    /** 抽屉模式下先关抽屉、待模态遮罩退场后再执行二级弹窗动作（对齐 CompactNavigation.afterClose，防双模态叠加）。 */
+    afterClose: (action: () => void) => void;
+  }) => ReactNode;
   children: (ctx: ChatSpaceShellRenderContext) => ReactNode;
 }
 
@@ -73,17 +87,27 @@ export function ChatSpaceShell({
   children,
 }: ChatSpaceShellProps) {
   ensureStylesheet();
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [portalEl, setPortalEl] = useState<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const setRootNode = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    setPortalEl(node);
+  }, []);
   const bodyRef = useRef<HTMLDivElement>(null);
   const asideRef = useRef<HTMLElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const rail = useSidebarRail(bodyRef);
   const [compact, setCompact] = useState(() => (
     typeof window !== "undefined"
     && (window.innerWidth <= 820 || window.matchMedia(SHORT_COARSE_QUERY).matches)
   ));
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pendingAfterClose, setPendingAfterClose] = useState<(() => void) | null>(null);
   const drawer = useExitPresence(drawerOpen, 260);
   const swipeRef = useRef<{ id: number; x0: number; y0: number; locked: boolean } | null>(null);
+  const swipedCloseRef = useRef(false);
+  const scrimDownRef = useRef(false);
+  const wasDrawerPresentRef = useRef(false);
 
   // 同步宿主断点属性到空间根，并在离开紧凑断点时自动收起抽屉（对齐 CompactNavigation）。
   useEffect(() => {
@@ -108,6 +132,39 @@ export function ChatSpaceShell({
     };
   }, []);
 
+  // 抽屉打开后延后一帧聚焦（不阻塞点击当帧）；退场卸载后执行排队弹窗或归还焦点（对齐 CompactNavigation）。
+  useEffect(() => {
+    if (drawerOpen) {
+      swipedCloseRef.current = false;
+      scrimDownRef.current = false;
+      const raf = window.requestAnimationFrame(() => {
+        const dlg = dialogRef.current;
+        if (!dlg?.isConnected) return;
+        (dlg.querySelector<HTMLElement>(".chat-sidebar__new") ?? dlg).focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    return undefined;
+  }, [drawerOpen]);
+
+  useEffect(() => {
+    const wasPresent = wasDrawerPresentRef.current;
+    wasDrawerPresentRef.current = drawer.present;
+    if (wasPresent && !drawer.present) {
+      swipedCloseRef.current = false;
+      if (pendingAfterClose) {
+        const run = pendingAfterClose;
+        setPendingAfterClose(null);
+        run();
+      } else {
+        const trigger = rootRef.current?.querySelector<HTMLElement>(".compact-navigation-trigger");
+        if (trigger && trigger.isConnected && trigger.getClientRects().length > 0) {
+          trigger.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [drawer.present, pendingAfterClose]);
+
   // Esc 关闭移动端抽屉。
   useEffect(() => {
     if (!drawerOpen) return;
@@ -123,6 +180,13 @@ export function ChatSpaceShell({
 
   const openDrawer = useCallback(() => setDrawerOpen(true), []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const afterCloseDesktop = useCallback((action: () => void) => {
+    action();
+  }, []);
+  const afterCloseDrawer = useCallback((action: () => void) => {
+    setPendingAfterClose(() => action);
+    setDrawerOpen(false);
+  }, []);
 
   const navigationTrigger = useMemo<ReactNode>(
     () =>
@@ -143,6 +207,8 @@ export function ChatSpaceShell({
 
   const onDrawerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || event.pointerType === "mouse") return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input, textarea, [contenteditable='true']")) return;
     swipeRef.current = { id: event.pointerId, x0: event.clientX, y0: event.clientY, locked: false };
   };
   const onDrawerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -159,73 +225,98 @@ export function ChatSpaceShell({
     }
     if (swipe.locked && dx <= -56) {
       swipeRef.current = null;
+      swipedCloseRef.current = true;
       setDrawerOpen(false);
     }
   };
   const onDrawerPointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (swipeRef.current?.id === event.pointerId) swipeRef.current = null;
   };
+  const onDrawerClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // 左滑关闭后吞掉残余 click，防止误点抽屉内的会话行。
+    if (!swipedCloseRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    swipedCloseRef.current = false;
+  };
 
   return (
-    <div
-      ref={rootRef}
-      className="akashic-chat"
-      data-akashic-own-selection=""
-    >
-      <div className={className ? `chat-shell ${className}` : "chat-shell"}>
-        <SidebarEdgePull rail={rail} />
-        <div
-          ref={bodyRef}
-          className="chat-shell-body"
-          style={rail.style}
-          data-rail-collapsed={rail.collapsed || undefined}
-        >
-          <aside
-            ref={asideRef}
-            className="chat-sidebar chat-sidebar--entry"
-            data-space-region="sidebar"
-            aria-label={sidebarLabel}
+    <ChatPortalContext.Provider value={portalEl}>
+      <div
+        ref={setRootNode}
+        className="akashic-chat"
+        data-akashic-own-selection=""
+      >
+        <div className={className ? `chat-shell ${className}` : "chat-shell"}>
+          <SidebarEdgePull rail={rail} />
+          <div
+            ref={bodyRef}
+            className="chat-shell-body"
+            style={rail.style}
+            data-rail-collapsed={rail.collapsed || undefined}
+            inert={compact && drawerOpen ? true : undefined}
           >
-            {renderSidebar({ inDrawer: false, closeDrawer })}
-            <SidebarRailResizer rail={rail} sidebarRef={asideRef} />
-          </aside>
-          {children({ rail, compact, drawerOpen, openDrawer, closeDrawer, navigationTrigger })}
-        </div>
-
-        {compact && drawer.present ? (
-          <>
-            <div
-              className="compact-navigation-overlay"
-              data-chat-modal=""
-              data-state={drawerOpen ? "open" : "closed"}
-              aria-hidden="true"
-              onClick={closeDrawer}
-            />
-            <div
-              className="compact-navigation-dialog"
-              role="dialog"
-              aria-modal="true"
+            <aside
+              ref={asideRef}
+              className="chat-sidebar chat-sidebar--entry"
+              data-space-region="sidebar"
               aria-label={sidebarLabel}
-              data-state={drawerOpen ? "open" : "closed"}
-              inert={!drawerOpen ? true : undefined}
-              onTransitionEnd={drawer.onTransitionEnd}
-              onPointerDown={onDrawerPointerDown}
-              onPointerMove={onDrawerPointerMove}
-              onPointerUp={onDrawerPointerEnd}
-              onPointerCancel={onDrawerPointerEnd}
             >
-              <aside
-                className="chat-sidebar chat-sidebar--entry"
-                data-space-region="sidebar"
+              {renderSidebar({ inDrawer: false, closeDrawer, afterClose: afterCloseDesktop })}
+              <SidebarRailResizer rail={rail} sidebarRef={asideRef} />
+            </aside>
+            {children({ rail, compact, drawerOpen, openDrawer, closeDrawer, navigationTrigger })}
+          </div>
+
+          {compact && drawer.present ? (
+            <>
+              <div
+                className="compact-navigation-overlay"
+                data-chat-modal=""
+                data-state={drawerOpen ? "open" : "closed"}
+                aria-hidden="true"
+                onPointerDown={(event) => {
+                  if (event.target === event.currentTarget) scrimDownRef.current = true;
+                }}
+                onPointerUp={(event) => {
+                  if (scrimDownRef.current && event.target === event.currentTarget) {
+                    scrimDownRef.current = false;
+                    closeDrawer();
+                  } else {
+                    scrimDownRef.current = false;
+                  }
+                }}
+                onPointerCancel={() => { scrimDownRef.current = false; }}
+              />
+              <div
+                ref={dialogRef}
+                className="compact-navigation-dialog"
+                role="dialog"
+                aria-modal="true"
                 aria-label={sidebarLabel}
+                tabIndex={-1}
+                data-state={drawerOpen ? "open" : "closed"}
+                inert={!drawerOpen ? true : undefined}
+                onTransitionEnd={drawer.onTransitionEnd}
+                onPointerDown={onDrawerPointerDown}
+                onPointerMove={onDrawerPointerMove}
+                onPointerUp={onDrawerPointerEnd}
+                onPointerCancel={onDrawerPointerEnd}
+                onClickCapture={onDrawerClickCapture}
               >
-                {renderSidebar({ inDrawer: true, closeDrawer })}
-              </aside>
-            </div>
-          </>
-        ) : null}
+                <aside
+                  className="chat-sidebar chat-sidebar--entry"
+                  data-space-region="sidebar"
+                  aria-label={sidebarLabel}
+                >
+                  {renderSidebar({ inDrawer: true, closeDrawer, afterClose: afterCloseDrawer })}
+                </aside>
+              </div>
+            </>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </ChatPortalContext.Provider>
   );
 }
 
@@ -472,6 +563,7 @@ export function SidebarDisclosure({
   }
   const hostRef = useRef<HTMLDivElement>(null);
   const disclosureRef = useRef<HTMLDivElement>(null);
+  const collapseAnchorRef = useRef<number | null>(null);
   const motionRef = useRef<Animation[]>([]);
   const previousOpen = useRef(open);
 
@@ -497,10 +589,23 @@ export function SidebarDisclosure({
     const boundary = host.closest(".chat-sidebar__navigation") ?? document.body;
     const followers = followingInView(host, boundary, height);
     if (open) {
+      collapseAnchorRef.current = null;
       motionRef.current = slideOpen(host, followers, content, height, motionTiming(host, "open"));
       return;
     }
-    const clamped = boundary.scrollTop > Math.max(0, boundary.scrollHeight - height - boundary.clientHeight) + 1;
+    // 吸顶或已滚过项目头部时记录当前屏幕位置，收起后由 keepAt 保位防跳屏（对齐 GroupNavigationRow）。
+    const headerRow = host.firstElementChild instanceof HTMLElement ? host.firstElementChild : null;
+    if (headerRow) {
+      const top = headerRow.getBoundingClientRect().top;
+      const boundaryTop = boundary.getBoundingClientRect().top;
+      if (top <= boundaryTop + 4 && boundary.scrollTop > 2) {
+        collapseAnchorRef.current = top;
+      } else {
+        collapseAnchorRef.current = null;
+      }
+    }
+    const clamped = collapseAnchorRef.current !== null
+      || boundary.scrollTop > Math.max(0, boundary.scrollHeight - height - boundary.clientHeight) + 1;
     const animations = clamped ? [] : slideClose(host, followers, content, height, motionTiming(host, "close"));
     motionRef.current = animations;
     if (!animations.length) setClosing(false);
@@ -511,6 +616,12 @@ export function SidebarDisclosure({
     if (open || closing) return;
     settle(motionRef.current);
     motionRef.current = [];
+    const anchor = collapseAnchorRef.current;
+    collapseAnchorRef.current = null;
+    if (anchor !== null) {
+      const headerRow = hostRef.current?.firstElementChild instanceof HTMLElement ? hostRef.current.firstElementChild : null;
+      keepAt(headerRow, anchor);
+    }
   }, [open, closing]);
 
   useEffect(() => () => settle(motionRef.current), []);
@@ -539,6 +650,122 @@ export function SidebarDisclosure({
 /** 侧栏底部操作栏（共享 .chat-sidebar__footer 与 safe-area-inset-bottom）。 */
 export function SidebarFooter({ children }: { children: ReactNode }) {
   return <footer className="chat-sidebar__footer">{children}</footer>;
+}
+
+export interface SpaceHeaderActionItem {
+  id: string;
+  label: string;
+  hint?: string;
+  icon: ReactNode;
+  attention?: boolean;
+  active?: boolean;
+  keys?: string;
+  onSelect: () => void;
+}
+
+/**
+ * 空间标题行动作区（1:1 对齐 Akashic HeaderActions）：
+ * - 宽屏逐个展示图标按钮 + 侧栏收起时显示「新会话」；
+ * - 紧凑/移动端保留「新会话」直达入口，其余动作收进「⋯」溢出菜单，把顶栏宽度留给标题；
+ * - 「⋯」菜单中需获焦的操作（如查找）在 onCloseAutoFocus 解除模态焦点约束后再执行。
+ */
+export function SpaceHeaderActions({
+  compact,
+  actions,
+  showNewButton = false,
+  newLabel = "新会话",
+  onNew,
+}: {
+  compact: boolean;
+  actions: readonly SpaceHeaderActionItem[];
+  showNewButton?: boolean;
+  newLabel?: string;
+  onNew?: () => void;
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const pendingRef = useRef<(() => void) | null>(null);
+
+  const newButton = onNew && (compact || showNewButton) ? (
+    <button
+      type="button"
+      className="conversation-heading__action conversation-heading__new"
+      aria-label={newLabel}
+      data-tip={newLabel}
+      onClick={onNew}
+    >
+      <NewChatIcon size={19} strokeWidth={1.5} />
+    </button>
+  ) : null;
+
+  if (!compact) {
+    return (
+      <>
+        {actions.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className="conversation-heading__action"
+            data-header-action={action.id}
+            data-attention={action.attention || undefined}
+            aria-pressed={action.active !== undefined ? action.active : undefined}
+            aria-label={action.hint ?? action.label}
+            data-tip={action.hint ?? action.label}
+            aria-keyshortcuts={action.keys}
+            onClick={action.onSelect}
+          >
+            {action.icon}
+          </button>
+        ))}
+        {newButton}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {newButton}
+      {actions.length > 0 ? (
+        <DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="conversation-heading__action conversation-heading__more"
+              aria-label="更多操作"
+              data-tip="更多操作"
+              data-attention={actions.some((a) => a.attention) || undefined}
+            >
+              <MoreHorizontal size={20} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            className="conversation-heading__menu"
+            onCloseAutoFocus={(event) => {
+              const run = pendingRef.current;
+              pendingRef.current = null;
+              if (!run) return;
+              event.preventDefault();
+              run();
+            }}
+          >
+            {actions.map((action, index) => (
+              <div key={action.id}>
+                {index > 0 && action.id === "workbench" ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem
+                  data-header-action={action.id}
+                  data-attention={action.attention || undefined}
+                  onSelect={() => { pendingRef.current = action.onSelect; }}
+                >
+                  {action.icon}
+                  <span>{action.label}</span>
+                </DropdownMenuItem>
+              </div>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </>
+  );
 }
 
 const TOOLS_WIDTH_KEY = "akashic.conversation.tools.width";
@@ -718,8 +945,6 @@ export function useWorkbenchSplitter({
       let dwellTimer = 0;
       const moveSamples: { x: number; t: number }[] = [{ x: startX, t: performance.now() }];
 
-      host.classList.add("is-resizing");
-
       const applyInline = (w: number, opacity = 1) => {
         edgePx = Math.max(0, w);
         host.style.gridTemplateColumns = `minmax(26rem, 1fr) 1px ${edgePx.toFixed(1)}px`;
@@ -729,8 +954,12 @@ export function useWorkbenchSplitter({
       const onMove = (mEv: PointerEvent) => {
         if (mEv.pointerId !== pointerId) return;
         const dx = startX - mEv.clientX;
-        if (!moved && Math.abs(dx) < 2) return;
-        moved = true;
+        // 3px 防误触死区：误点 8px 拖拽热区不闪烁光标与磁吸提示。
+        if (!moved && Math.abs(dx) < 3) return;
+        if (!moved) {
+          moved = true;
+          host.classList.add("is-resizing");
+        }
         const unclampedPx = startWidth + dx;
         lastUnclampedPx = unclampedPx;
         const now = performance.now();

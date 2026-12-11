@@ -65,6 +65,11 @@ export {
   type SessionStatus,
 } from "./session-status-mark";
 export {
+  NavigationRowMenu,
+  type NavigationRowAction,
+} from "./navigation-row-menu";
+export { MarqueeText } from "./marquee-text";
+export {
   ChatSpaceShell,
   SidebarToolbar,
   SidebarBrandCard,
@@ -73,9 +78,11 @@ export {
   SidebarScrollArea,
   SidebarDisclosure,
   SidebarFooter,
+  SpaceHeaderActions,
   useWorkbenchSplitter,
   type ChatSpaceShellProps,
   type ChatSpaceShellRenderContext,
+  type SpaceHeaderActionItem,
   type WorkbenchSplitterOptions,
 } from "./space-shell";
 

@@ -4,7 +4,7 @@ import * as React from "react"
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu"
 import { Check, ChevronRight, Circle } from "lucide-react"
 
-import { chatPortalRoot } from "@/chat-layout"
+import { ChatPortalContext, chatPortalRoot } from "@/chat-layout"
 import { cn } from "@/lib/utils"
 
 // 菜单是否模态（Radix 默认模态）：模态菜单锁住页面，内容要带 data-chat-modal 告诉宿主（ADR 0126）。
@@ -65,8 +65,10 @@ DropdownMenuSubContent.displayName =
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, ...props }, ref) => (
-  <DropdownMenuPrimitive.Portal container={chatPortalRoot()}>
+>(({ className, sideOffset = 4, ...props }, ref) => {
+  const portalContainer = React.useContext(ChatPortalContext) ?? chatPortalRoot()
+  return (
+  <DropdownMenuPrimitive.Portal container={portalContainer}>
     <DropdownMenuPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
@@ -79,7 +81,8 @@ const DropdownMenuContent = React.forwardRef<
       {...props}
     />
   </DropdownMenuPrimitive.Portal>
-))
+  )
+})
 DropdownMenuContent.displayName = DropdownMenuPrimitive.Content.displayName
 
 const DropdownMenuItem = React.forwardRef<

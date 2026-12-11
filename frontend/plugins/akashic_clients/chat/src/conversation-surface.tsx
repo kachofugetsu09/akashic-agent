@@ -2,11 +2,19 @@ import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { createRoot } from "react-dom/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
-import { observeChatLayout } from "./chat-layout";
+import { ChatPortalContext, observeChatLayout } from "./chat-layout";
 import { DesktopComposer, type ComposerApi, type ComposerFile } from "./desktop-composer";
 import { DesktopTimelineMessages } from "./desktop-conversation";
 import { useComposerClearance } from "./desktop-chat-view";
-import { NarrowReadingChrome, ReadingReturnButton } from "./desktop-auto-scroll";
+import {
+  NarrowReadingChrome,
+  ReadingReturnButton,
+  SessionReadingMemory,
+  SurfaceAutoScroll,
+  ToggleKeepsPlace,
+  TurnRail,
+} from "./desktop-auto-scroll";
+import { SelectionQuote } from "./selection-quote";
 import { ReplyActivityView } from "./message-view";
 import { PaperTooltipLayer } from "./paper-tooltip";
 import { timelineReplyGroups, timelineToolResults, type ReplyActivity, type TimelineAttachment, type TimelineMessage } from "./message-timeline";
@@ -71,9 +79,9 @@ export function mountConversationSurface(host: HTMLElement) {
   const root = createRoot(frame);
   return {
     update(next: ConversationSurfaceState) {
-      root.render(<WebUiErrorBoundary><TooltipProvider><Suspense fallback={null}>
+      root.render(<WebUiErrorBoundary><ChatPortalContext.Provider value={frame}><TooltipProvider><Suspense fallback={null}>
         <ConversationSurface state={next} />
-      </Suspense></TooltipProvider></WebUiErrorBoundary>);
+      </Suspense></TooltipProvider></ChatPortalContext.Provider></WebUiErrorBoundary>);
     },
     dispose() { root.unmount(); stopLayout(); frame.remove(); },
   };
@@ -83,13 +91,14 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
   const {
     id, messages, busy, stopping = false, canSend, sendProblem = "", waiting, error,
     title, subtitle, navigation, headerActions, emptyState, tools, afterMessages,
-    aboveComposer, hasOlder = false, loadingOlder = false, onLoadOlder, turns,
+    aboveComposer, hasOlder = false, loadingOlder = false, onLoadOlder,
     findOpen = false, onCloseFind, suggestProviders, send, onSteer, stop,
   } = state;
   const [copied, setCopied] = useState("");
   const [localError, setLocalError] = useState("");
   const [findQuery, setFindQuery] = useState("");
   const [findIndex, setFindIndex] = useState(0);
+  const [sendNonce, setSendNonce] = useState(0);
   const editor = useRef<ComposerApi>(null);
   const composerWrap = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
@@ -153,10 +162,6 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
     messageElements.current.get(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [findOpen, findMatches, findIndex]);
 
-  const jumpToTurn = (turnId: string) => {
-    messageElements.current.get(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
   return <main className="chat-shell" style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
     <section ref={sectionRef} className={`chat-main${fresh ? " is-empty" : ""}`}>
       <header className={`conversation-heading${fresh ? " is-blank" : ""}`}>{navigation}<div className="conversation-heading__stack">
@@ -206,23 +211,17 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
             processMessages={grouping.active.get(activity.handle)} committed={committed} toolResults={toolResults} onError={onError} />)}
           {afterMessages}
         </ConversationContent>
+        <SurfaceAutoScroll sessionId={id} messages={messages} busy={busy} sendNonce={sendNonce} />
         <NarrowReadingChrome />
+        <ToggleKeepsPlace />
         <ReadingReturnButton generating={busy} />
+        {messages.length ? <SelectionQuote onQuote={(text) => editor.current?.insertDraft(text, { append: true })} /> : null}
+        <SessionReadingMemory
+          sessionId={id}
+          ready={!fresh && messages.length > 0 ? `${messages.length}:${messages[0]?.id ?? ""}` : ""}
+        />
+        <TurnRail revision={`${id}:${messages.length}:${messages[0]?.id ?? ""}`} />
       </Conversation>
-      {turns && turns.length > 1 ? (
-        <nav className="surface-turn-ruler" aria-label="轮次快速跳转">
-          {turns.slice(-28).map((turn, idx, arr) => (
-            <button
-              key={turn.id}
-              type="button"
-              className={`surface-turn-ruler__tick${idx === arr.length - 1 ? " is-current" : ""}`}
-              title={turn.label}
-              aria-label={`跳至第 ${idx + 1} 轮：${turn.label}`}
-              onClick={() => jumpToTurn(turn.id)}
-            />
-          ))}
-        </nav>
-      ) : null}
       <div ref={composerWrap} className={`composer-wrap${fresh ? " home" : ""}`}>
         {aboveComposer}
         {sendProblem ? <p className="chat-send-notice" role="status">{sendProblem}</p> : null}
@@ -230,6 +229,7 @@ function ConversationSurface({ state }: { state: ConversationSurfaceState }) {
           sendProblem={sendProblem} draftKey={id} fresh={fresh} status={busy ? "streaming" : "idle"} stopPending={stopping}
           replyTarget={null} onCancelReply={noAction} onSteer={onSteer} onSend={async (text, files) => {
             setLocalError("");
+            setSendNonce((n) => n + 1);
             try { return await send(text, files); } catch (issue) { onError(issue); throw issue; }
           }} onStop={stop ?? noAction} scope={tools} />
         {error || localError ? <p className="error-line" role="alert">{error || localError}</p> : null}
