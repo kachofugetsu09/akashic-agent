@@ -24,6 +24,22 @@ const configPath = (definition: FormDefinition) => definition.endpoint ?? `/api/
 // intent="enable"：嵌入方已替用户决定开启（如引导的能力卡），表单预选开启并收起开关。
 export interface EmbedProps { embedded?: boolean; changed?: () => void; dirty?: (value: boolean) => void; intent?: "enable"; mode?: "summary"; }
 
+// 非安全上下文（如局域网裸 HTTP）没有 crypto.randomUUID，回落 getRandomValues 生成 RFC 4122 v4 UUID。
+function createRequestId(): string {
+  const source = globalThis.crypto;
+  if (typeof source?.randomUUID === "function") return source.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof source?.getRandomValues === "function") {
+    source.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
+  return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
+}
+
 export class RequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -321,7 +337,7 @@ export function Configuration({ctx, definition, embed, stored}: {ctx: WebHostCon
     event.preventDefault(); if (!status || enabled === null || inFlightRequest.current !== null || busy) return;
     sentEdit.current = edits.current;
     const previous = sessionStorage.getItem(pendingKey);
-    const id = previous && settled.current !== previous ? previous : crypto.randomUUID();
+    const id = previous && settled.current !== previous ? previous : createRequestId();
     const reusedPendingId = id === previous;
     inFlightRequest.current = id;
     // 发送前只保存非敏感操作 ID；响应丢失或模块撤回后仍可查原回执。
