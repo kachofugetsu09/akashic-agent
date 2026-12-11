@@ -150,6 +150,7 @@ input {
   min-width: 0;
   min-height: 0;
   grid-template-columns: var(--chat-rail-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
