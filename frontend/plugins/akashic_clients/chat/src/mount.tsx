@@ -30,16 +30,54 @@ export {
 } from "./model-capsule-picker";
 export {
   useSidebarRail,
+  RAIL_ERGO,
+  RAIL_SNAP_DEFAULTS,
+  mapErgonomicRailPx,
+  favouriteRailWidth,
+  recordRailSample,
   SIDEBAR_RAIL_MIN_REM,
   SIDEBAR_RAIL_MAX_REM,
   SIDEBAR_RAIL_STEP_REM,
   type SidebarRailControl,
+  type RailSample,
+  type RailSnapTuning,
+  type RailDragZone,
 } from "./use-sidebar-rail";
 export {
   SidebarRailResizer,
   SidebarEdgePull,
   SidebarExpandButton,
 } from "./sidebar-rail-controls";
+export { observeChatLayout, type ChatLayout } from "./chat-layout";
+export { useExitPresence, type ExitPresence } from "./presence";
+export {
+  followingInView,
+  motionTiming,
+  slideOpen,
+  slideClose,
+  settle,
+  type MotionPhase,
+} from "./motion";
+export { NewChatIcon } from "./new-chat-icon";
+export {
+  SessionStatusMark,
+  SessionStatusLabel,
+  type SessionStatus,
+} from "./session-status-mark";
+export {
+  ChatSpaceShell,
+  SidebarToolbar,
+  SidebarBrandCard,
+  SidebarSpaceDock,
+  SidebarSearchBar,
+  SidebarScrollArea,
+  SidebarDisclosure,
+  SidebarFooter,
+  useWorkbenchSplitter,
+  type ChatSpaceShellProps,
+  type ChatSpaceShellRenderContext,
+  type WorkbenchSplitterOptions,
+} from "./space-shell";
 
 export interface MountedChat extends ChatHandle {
   dispose(): void;

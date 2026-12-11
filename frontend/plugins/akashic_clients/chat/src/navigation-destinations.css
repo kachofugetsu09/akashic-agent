@@ -52,6 +52,10 @@
   border-radius: var(--ak-radius-full);
   background: var(--ak-paper-sheet);
 }
+.destination-row__avatar > svg {
+  width: 20px;
+  height: 20px;
+}
 
 .destination-row__name .session-status-slot { margin-inline-start: auto; flex: none; align-self: center; }
 /* 主会话时间戳常态隐藏减噪，未读时保持可见。 */
