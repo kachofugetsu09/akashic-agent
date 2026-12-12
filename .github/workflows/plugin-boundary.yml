@@ -18,10 +18,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          filter: blob:none
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: ./.github/actions/official
       - name: Reject new dependency debt, including ledger additions
         env:
           BOUNDARY_BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}

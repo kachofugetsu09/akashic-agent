@@ -14,77 +14,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# 并行拆分：变更路由 -> python-lint-type / python-test / frontend / chat-reconnect 并行执行。
-# PR 阶段按 diff 裁剪无关 job；push 到 main、手动触发或改动共享配置/workflow 时强制全量。
+# Web 构建、类型检查、体积预算与 Chromium 重连回归由官方产品仓执行。
+# 先在纯 Core 上检查宿主，再在一次性 checkout 里验证与固定产品版本的组合。
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      python: ${{ steps.detect.outputs.python }}
-      frontend: ${{ steps.detect.outputs.frontend }}
-      chat_reconnect: ${{ steps.detect.outputs.chat_reconnect }}
-    steps:
-      - name: Check out repository
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          filter: blob:none
-
-      - name: Detect affected areas
-        id: detect
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "python=true" >> "$GITHUB_OUTPUT"
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-            echo "chat_reconnect=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          py=false
-          fe=false
-          chat=false
-
-          while IFS= read -r -d '' file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              .github/workflows/ci.yml|package.json|package-lock.json|pyproject.toml|requirements*.txt|scripts/build-web-plugins.mjs)
-                py=true; fe=true; chat=true; break ;;
-            esac
-            # 三条线路独立判定，避免跨目录或双端共享文件被互斥分支漏检。
-            case "$file" in
-              *.py|pyrightconfig*.json|agent/*|bootstrap/*|core/*|infra/*|sdk/*|tests/*|bundles/*|scripts/*.py)
-                py=true ;;
-              plugins/*)
-                case "$file" in
-                  plugins/*/web/*|plugins/*/static/*|plugins/*/web_module.*) ;;
-                  *) py=true ;;
-                esac ;;
-            esac
-            case "$file" in
-              frontend/*|packages/*|types/*|plugins/*/web/*|plugins/*/web_module.*|plugins/akashic_clients/basic/*|plugins/ui/web.py|plugins/ui/contract.py|scripts/check_*.mjs|scripts/typecheck*.mjs|scripts/webui-performance/*|tsconfig*.json|.oxlintrc.json|eslint.config.js)
-                fe=true ;;
-            esac
-            case "$file" in
-              frontend/plugins/akashic_clients/chat/*|frontend/plugins/ui/dashboard/*|packages/*|plugins/gateway/*|plugins/channels/*|plugins/conversation_ui/*|scripts/webui-performance/fixtures.mjs)
-                chat=true ;;
-            esac
-          done < <(git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA")
-
-          echo "Changed areas: python=$py frontend=$fe chat_reconnect=$chat"
-          echo "python=$py" >> "$GITHUB_OUTPUT"
-          echo "frontend=$fe" >> "$GITHUB_OUTPUT"
-          echo "chat_reconnect=$chat" >> "$GITHUB_OUTPUT"
-
   python-lint-type:
-    needs: changes
-    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -92,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          filter: blob:none
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -111,8 +44,23 @@ jobs:
       - name: Install Python dependencies
         run: |
           uv venv .venv --seed --python 3.12
-          uv pip install --python .venv -r requirements-dev.txt -e sdk/python
+          uv pip install --python .venv -r requirements-dev.txt -e sdk/python 'opentelemetry-api<1.46'
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Lint Python
+        run: .venv/bin/ruff check --output-format github .
+
+      - name: Typecheck Core and SDK without any plugin sources
+        run: |
+          .venv/bin/pyright --level error
+          (cd sdk/python && ../../.venv/bin/pyright src --level error)
+
+      - uses: ./.github/actions/official
+
+      - name: Check contracts against pinned official sources
+        run: |
+          .venv/bin/python scripts/generate_control_schema.py --check
+          .venv/bin/python scripts/check_yoyo_migrations.py --base origin/main
 
       - name: Check Host Bridge generated protocol
         run: |
@@ -120,46 +68,17 @@ jobs:
           uv pip install --python /tmp/akashic-protoc grpcio-tools==1.78.0
           /tmp/akashic-protoc/bin/python scripts/generate_host_bridge_protocol.py --check
 
-      - name: Lint Python
-        run: .venv/bin/ruff check --output-format github .
-
-      - name: Typecheck Python (parallel) and contracts
-        shell: bash
-        run: |
-          set -uo pipefail
-          .venv/bin/pyright --level error > /tmp/pyright-main.log 2>&1 &
-          p1=$!
-          .venv/bin/pyright --project pyrightconfig.tests.json --level error > /tmp/pyright-tests.log 2>&1 &
-          p2=$!
-          (cd sdk/python && ../../.venv/bin/pyright src --level error) > /tmp/pyright-sdk.log 2>&1 &
-          p3=$!
-
-          .venv/bin/python scripts/generate_control_schema.py --check
-          python scripts/check_yoyo_migrations.py --base origin/main
-
-          rc=0
-          for entry in "main:$p1:/tmp/pyright-main.log" "tests:$p2:/tmp/pyright-tests.log" "sdk:$p3:/tmp/pyright-sdk.log"; do
-            IFS=: read -r name pid log <<< "$entry"
-            if ! wait "$pid"; then
-              echo "::error::pyright ($name) failed"
-              cat "$log"
-              rc=1
-            else
-              echo "pyright ($name): ok"
-            fi
-          done
-          exit "$rc"
+      - name: Typecheck integration tests, ledger and release adapters
+        run: .venv/bin/pyright --project pyrightconfig.tests.json --level error
 
   python-test:
-    needs: changes
-    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -178,8 +97,15 @@ jobs:
       - name: Install Python dependencies
         run: |
           uv venv .venv --seed --python 3.12
-          uv pip install --python .venv -r requirements-dev.txt -e sdk/python
+          uv pip install --python .venv -r requirements-dev.txt -e sdk/python 'opentelemetry-api<1.46'
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Exercise installation and migrations without any plugin sources
+        run: |
+          .venv/bin/pytest -q tests/test_migration_runner.py tests/test_plugin_install.py \
+            tests/test_plugin_fresh_root.py tests/test_uninstall_clears_distribution_adoption.py
+
+      - uses: ./.github/actions/official
 
       - name: Run Python regressions
         timeout-minutes: 30
@@ -188,126 +114,3 @@ jobs:
         run: |
           .venv/bin/pytest -q -n auto tests/
           .venv/bin/python scripts/runtime_diagnostics_scenario.py
-
-  frontend:
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Restore node_modules
-        id: node-modules
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
-
-      - name: Restore tsgo
-        id: tsgo-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/tsgo
-          key: tsgo-${{ runner.os }}-node22-7.0.0-dev.20260707.2
-
-      - name: Install Node dependencies and tsgo
-        if: steps.node-modules.outputs.cache-hit != 'true' || steps.tsgo-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          pids=()
-          if [ "${{ steps.node-modules.outputs.cache-hit }}" != "true" ]; then
-            npm ci --ignore-scripts --prefer-offline --no-audit --no-fund &
-            pids+=($!)
-          fi
-          if [ ! -x "$RUNNER_TEMP/tsgo/node_modules/.bin/tsgo" ]; then
-            (
-              mkdir -p "$RUNNER_TEMP/tsgo"
-              npm --prefix "$RUNNER_TEMP/tsgo" install --no-save --no-audit --no-fund @typescript/native-preview@7.0.0-dev.20260707.2
-            ) &
-            pids+=($!)
-          fi
-          for pid in "${pids[@]}"; do wait "$pid"; done
-
-      - name: Check frontend contracts and fast lint
-        run: |
-          npm run check:css-tokens
-          npm run check:motion
-          npm run check:frontend-boundary
-          if [ -f .oxlintrc.json ] && [ -x node_modules/.bin/oxlint ]; then
-            npm run lint:fast
-          fi
-
-      - name: Run frontend typecheck (tsgo)
-        run: TSGO_BIN="$RUNNER_TEMP/tsgo/node_modules/.bin/tsgo" node scripts/typecheck-fast.mjs
-
-      - name: Set up Python and uv (lightweight web_module contract check)
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          prune-cache: false
-          cache-dependency-glob: |
-            requirements.txt
-            sdk/python/pyproject.toml
-
-      - name: Build plugin web modules, verify contracts and build performance budget
-        run: |
-          npm run build:web-plugins
-          uv venv /tmp/akashic-web-check --python 3.12
-          uv pip install --python /tmp/akashic-web-check -r requirements.txt -e sdk/python
-          /tmp/akashic-web-check/bin/python - <<'PY'
-          from pathlib import Path
-          from plugins.ui.web import resolve_web_module
-
-          modules = sorted(Path("plugins").glob("*/web_module.js"))
-          assert modules, "未发现构建产物 plugins/*/web_module.js"
-          for path in modules:
-              resolve_web_module(path.parent, path.name)
-              print(f"Loaded {path}")
-          PY
-          node scripts/webui-performance/run-build-baseline.mjs
-
-  chat-reconnect:
-    # 聊天重连行为(短连预算/手动重试/预算重置/stop 帧走新 socket)只能在真实
-    # Chromium + 真实 HTTP/WS 下验证,脚本自带 fixture,独立成 job。
-    needs: changes
-    if: needs.changes.outputs.chat_reconnect == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Restore node_modules
-        id: node-modules
-        uses: actions/cache@v4
-        with:
-          path: node_modules
-          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Node dependencies
-        if: steps.node-modules.outputs.cache-hit != 'true'
-        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
-
-      - name: Verify chat reconnect scenarios
-        run: CHROMIUM_PATH="$(command -v google-chrome)" node frontend/plugins/akashic_clients/chat/src/verify-reconnect.mjs

@@ -36,18 +36,24 @@ def _app(events: list[str], received: asyncio.Event | None = None):
     return app
 
 
-async def _serve(tmp_path, events, server_type, received: asyncio.Event | None = None):
-    server = server_type(uvicorn.Config(_app(events, received), uds=str(tmp_path / "s.sock"), log_level="warning"))
+async def _serve(tmp_path, monkeypatch, events, server_type, received: asyncio.Event | None = None):
+    # Unix 套接字地址长度有限；深层工作树和 xdist 临时目录常超过 108 字节。
+    monkeypatch.chdir(tmp_path)
+    server = server_type(uvicorn.Config(_app(events, received), uds="s.sock", log_level="warning"))
     task = asyncio.create_task(server.serve())
-    while not server.started:
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(5):
+        while not server.started:
+            if task.done():
+                await task
+                raise AssertionError("server exited before startup")
+            await asyncio.sleep(0.01)
     return server, task
 
 
 @pytest.mark.parametrize("server_type", PROMPT_SERVERS)
 async def test_idle_exit_from_other_thread_starts_graceful_shutdown_promptly(tmp_path, server_type, monkeypatch):
     events: list[str] = []
-    server, task = await _serve(tmp_path, events, server_type)
+    server, task = await _serve(tmp_path, monkeypatch, events, server_type)
     shutdown_started = asyncio.Event()
     shutdown = server.shutdown
 
@@ -68,11 +74,11 @@ async def test_idle_exit_from_other_thread_starts_graceful_shutdown_promptly(tmp
 
 
 @pytest.mark.parametrize("server_type", PROMPT_SERVERS)
-async def test_exit_waits_for_in_flight_response(tmp_path, server_type):
+async def test_exit_waits_for_in_flight_response(tmp_path, server_type, monkeypatch):
     events: list[str] = []
     received = asyncio.Event()
-    server, task = await _serve(tmp_path, events, server_type, received)
-    reader, writer = await asyncio.open_unix_connection(str(tmp_path / "s.sock"))
+    server, task = await _serve(tmp_path, monkeypatch, events, server_type, received)
+    reader, writer = await asyncio.open_unix_connection("s.sock")
     writer.write(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
     await writer.drain()
     # 等应用真的收到请求再退出：固定等 50ms 时，进程被挂起就可能在连接被接受/读取前开始关闭，客户端读到 reset。

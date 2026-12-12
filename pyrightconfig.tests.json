@@ -3,8 +3,11 @@
   "pythonVersion": "3.12",
   "venvPath": ".",
   "venv": ".venv",
+  "extraPaths": ["sdk/python/src"],
   "include": [
-    "tests"
+    "tests",
+    "plugins/ledger",
+    "scripts/akashic_release"
   ],
   "exclude": [
     ".venv",

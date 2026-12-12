@@ -9,9 +9,7 @@
     "agent",
     "bootstrap",
     "core",
-    "infra",
-    "plugins/ledger",
-    "scripts/akashic_release"
+    "infra"
   ],
   "exclude": [
     ".venv",

@@ -1,0 +1,45 @@
+name: Pinned official integration sources
+description: Assemble a disposable test checkout or build an isolated local release remote
+inputs:
+  release:
+    description: Build release branches for the performance tests instead of overlaying source
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        ref=$(cat OFFICIAL_REF)
+        [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: kachofugetsu09/akashic-plugins
+        ref: ${{ steps.pin.outputs.ref }}
+        path: .official-checkout
+        persist-credentials: false
+    - shell: bash
+      run: mv .official-checkout "$RUNNER_TEMP/official"
+    - if: inputs.release != 'true'
+      shell: bash
+      run: |
+        # Preserve Core Git history for boundary and append-only migration comparisons.
+        for path in plugins frontend packages extra_tiers.toml interaction_parity.extra.json; do
+          test ! -e "$path"
+          mv "$RUNNER_TEMP/official/$path" .
+        done
+    - if: inputs.release == 'true'
+      shell: bash
+      run: |
+        cli="$RUNNER_TEMP/official/scripts/extra_ci.py"
+        synth="$RUNNER_TEMP/synth"
+        python "$cli" compose --ref HEAD --core . --synth "$synth"
+        npm ci --prefix "$synth" --ignore-scripts --prefer-offline --no-audit --no-fund
+        for manifest in "$synth"/plugins/*/web/package.json; do
+          dir=$(dirname "$manifest")
+          test -f "$dir/package-lock.json"
+          npm ci --prefix "$dir" --omit=peer --ignore-scripts --prefer-offline --no-audit --no-fund
+        done
+        python "$cli" build --core . --synth "$synth" --bare "$RUNNER_TEMP/official.git" --plan "$RUNNER_TEMP/plan.json"
+        echo "AKASHIC_EXTRA_REPO=$RUNNER_TEMP/official.git" >> "$GITHUB_ENV"

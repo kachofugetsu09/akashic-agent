@@ -93,8 +93,8 @@ git worktree add --detach /tmp/ak-base origin/main
 ```
 
 需要 Linux（采样器读 `/proc`）与 bun。被测 HOME 是空目录，但 shell 工具的 `bash -lic` 快照仍会读
-系统级 profile（如 `/etc/profile.d/`）；同一次对比里两侧读到的相同，不影响 A/B 比值。插件从各侧 `HEAD` 提交构建，核心代码运行工作树，
-所以对比未提交的插件改动前要先提交。端口 18457（mock）与 18458（Web）需要空闲。
+系统级 profile（如 `/etc/profile.d/`）；同一次对比里两侧读到的相同，不影响 A/B 比值。宿主发行版来自各侧 `HEAD`，核心代码运行工作树。
+CI 从 `OFFICIAL_REF` 构建一次本地官方发布仓，两侧共用。复现时将 `AKASHIC_EXTRA_REPO` 设为该裸仓绝对路径，未指定时使用在线官方源。端口 18457（mock）与 18458（Web）需要空闲。
 
 ## 文件
 
