@@ -205,19 +205,50 @@ Web Chat 读取同一活动 Root 的目录。
 
 ### 6.1 Web module 发布
 
-普通插件在 `apply(ctx)` 中通过 `ctx.require(UI).register(ctx, web="web_module.js")` 注册；组合显式选择 `ui` provider，身份来自实际 Context。首版每个 module 只能发布一个 ESM 和一个可选 CSS 文件。ESM 只能导入 Host 已经公开的 `react`、`react/jsx-runtime`、`react-dom/client` 和 `@akashic/web-ui-v1`；不能引用 lazy chunk、远程包、外部字体、图片或其他运行时静态文件。`@akashic/web-ui-v1` 只含主题与 Material 控件等全局原子，不含工作台图表、分页、领域布局或产品页面。小图标由 bundle 或 data URL 自带。这个限制用更少的生命周期换来可证明的一致性，出现真实的大包消费者后再设计分块。
+插件在 `apply(ctx)` 中调用 `ctx.require(UI).register(ctx, web="web_module.js")`。
+身份来自贡献方 Context。宿主在导入前提供唯一 React/ReactDOM 实例。小模块仍是单个 ESM 和可选的同名 CSS，
+只允许公开的宿主导入，CSS 按挂载点限定在 `@scope` 内。入口旁的 `web_module.json` 可声明以下两种形式。
 
-Web Host 在导入任何插件前发布唯一 React/ReactDOM 实例。Shell、Workbench 和普通子插件都把这三个包视为外部 Host SDK；父插件的激活顺序、CSS 或 mount 存在与否不负责偷偷初始化 renderer。
+- `{"kind":"theme"}` 只允许登记配色，不含挂载点、独立样式和 Dashboard 路由。浏览器仅传入主题登记接口。
+- `{"kind":"bundle"}` 允许入口静态导入同包 `./static/web/` 下的 ESM。分块静态引用、再导出和字面量动态导入均须命中公开 SDK 或本包文件表。
+  浏览器插件插槽仍使用已有的带摘要插槽地址。资源地址包含代码摘要，独立样式文件名另含样式摘要，只有活动目录内的资源可由服务端读取。
+  共享字体和浮层样式需由包的构建配置限定选择器作用域。宿主先加载不生效的候选样式，提交后启用，撤回时释放。
 
-Core 在插件 `apply()` 前：
+```text
+插件登记 ── 冻结入口、文件和契约摘要 ── WebUiCatalog
+                                         │
+                          WebUiBootstrap ─┤
+                         ┌───────────────┴──────────────┐
+                    单文件内联或缓存                 分块内容地址
+                         └───────────────┬──────────────┘
+                              同步 activate(ctx)
+                              关闭登记、解析冲突
+                                         │
+                        ┌────────────────┴───────────────┐
+                  仅配色或组件样式发生变化          代码或挂载关系变化
+                  保留页面、更新目录身份            经导航守卫切换页面
+```
 
-1. 解析路径并拒绝越出插件 artifact、symlink escape、错误 MIME 和超限资源。
-2. 校验入口只导入 Host SDK，并冻结 JS、CSS、字节数与 SHA-256。
-3. 将 descriptor 放入 candidate snapshot 的 `WebUiCatalog` 派生投影。
-4. 资源或声明校验失败时拒绝 candidate；通过后随同一个 RuntimeSnapshot 原子发布。
-5. 一次 `WebUiBootstrap` 响应携带 catalog 与全部 JS/CSS bytes。服务端只在发送该响应期间短租它对应的 snapshot，响应完成或连接取消即释放；浏览器完整接收并核对全部摘要后才启动任何 module。
+服务端在贡献登记时校验并冻结文件和元数据。目录携带入口、作用域 CSS、分块和共享样式的摘要。
+浏览器在执行内联字节前验证摘要，内容寻址路径由服务端核对。分块入口始终用 HTTP URL，以便解析相对路径。
+旧文档在换代后首次请求已经退役的分块可能失败，此时保留可读正文，提示保存草稿并刷新。
+普通代码升级会卸载页面并重新连接该页面的 WebSocket。只发布对话前端不换代通道或监听器。
 
-浏览器 catalog 只接受当前 exact snapshot 中 active Fiber 的 module。普通产品请求不执行或猜测页面树；浏览器 Host 在执行任何 module 前先核对整个 catalog 的字节数与摘要。
+`@akashic/web-ui-v1` 保留通用宿主接口和空的 `WebFactories`。领域包通过 TypeScript 声明合并提供类型，
+运行时由普通模块在激活期间调用 `ctx.factories.provide`。渲染时通过 `has/get` 查询。
+优先级 0 是默认实现，正整数越大越优先。最高优先级并列时报告所有冲突方，使用唯一默认实现。
+缺少唯一默认值时该能力不可用，其他登记保留。
+
+| 领域包 | 能力 | 消费边界 |
+| --- | --- | --- |
+| space-ui-v1 | space.sidebar.v1 | Chat、Herdr 共用滚动区、折叠和行菜单 |
+| space-ui-v1 | space.shell.v1 | 外部空间的布局和标题动作，目前由 Herdr 使用 |
+| conversation-ui-v1 | conversation.content.v1 | 外部空间复用对话正文和输入区 |
+| models-ui-v1 | model.capsule.v1 | 输入栏和 Herdr 的模型控件 |
+| models-ui-v1 | model.picker.v1 | 模型设置和默认胶囊内部的模型列表 |
+
+首个实现随已安装的 conversation_ui 发布，避免升级时缺少新包。若需要单独卸载聊天仍保留组件、
+出现第二个外部空间消费者，或升级器能自动安装新依赖，重新评估独立发布。跑马灯、拖拽和吸附计算由静态工具包共享。
 
 ### 6.2 浏览器 module ABI
 
@@ -227,7 +258,7 @@ Core 在插件 `apply()` 前：
 export function activate(ctx: WebHostContextV1): () => void
 ```
 
-`WebHostContextV1` 的类型合同独立发布供构建时检查；运行时对象只包含 `ctx.ui` 和默认路由到同 owner Dashboard route 的 `ctx.http`。snapshot、catalog、module 和 generation identity 由 Host 私下附加到请求，不暴露成插件领域状态。entry 的 `render(host, view)` 只获得自己的 DOM host 与自己声明的 child mount view。这里约束普通插件的公共 ABI 和误路由，不是同 realm 恶意代码的安全隔离；安装 Web module 等同于信任其浏览器代码。
+`WebHostContextV1` 的类型合同独立发布供构建时检查；运行时对象提供挂载、导航、品牌、资源、配色、组件和限定在本插件 Dashboard 路由的 HTTP 请求。snapshot、catalog、module 和 generation identity 由 Host 私下附加到请求，不暴露成插件领域状态。entry 的 `render(host, view)` 只获得自己的 DOM host 与自己声明的 child mount view。这里约束普通插件的公共 ABI 和误路由，不是同 realm 恶意代码的安全隔离；安装 Web module 等同于信任其浏览器代码。
 
 Host 创建 `BrowserCatalogSession` 后激活全部 module。每次 `activate()` 都在 per-module transaction 中运行：新 registration/inject subscription 先挂到暂存 token，只有返回有效幂等 disposer 才整体提交；抛错或返回无效值会按 token 逆序撤销全部 entry/child/subscription，再记录 module error。该 contribution 显示通用错误态，其他 module 继续工作，不留下幽灵 entry。
 
