@@ -41,5 +41,6 @@ runs:
           test -f "$dir/package-lock.json"
           npm ci --prefix "$dir" --omit=peer --ignore-scripts --prefer-offline --no-audit --no-fund
         done
-        python "$cli" build --core . --synth "$synth" --bare "$RUNNER_TEMP/official.git" --plan "$RUNNER_TEMP/plan.json"
+        python "$cli" build --core . --synth "$synth" --bare "$RUNNER_TEMP/official.git" --plan "$RUNNER_TEMP/plan.json" \
+          --remote https://github.com/kachofugetsu09/akashic-plugins.git
         echo "AKASHIC_EXTRA_REPO=$RUNNER_TEMP/official.git" >> "$GITHUB_ENV"
