@@ -1435,29 +1435,64 @@ def ensure_bundle(
                                      fixed_sources=distribution_migration_sources(workspace, plugins_home, distribution,
                                                                                   replacing_distribution=True),
                                      distribution_state=replaced)
+            selected = dict(selected)
+            extra_targets: list[dict[str, Any]] = []
+            staged_sources: dict[str, ResolvedPluginSource] = {}
+            choices_before = plugin_choices(workspace, distribution)
+            if extra_repo is not None or extra_inputs is not None:
+                extra_targets = _stage_missing_from_extra(
+                    distribution=distribution, workspace=workspace, plugins_home=plugins_home, selection=selection,
+                    expected=expected, repo=extra_repo, inputs=extra_inputs, root=extra_root,
+                    allow_retire=allow_retire, install_extra=install_extra)
+                for target in extra_targets:
+                    name, marketplace = target["plugin_id"].split("@")
+                    staged_sources[target["plugin_id"]] = ResolvedPluginSource(
+                        target["code"], "installed", marketplace, name, load_static_plugin_manifest(target["code"]))
+                # 迁移检查和 Core 先行阶段需要看到补装目标（如 ledger 的历史迁移闭环），不能早于 extra staging。
+                runner.replacement_sources = tuple(staged_sources[item["plugin_id"]] for item in extra_targets)
             with measure("inputs.migrations.core"):
                 pending = runner.check()
-                runner.run_under_maintenance(maintenance, core_only=True)
+                core_outcome = runner.run_under_maintenance(maintenance, core_only=True)
             # Both installation locks are held. Finish interrupted pointer writes before comparing inputs.
             _ = ReloadJournal(workspace).settle_orphaned_installs(plugins_home)
             with measure("inputs.candidate"):
                 available, candidate = _distribution_candidate(
                     distribution=distribution, workspace=workspace, plugins_home=plugins_home, selected=selected,
                 )
-                extra_targets: list[dict[str, Any]] = []
-                if extra_repo is not None or extra_inputs is not None:
-                    selected = dict(selected)
-                    extra_targets = _stage_missing_from_extra(
-                        distribution=distribution, workspace=workspace, plugins_home=plugins_home, selection=selection,
-                        expected=expected, repo=extra_repo, inputs=extra_inputs, root=extra_root,
-                        allow_retire=allow_retire, install_extra=install_extra)
-                    for target in extra_targets:
-                        name, marketplace = target["plugin_id"].split("@")
-                        candidate[target["plugin_id"]] = ResolvedPluginSource(
-                            target["code"], "installed", marketplace, name, load_static_plugin_manifest(target["code"]))
-                    # 与发布路径相同的目标语义：迁移看到的是目标代码与已核对的发行版状态，不按运行态重读旧归属。
-                    runner.replacement_sources = tuple(candidate[item["plugin_id"]] for item in extra_targets)
-                    runner.distribution_state = available
+                choices_after = plugin_choices(workspace, distribution)
+                if core_outcome.migrations and (extra_repo is not None or extra_inputs is not None):
+                    # Core 组合迁移可能改写 bundle.patch.toml（如拆分或继承禁用）：移除新禁用的目标，补齐新启用的目标。
+                    disabled_after = {pid for pid in staged_sources
+                                      if choices_before.get(pid, False) and not choices_after.get(pid, False)}
+                    if disabled_after:
+                        extra_targets = [item for item in extra_targets if item["plugin_id"] not in disabled_after]
+                        for pid in disabled_after:
+                            staged_sources.pop(pid, None)
+                    newly_enabled = {pid for pid, enabled in choices_after.items()
+                                     if enabled and not choices_before.get(pid, False)
+                                     and pid not in candidate and pid not in staged_sources}
+                    if newly_enabled:
+                        after_root = extra_root / "after-core"
+                        after_root.mkdir()
+                        more = _stage_missing_from_extra(
+                            distribution=distribution, workspace=workspace, plugins_home=plugins_home, selection=selection,
+                            expected=expected, repo=extra_repo, inputs=extra_inputs, root=after_root,
+                            allow_retire=allow_retire, install_extra=install_extra)
+                        for target in more:
+                            pid = target["plugin_id"]
+                            if pid in staged_sources or pid in candidate or not choices_after.get(pid, False):
+                                continue
+                            name, marketplace = pid.split("@")
+                            staged_sources[pid] = ResolvedPluginSource(
+                                target["code"], "installed", marketplace, name, load_static_plugin_manifest(target["code"]))
+                            extra_targets.append(target)
+                    if disabled_after or newly_enabled:
+                        runner.replacement_sources = tuple(staged_sources[item["plugin_id"]] for item in extra_targets)
+                    if newly_enabled:
+                        pending = runner.check()
+                candidate.update(staged_sources)
+                # 与发布路径相同的目标语义：迁移看到的是目标代码与已核对的发行版状态，不按运行态重读旧归属。
+                runner.distribution_state = available
                 # 与部署同一实现：在用的内置插件若发行版不再提供，要么已换来源，要么必须用 --allow-retire 明确确认，不能静默移出选择。
                 dropped = _dropped_inuse(selected=selected, candidate=candidate, workspace=workspace,
                                          distribution=distribution, acknowledged=frozenset())
