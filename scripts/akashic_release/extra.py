@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Callable, Iterator, cast
@@ -303,11 +303,11 @@ def _produce(
 
 
 # 首次安装时按 index 取各包的外部前置条件；取不到 index（或不需要）就是空，沿用旧行为。
-def _needs_by_name(repo: str, workspace: Path, options: ExtraOptions) -> dict[str, tuple[str, ...]]:
+def _needs_by_name(repo: str, plugins_home: Path, options: ExtraOptions) -> dict[str, tuple[str, ...]]:
     if not options.record_needs or options.inputs is not None:
         return {}
     try:
-        index = load_index(repo, workspace.parent / "plugin-home")
+        index = load_index(repo, plugins_home)
     except RuntimeError:
         return {}
     return {name: package.needs for name, package in index.packages.items() if package.needs}
@@ -322,7 +322,16 @@ def prepare_extra_inputs(
     current_root, selected = read_selected(workspace, target_python(options.image, run, options.wheel_resolver))
     if current_root != root_ref:
         raise RuntimeError("选择在读取期间改变，停止部署")
+    repo = resolve_repo(options.repo)
     patch_path = options.patch_file or workspace / "bundle.patch.toml"
+    # 镜像直接启动没有宿主预取阶段。仅在空 Root 的 ensure 补齐全量清单；
+    # 已提交选择即使离线也能重启，单独的 --prefetch-extra 不改 workspace。
+    if root_ref is None and not options.install_extra and not options.record_needs:
+        from scripts.first_install import first_install_packages
+
+        install = first_install_packages(source=source, mode=mode, repo=repo, home=plugins_home,
+                                         patch=patch_path, inputs=options.inputs)
+        options = replace(options, install_extra=install, record_needs=True)
     enabled, preset, known = composition_ids(source, mode, patch_path)
     patched = {str(row["plugin"]) for row in _read_rows(patch_path).values()} if patch_path.exists() else set()
     absorbed = read_absorbed(source)
@@ -333,7 +342,6 @@ def prepare_extra_inputs(
     # 全量安装只提升为必装，不覆盖 patch / mode 的显式停用或替换。
     wanted -= (known | preset) - enabled
     enabled, preset, known = enabled | wanted, preset | wanted, known | wanted
-    repo = resolve_repo(options.repo)
     remote: dict[str, str] = {}
 
     installed = frozenset(pid for pid, package in selected.items() if not package.builtin) | cache_installed_ids(
@@ -391,7 +399,7 @@ def prepare_extra_inputs(
         if options.inputs is None:
             with measure("extra.fetch_all", packages=len(actions)):
                 fetch_commits(repo, {action.plugin_id.partition("@")[0]: action.commit for action in actions}, store / "git")
-        needs = _needs_by_name(repo, workspace, options)
+        needs = _needs_by_name(repo, plugins_home, options)
         targets = tuple(_produce(action, repo, options, out, run, workspace=workspace, pins=pins, resolver=resolver,
                                  store=None if options.inputs is not None else store / "git",
                                  needs=needs.get(action.plugin_id.partition("@")[0], ())) for action in actions)

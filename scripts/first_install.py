@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -11,12 +10,13 @@ from typing import cast
 
 from agent.plugins.absorbed import read_absorbed
 from agent.plugins.package_index import load_index
-from scripts.akashic_release.extra import MARKETPLACE, offline_heads, preset_rows
 
 
 def first_install_packages(*, source: Path, mode: str, repo: str, home: Path,
                            patch: Path, inputs: Path | None = None) -> tuple[str, ...]:
     """只在没有已提交 Root 时调用。预设外的包也要有持久行，否则下次启动会丢失。"""
+    from scripts.akashic_release.extra import MARKETPLACE, offline_heads, preset_rows
+
     if inputs is None:
         index = load_index(repo, home)
         if index.note:

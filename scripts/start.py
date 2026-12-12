@@ -173,6 +173,7 @@ def prepare_environment(preparation: Preparation, cache: Path, revision: str) ->
 def prepare_install(preparation: Preparation, core: Path, distribution: Path,
                     python: Path, state: Path, extra_repo: str, extra_inputs: Path | None = None,
                     allow_retire: bool = False) -> None:
+    from agent.plugins.selection import PluginSelection
     from scripts.first_install import Progress, finish_first_install, first_install_packages
 
     # 初始化启动器拥有的数据；已有选择交给正式安装器。
@@ -206,8 +207,8 @@ def prepare_install(preparation: Preparation, core: Path, distribution: Path,
         finally:
             os.close(directory)
     # 写回执和提交 Root 不是同一步。回执已写而 Root 仍为空也要重试首装。
-    stable = workspace / "runtime/plugin-stable.json"
-    first = not stable.exists() or json.loads(stable.read_text(encoding="utf-8"))["root_ref"] is None
+    selection = PluginSelection(workspace)
+    first = not selection.path.exists() or selection.read() is None
     if not first and not receipt.exists():
         raise RuntimeError("既有 selection 缺少首次分发 receipt；不能猜测插件来源或重装默认组合。请使用原入口核对已有安装。")
     if not receipt.exists():
