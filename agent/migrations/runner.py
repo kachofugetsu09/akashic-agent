@@ -144,7 +144,7 @@ class MigrationRunner:
             core_migrations = _read_migrations(str(self.migrations_root))
             bundles = discover_migration_bundles(
                 plugin_dirs=self.plugin_dirs,
-                fixed_sources=self._migration_sources(core_only),
+                fixed_sources=self._migration_sources(),
                 trusted_marketplaces=self._official_marketplaces(),
             )
             requirements = load_migration_requirements(self.migration_catalog)
@@ -249,9 +249,9 @@ class MigrationRunner:
             return frozenset()
         return frozenset({distribution_marketplace(self.bundle_directory.parent)})
 
-    # 内置来源加官方已装来源；Core 先行阶段不读选择，保持原有的失败顺序。
-    def _migration_sources(self, core_only: bool) -> tuple[ResolvedPluginSource, ...] | None:
-        if self.fixed_sources is None or core_only or not self._official_marketplaces():
+    # Core 的历史依赖也可能由官方外置制品提供；先行阶段只裁剪执行集合，不裁剪来源。
+    def _migration_sources(self) -> tuple[ResolvedPluginSource, ...] | None:
+        if self.fixed_sources is None or not self._official_marketplaces():
             return self.fixed_sources
         assert self.bundle_directory is not None
         replaced = frozenset(f"{item.plugin_name}@{item.marketplace}" for item in self.replacement_sources)
