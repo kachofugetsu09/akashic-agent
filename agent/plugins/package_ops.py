@@ -1,9 +1,7 @@
-"""包管理器的写命令：install、upgrade、remove、sync；在线走 Gateway，离线持锁直装。"""
+"""包管理器的写命令：install、upgrade、remove、sync；在线走本地管理口，离线持锁直装。"""
 from __future__ import annotations
 
-import asyncio
 import heapq
-import json
 import subprocess
 import sys
 import tempfile
@@ -13,10 +11,9 @@ from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from agent.plugin_composition import load_endpoint_plan
 from agent.plugins.artifacts import read_pointers, resolve_pointer
 from agent.plugins.bundles import absorbed_plugin_ids, composition_rows, set_plugin_choice
-from agent.plugins.extra_repo import Source, all_sources, git_env, is_official_repo, official_marketplace
+from agent.plugins.extra_repo import Source, all_sources, git_env, is_official_repo
 from agent.plugins.distribution_sources import adoption_without, distribution_sources
 from agent.plugins.install import (
     PluginInstallResult,
@@ -32,10 +29,8 @@ from agent.plugins.packages import InstalledPackage, PackageState, list_release_
 from agent.plugins.resources import ResourceError, ensure_resources, repair_resources
 from agent.plugins.selection import PluginSelection
 from agent.plugins.static_manifest import load_static_plugin_manifest
+from bootstrap.local_management import request
 from bootstrap.workspace_lock import PluginPublicationLock, WorkspaceMaintenanceLock
-
-_MAIN = Path(__file__).resolve().parents[2] / "main.py"
-_DEFAULT_MARKETPLACE = "extra"
 
 Result = Literal["installed", "upgraded", "current", "restart-required", "removed", "failed",
                  "in-progress", "needs-switch", "inactive", "retired", "optional", "retire"]
@@ -64,7 +59,7 @@ class Context:
 
     def identity(self, name: str) -> str:
         if not self.marketplace:
-            raise ValueError("无法确定官方 marketplace：未配置发行版（AKASHIC_PLUGIN_DISTRIBUTION）")
+            raise ValueError("缺少插件来源名称")
         return f"{name}@{self.marketplace}"
 
 
@@ -93,131 +88,25 @@ def _check_remote_source(repo: str, sha: str, name: str, *, workspace: Path | No
             _ = ensure_resources(target, workspace)
 
 
-# 调用既有管理命令（plugin-install、plugin-status、plugin-uninstall），经 Gateway 工作。
-def _main(ctx: Context, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(_MAIN), *args, "--workspace", str(ctx.workspace),
-                           "--config", str(ctx.config_path)], capture_output=True, text=True, check=False)
-
-
-def _json_of(done: subprocess.CompletedProcess[str]) -> dict[str, object]:
-    return cast(dict[str, object], json.loads(done.stdout.strip().splitlines()[-1]))
-
-
-# 直连已发布 Gateway 端点：复用单条连接避免每包轮询反复冷启动 Python 子进程；不可用时返回 None 由调用方回退 _main。
-def _gateway_endpoint(workspace: Path) -> tuple[str, str | None] | None:
-    plan_path = workspace / "runtime/endpoints.json"
-    if not plan_path.is_file():
-        return None
-    try:
-        endpoints = tuple(
-            endpoint for endpoint in load_endpoint_plan(plan_path)
-            if endpoint.protocol in {"jsonrpc+unix", "jsonrpc+tcp"}
-        )
-    except (OSError, ValueError):
-        return None
-    if len(endpoints) != 1:
-        return None
-    address = endpoints[0].address
-    token: str | None = None
-    if endpoints[0].protocol == "jsonrpc+tcp":
-        token_path = workspace / ".app-server-token"
-        if not token_path.is_file():
-            return None
-        token = token_path.read_text(encoding="utf-8").strip() or None
-    return address, token
-
-
-def _rpc_status(ctx: Context) -> dict[str, object] | None:
-    target = _gateway_endpoint(ctx.workspace)
-    if target is None:
-        return None
-    address, token = target
-    try:
-        from akashic_sdk import AsyncAkashic, RemoteError
-    except ImportError:
-        return None
-
-    async def _call() -> dict[str, object]:
-        async with await AsyncAkashic.connect(address, workspace_token=token) as client:
-            result = await client.request("plugin/status", {})
-            return cast(dict[str, object], result) if isinstance(result, dict) else {}
-
-    try:
-        return asyncio.run(_call())
-    except (OSError, ConnectionError, TimeoutError, ValueError, RuntimeError, RemoteError):
-        return None
-
-
-def _install_online_rpc(ctx: Context, plugin_id: str, sha: str, update_id: str, prior: object) -> tuple[Result, str] | None:
-    target = _gateway_endpoint(ctx.workspace)
-    if target is None:
-        return None
-    address, token = target
-    try:
-        from akashic_sdk import AsyncAkashic, RemoteError
-    except ImportError:
-        return None
-
-    async def _run_install() -> tuple[Result, str]:
-        async with await AsyncAkashic.connect(address, workspace_token=token) as client:
-            _ = await client.request("plugin/install", {
-                "source": ctx.repo,
-                "marketplace": plugin_id.partition("@")[2],
-                "ref": sha,
-                "sparse": [],
-                "update_id": update_id,
-            })
-            deadline = time.monotonic() + ctx.timeout
-            while True:
-                try:
-                    raw = await client.request("plugin/update", {"update_id": update_id})
-                    view = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
-                except RemoteError:
-                    view = {}
-                state = str(view.get("state", ""))
-                if state == "active" or _settled_elsewhere(ctx, view, prior, plugin_id, sha):
-                    return "installed", ""
-                if state == "restart_required":
-                    return "restart-required", "公共合同变化，需要重启实例后生效"
-                if state == "failed":
-                    return "failed", str(view.get("error", "")) or "激活失败"
-                if time.monotonic() >= deadline:
-                    return "in-progress", f"{ctx.timeout:.0f} 秒内未到终态（state={state or 'unknown'}）；plugin-status {update_id} 查询"
-                await asyncio.sleep(0.25)
-
-    try:
-        return asyncio.run(_run_install())
-    except RemoteError as error:
-        raise RuntimeError(str(error)) from error
-    except (OSError, ConnectionError):
-        return None
-
-
 # 在线：plugin-install 只回执"已受理"，用 update_id 轮询 plugin-status 到终态或超时。
 def _install_online(ctx: Context, plugin_id: str, sha: str) -> tuple[Result, str]:
     update_id = uuid4().hex
     before = _live_view(ctx, plugin_id)
     prior = None if before is None else before.get("generation_id")
-    if (direct := _install_online_rpc(ctx, plugin_id, sha, update_id, prior)) is not None:
-        return direct
-    done = _main(ctx, "plugin-install", "--source", ctx.repo, "--marketplace", plugin_id.partition("@")[2],
-                 "--ref", sha, "--update-id", update_id)
-    if done.returncode != 0:
-        raise RuntimeError(done.stderr.strip() or "plugin-install 失败")
+    _ = request(ctx.workspace, "plugin-install", ctx.repo, plugin_id.partition("@")[2], sha, update_id)
     deadline = time.monotonic() + ctx.timeout
     while True:
-        status = _main(ctx, "plugin-status", update_id)
-        view = _json_of(status) if status.returncode == 0 else {}
+        view = request(ctx.workspace, "plugin-status", update_id)
         state = str(view.get("state", ""))
         if state == "active" or _settled_elsewhere(ctx, view, prior, plugin_id, sha):
             return "installed", ""
         if state == "restart_required":
             return "restart-required", "公共合同变化，需要重启实例后生效"
         if state == "failed":
-            return "failed", str(_json_of(status).get("error", "")) or "激活失败"
+            return "failed", str(view.get("error", "")) or "激活失败"
         if time.monotonic() >= deadline:
             return "in-progress", f"{ctx.timeout:.0f} 秒内未到终态（state={state or 'unknown'}）；plugin-status {update_id} 查询"
-        time.sleep(1.0)
+        time.sleep(0.25)
 
 
 # 更新已到终态却报 unknown：新建了 Python 环境的包，选择里落的输入与更新记下的不是同一个，plugin-status 对不上号。
@@ -239,12 +128,7 @@ def _install_offline(ctx: Context, plugin_id: str, sha: str) -> PluginInstallRes
 def _live_view(ctx: Context, plugin_id: str) -> dict[str, object] | None:
     if not ctx.online:
         return None
-    payload = _rpc_status(ctx)
-    if payload is None:
-        done = _main(ctx, "plugin-status")
-        if done.returncode != 0:
-            return None
-        payload = _json_of(done)
+    payload = request(ctx.workspace, "plugin-status")
     for item in cast(list[dict[str, object]], payload.get("plugins", [])):
         if item.get("plugin_id") == plugin_id:
             return item
@@ -325,27 +209,23 @@ def _declare(ctx: Context, name: str, plugin_id: str, sha: str) -> list[str] | N
 
 
 # 前置条件以将来运行插件的 Core 为准：在线时问 Core（pkg 可能跑在 PATH 不同的宿主 Shell 里），
-# 离线时本进程就是将要启动的运行环境。实例已不在线（退出码 3）或运行中的 Core 不认识这个方法（4）
-# 时退回本进程检测。其余问不到的情况（Core 报错、选中的旧 Gateway 没有这个命令等）不拿调用者的
-# 环境顶替：全部当作未确认，包保持关闭，以后启用时由 Core 再检测（plugin-set-enabled 在 Core 里查）。
+# 在线时无法确认就保持关闭，不拿调用者的环境顶替。离线才在本进程检测。
 # 返回 (不满足或未确认的项, 未确认的原因)。RPC 每次最多 32 项，按批询问同一个 Core。
 def _unmet_in_core(ctx: Context, needs: list[str]) -> tuple[list[str], str]:
     if not needs or not ctx.online:
         return unmet(needs), ""
     missing: list[str] = []
     for start in range(0, len(needs), 32):
-        done = _main(ctx, "plugin-prerequisites", *needs[start:start + 32])
-        if done.returncode in (3, 4):
-            print(f"运行中的实例没法检测前置条件，改为在当前环境检测: {done.stderr.strip() or done.returncode}", file=sys.stderr)
-            return unmet(needs), ""
-        if done.returncode != 0:
-            return list(needs), _last_line(RuntimeError(done.stderr.strip() or f"退出码 {done.returncode}"))
-        missing.extend(str(item) for item in cast(list[object], _json_of(done).get("unmet", [])))
+        try:
+            response = request(ctx.workspace, "plugin-prerequisites", *needs[start:start + 32])
+        except (OSError, ValueError, RuntimeError) as error:
+            return list(needs), _last_line(error)
+        missing.extend(str(item) for item in cast(list[object], response["unmet"]))
     return missing, ""
 
 
 # 装完后：包声明了外部前置条件而本机不满足，包照装但保持关闭并记录原因（返回说明）。
-# 在线时经 Gateway 热停用（plugin-set-enabled off），离线直接写 patch。
+# 在线时经本地管理口热停用（plugin-set-enabled off），离线直接写 patch。
 def _hold_closed(ctx: Context, name: str, plugin_id: str, sha: str) -> str:
     needs = _declare(ctx, name, plugin_id, sha)
     if needs is None:
@@ -357,11 +237,7 @@ def _hold_closed(ctx: Context, name: str, plugin_id: str, sha: str) -> str:
     note = f"没能在运行中的实例里确认前置条件（{unconfirmed}），启用时会再检测" if unconfirmed else ""
     record_disabled(ctx.workspace, plugin_id, missing, sha, note)
     if ctx.online:
-        # 用 plugin-set-enabled 而不是 plugin-disable：后者在 Agent 回合里被当作内部动作拒绝，
-        # Agent 自己跑 pkg install 时包会因此装失败；两者在线时走同一条 Gateway 启停路径。
-        done = _main(ctx, "plugin-set-enabled", plugin_id, "off")
-        if done.returncode != 0:
-            raise RuntimeError(done.stderr.strip() or done.stdout.strip() or "plugin-set-enabled off 失败")
+        _ = request(ctx.workspace, "plugin-set-enabled", plugin_id, "off")
     else:
         root = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True).root
         _ = set_plugin_choice(ctx.workspace, plugin_id, enabled=False, distribution=root)
@@ -580,9 +456,7 @@ def _await_removed(ctx: Context, plugin_id: str) -> Outcome:
 # 卸载：停用选择、从选择移除、删 cache，数据目录保留；在线走 plugin-uninstall 并等待结算。
 def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
     if ctx.online:
-        done = _main(ctx, "plugin-uninstall", package.plugin_id)
-        if done.returncode != 0:
-            raise RuntimeError(done.stderr.strip() or "plugin-uninstall 失败")
+        _ = request(ctx.workspace, "plugin-uninstall", package.plugin_id)
         return _await_removed(ctx, package.plugin_id)
     dist = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True)
     distribution_owned = any(
@@ -670,7 +544,7 @@ def sync_install(ctx: Context) -> list[Outcome]:
 
 
 # 取得执行方式并运行一条写命令：能取得 workspace 锁说明没有运行实例，持锁离线直装；
-# 否则视为实例在线，经 Gateway 局部换代。source 给出时只针对这一个来源。
+# 否则视为实例在线，经本地管理口局部换代。source 给出时只针对这一个来源。
 def run_write(command: str, names: list[str], *, workspace: Path, config_path: Path, repo: str,
               timeout: float = 120.0, source: str | None = None) -> list[Outcome]:
     sources = all_sources(repo)
@@ -708,8 +582,7 @@ def run_write(command: str, names: list[str], *, workspace: Path, config_path: P
 
 
 def _context(source: Source, workspace: Path, config_path: Path, online: bool, timeout: float) -> Context:
-    marketplace = (official_marketplace() or "") if source.official else source.name
-    return Context(workspace, config_path, source.url, online, timeout, marketplace, source.official)
+    return Context(workspace, config_path, source.url, online, timeout, source.name, source.official)
 
 
 def _tagged(ctx: Context, outcomes: list[Outcome]) -> list[Outcome]:
