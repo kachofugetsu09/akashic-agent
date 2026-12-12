@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从固定提交生成无业务源码的 Core 与可独立安装的插件 Git bundle。"""
+"""从固定提交生成纯 Core 发行版。组合只声明插件身份，代码由 extra 提供。"""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ CORE_PATHS = (
     "requirements.txt",
     "requirements-dev.txt",
     "sdk/python",
-    "skills",
     "scripts/install_plugin_distribution.py",
     "scripts/distribution_runtime.py",
     "scripts/start.py",
@@ -120,7 +119,7 @@ def _runtime_dependency_record(
     commit: str,
     tree: str,
 ) -> dict[str, object]:
-    """记录 SDK、Python 锁和 Web 输入的固定来源。"""
+    """记录 SDK 和 Python 锁的固定来源。"""
 
     python_files = (
         "pyproject.toml",
@@ -131,11 +130,6 @@ def _runtime_dependency_record(
     records = [
         record
         for path in python_files
-        if (record := _source_file_record(repository, commit, path)) is not None
-    ]
-    package_records = [
-        record
-        for path in ("package.json", "package-lock.json")
         if (record := _source_file_record(repository, commit, path)) is not None
     ]
     return {
@@ -151,15 +145,7 @@ def _runtime_dependency_record(
                 ),
             },
         },
-        "node": {
-            "files": package_records,
-            "web_build_commands": [
-                "npm ci --ignore-scripts",
-                "npm run build:dashboard",
-                "npm run build:chat",
-                "npm run build:web-plugins",
-            ],
-        },
+        "node": {"files": [], "web_build_commands": []},
     }
 
 
@@ -471,7 +457,7 @@ def _bundle_plugin(
 
 
 def build(repository: Path, revision: str, output: Path) -> dict[str, object]:
-    """固定源提交生成 Core、插件制品、组合 bundle 和身份报告。"""
+    """固定源提交生成 Core、组合声明和身份报告。"""
 
     # 1. 固定源提交；输出必须新建，失败产物保留供检查，不覆盖旧恢复材料。
     commit = git(
@@ -482,16 +468,8 @@ def build(repository: Path, revision: str, output: Path) -> dict[str, object]:
         revision + "^{commit}",
     ).decode().strip()
     tree = git(repository, "rev-parse", f"{commit}^{{tree}}").decode().strip()
-    stamp = git(repository, "show", "-s", "--format=%cI", commit).decode().strip()
     commit_epoch = int(git(repository, "show", "-s", "--format=%ct", commit).decode())
     files = git(repository, "ls-tree", "-r", "--name-only", commit).decode().splitlines()
-    roots = sorted(
-        {
-            str(Path(path).parent)
-            for path in files
-            if path.startswith("plugins/") and path.endswith("/plugin.py")
-        }
-    )
     output.mkdir(parents=True, exist_ok=False)
 
     runtime_dependencies = _runtime_dependency_record(repository, commit, tree)
@@ -502,35 +480,13 @@ def build(repository: Path, revision: str, output: Path) -> dict[str, object]:
     ]
     core = git(repository, "archive", "--format=tar", commit, "--", *core_paths)
 
-    # 2. Web 构建完全在临时源码副本执行；把生成的静态目录交给实际插件制品。
-    with tempfile.TemporaryDirectory(prefix="akashic-distribution-web-") as directory:
-        asset_root, generated_plugins_root, web = build_web_assets(
-            repository, commit, Path(directory)
-        )
-        core = _append_bytes(
-            core,
-            "runtime-dependencies.json",
-            (
-                json.dumps(runtime_dependencies, ensure_ascii=False, indent=2, sort_keys=True)
-                + "\n"
-            ).encode(),
-            mtime=commit_epoch,
-        )
-        # 3. 插件 bundle 使用同一次隔离构建生成的前端资产。
-        names: set[str] = set()
-        rows = [
-            _bundle_plugin(
-                repository,
-                commit,
-                stamp,
-                root,
-                output,
-                names,
-                generated_plugins_root,
-            )
-            for root in roots
-        ]
-
+    # 发布插件仓库使用的 staging / Web 构建助手不属于 Core 构建链。
+    core = _append_bytes(
+        core,
+        "runtime-dependencies.json",
+        (json.dumps(runtime_dependencies, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode(),
+        mtime=commit_epoch,
+    )
     (output / "core.tar").write_bytes(core)
     (output / "requirements.lock").write_bytes(
         git(repository, "show", f"{commit}:docker/host-runtime/requirements.lock")
@@ -545,12 +501,12 @@ def build(repository: Path, revision: str, output: Path) -> dict[str, object]:
             "source_paths": core_paths,
             "config_example": "config.example.toml" in core_paths,
         },
-        "web": web,
+        "web": {"enabled": False},
         "runtime_dependencies": runtime_dependencies,
-        "plugins": rows,
+        "plugins": [],
     }
 
-    # 4. 独立 Git 源保留来源证明；安装仍走原有 clone、校验及 artifact 发布链。
+    # 保留 marketplace 与完整 preset，安装时从官方仓库按同一身份补齐。
     report["bundles"] = _copy_bundles(repository, commit, output)
     report["marketplace"] = "release"
     report["runtime_wiring"] = _copy_runtime_wiring(repository, commit, output)

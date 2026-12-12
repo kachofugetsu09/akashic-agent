@@ -444,8 +444,8 @@ def _verify_distribution(distribution: Path) -> dict[str, Any]:
     _check_sha256(core_path, core.get("sha256"), "Core artifact")
 
     plugins = report.get("plugins")
-    if not isinstance(plugins, list) or not plugins:
-        raise ValueError("distribution 必须包含至少一个插件 bundle")
+    if not isinstance(plugins, list):
+        raise ValueError("distribution plugins 必须是 array")
     names: set[str] = set()
     for index, raw in enumerate(plugins):
         if not isinstance(raw, dict):
@@ -1423,7 +1423,9 @@ def ensure_bundle(
                 _validate_receipt_state(receipt, workspace=workspace, plugins_home=plugins_home)
                 selection = PluginSelection(workspace)
                 expected = selection.read()
-                components, selected = ((), {}) if expected is None else _selected_components(selection, expected, absorbed=frozenset(absorbed_plugin_ids(distribution)))
+                components, selected = ((), {}) if expected is None else _selected_components(
+                    selection, expected, replacing_distribution=True, absorbed=frozenset(absorbed_plugin_ids(distribution)),
+                )
             # 发行版可能已被原地替换（Docker 换镜像后 /opt/distribution 是新代码，旧选择记录指向同一路径），
             # 与下面的候选计算、发布路径同一口径：按"换发行版"核对归属，不拿新代码去比旧记录的来源提交；
             # 核对过的来源状态交给 runner，check/run 不再按运行态严格口径重读。

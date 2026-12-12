@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from scripts.akashic_release.host_plugins import bind_host_plugins
 from scripts.akashic_release.activate import DEFAULT_ORIGIN
 from scripts.akashic_release.doctor import read_environment
 from scripts.akashic_release.manifest import read_json, write_json, release_lock
@@ -53,6 +54,7 @@ def _commit_subject(checkout: Path) -> str | None:
 
 def submit(args: argparse.Namespace) -> dict[str, object]:
     """持久接纳原调用，并确认独立 worker 的 exec；不等待更新。"""
+    bind_host_plugins(Path(read_environment(args.runtime_env)["AKASHIC_RUNTIME_CHECKOUT"]))
     from plugins.gateway.runtime_stop import StopParams
 
     if re.fullmatch(r"[0-9a-f]{40}", args.commit) is None:
@@ -351,7 +353,6 @@ def _exec_target(path: Path, request: dict[str, Any]) -> None:
 def worker(args: argparse.Namespace) -> dict[str, object]:
     """保留任务错误，调用既有发布器；不合并 PR、不发送新模型消息。"""
     from scripts.akashic_release.cli import install
-    from plugins.gateway.runtime_stop import StopParams
 
     path = args.request.resolve(strict=True)
     with release_lock(path.with_suffix(".lock"), wait=True):
@@ -366,12 +367,14 @@ def worker(args: argparse.Namespace) -> dict[str, object]:
         write_json(path, record)
     try:
         request = record["request"]
+        current = read_environment(Path(request["runtimeEnv"]))
+        bind_host_plugins(Path(current["AKASHIC_RUNTIME_CHECKOUT"]))
+        from plugins.gateway.runtime_stop import StopParams
         stop = StopParams.model_validate(request["stop"])
         root = Path(request["root"])
         if path != _request_path(root, stop.request_id):
             raise ValueError("部署请求不属于正式任务目录")
         source = path.with_suffix(".source")
-        current = read_environment(Path(request["runtimeEnv"]))
         ready = read_json(Path(current["AKASHIC_WORKSPACE"]) / ".runtime-ready.json")
         if ready["bootId"] != request["stop"]["boot_id"]:
             raise RuntimeError("原 boot 已被替换，不停止新实例")

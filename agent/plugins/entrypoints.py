@@ -1,4 +1,4 @@
-"""调用明确选择或镜像声明的插件命令，不启动 Root 或取得业务状态。"""
+"""调用明确选择的插件命令，不启动 Root 或取得业务状态。"""
 from __future__ import annotations
 
 import argparse
@@ -13,12 +13,12 @@ import secrets
 import sys
 from typing import Literal, cast
 
-from agent.plugins.distribution_sources import distribution_plugin_sources, distribution_sources
+from agent.plugins.distribution_sources import distribution_sources
 from agent.plugins.importer import FreshPluginImporter
 from agent.plugins.manifest import plugins_root
 from agent.plugins.public_contracts import public_contracts
 from agent.plugins.selection import PluginSelection
-from agent.plugins.source_resolver import ResolvedPluginSource, resolve_plugin_sources, scan_plugin_sources
+from agent.plugins.source_resolver import ResolvedPluginSource, scan_plugin_sources
 from agent.plugins.static_manifest import load_static_plugin_manifest
 
 
@@ -67,29 +67,6 @@ async def invoke_plugin_command(
     return await _invoke(command, arguments, code, target, workspace=workspace, config_path=config_path)
 
 
-async def invoke_distribution_command(
-    command: str, arguments: tuple[str, ...], *, distribution: Path | None, workspace: Path, config_path: Path,
-) -> int:
-    """独立宿主命令固定使用镜像来源，不受 workspace 的旧选择影响。"""
-    # 显式镜像路径不合法时直接失败；开发 checkout 固定使用随 Core 的插件源码。
-    sources = (distribution_plugin_sources(distribution) if distribution is not None else
-               resolve_plugin_sources((Path(__file__).resolve().parents[2] / "plugins",)))
-    matches: list[tuple[Path, str]] = []
-    for source in sources:
-        manifest = source.static_manifest
-        assert manifest is not None
-        declarations = dict(manifest.entrypoints)
-        if command in declarations:
-            matches.append((source.plugin_root, declarations[command]))
-    if len(matches) != 1:
-        raise LookupError(f"镜像命令 {command} 需要唯一 provider，当前有 {len(matches)} 个")
-    changed = public_contracts.register(sources)
-    if changed:
-        raise RuntimeError("命令公共合同已变化，须重启进程: " + ", ".join(sorted(changed)))
-    code, target = matches[0]
-    return await _invoke(command, arguments, code, target, workspace=workspace, config_path=config_path)
-
-
 async def _invoke(
     command: str, arguments: tuple[str, ...], code: Path, target: str, *, workspace: Path, config_path: Path,
 ) -> int:
@@ -122,16 +99,11 @@ async def _invoke(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run one plugin-owned command")
-    parser.add_argument("--distribution", type=Path)
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("command")
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
-    if options.distribution is None:
-        result = invoke_plugin_command(options.command, tuple(options.arguments),
-            workspace=options.workspace, config_path=options.config)
-    else:
-        result = invoke_distribution_command(options.command, tuple(options.arguments),
-            distribution=options.distribution, workspace=options.workspace, config_path=options.config)
+    result = invoke_plugin_command(options.command, tuple(options.arguments),
+        workspace=options.workspace, config_path=options.config)
     raise SystemExit(asyncio.run(result))

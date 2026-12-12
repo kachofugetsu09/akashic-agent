@@ -14,6 +14,7 @@ from scripts.akashic_release.ownership import (
     runtime_user_prefix,
 )
 from scripts.akashic_release.bridge import verify_bridge
+from scripts.akashic_release.host_plugins import prepare_host_plugins
 from scripts.akashic_release.image import prepare_core_image
 from scripts.akashic_release.manifest import read_json, write_json
 from scripts.akashic_release.model import ReleasePaths
@@ -104,6 +105,7 @@ def prepare_generation(
     try:
         with measure("release.checkout"):
             prepare_runtime_checkout(bootstrap_checkout, commit, source, origin)
+            prepare_host_plugins(source)
         with measure("release.permissions", artifact="source"):
             release_to_owner(source, uid=owner_uid, gid=owner_gid)
         with measure("release.image"):

@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-_DISTRIBUTION_COMMANDS = frozenset({"dashboard", "workload-controller"})
 _MANAGEMENT_COMMANDS = frozenset({"plugin-install", "plugin-status", "plugin-uninstall"})
 _DEFAULT_WORKSPACE = "~/.akashic/workspace"
 _PLUGIN_ROLLOUT_OWNER_TURN_ENV = "AKASHIC_PLUGIN_ROLLOUT_OWNER_TURN"
@@ -203,7 +202,7 @@ if __name__ == "__main__" and _run_lightweight_command():
 
 
 from agent.config import Config
-from agent.plugins.entrypoints import invoke_plugin_command, invoke_distribution_command
+from agent.plugins.entrypoints import invoke_plugin_command
 
 # 各命令的实现只在对应分支导入；插件命令客户端不加载迁移、重启、HTTP 与管理命令。
 if TYPE_CHECKING:
@@ -767,14 +766,8 @@ if __name__ == "__main__":
                 index = command_args.index(flag)
                 del command_args[index:index + 2]
         try:
-            if args[0] in _DISTRIBUTION_COMMANDS:
-                configured = os.environ.get("AKASHIC_PLUGIN_DISTRIBUTION")
-                result = invoke_distribution_command(args[0], tuple(command_args),
-                    distribution=Path(configured) if configured else None,
-                    workspace=workspace, config_path=Path(config_path))
-            else:
-                result = invoke_plugin_command(args[0], tuple(command_args),
-                    workspace=workspace, config_path=Path(config_path))
+            result = invoke_plugin_command(args[0], tuple(command_args),
+                workspace=workspace, config_path=Path(config_path))
             sys.exit(asyncio.run(result))
         except (LookupError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
