@@ -170,53 +170,13 @@ def prepare_environment(preparation: Preparation, cache: Path, revision: str) ->
     return stage / "env"
 
 
-# 首次安装（或上次没做完的首次安装）：返回 True；已有选择而回执缺失等异常存量直接报错，不提问不写文件。
-def _first_install_pending(state: Path, workspace: Path, receipt: Path) -> bool:
-    from scripts.first_install import finish_first_install, load_intent, selection_committed
-
-    committed = selection_committed(workspace)
-    if not receipt.exists():
-        if committed:
-            raise RuntimeError("既有 selection 缺少首次分发 receipt；不能猜测插件来源或重装默认组合。请使用原入口核对已有安装。")
-        return True
-    if load_intent(state) is None:
-        return False
-    # 选择已提交但上次没走到收尾（比如在写网页挑选标记之前被终止）：补做收尾再丢意图。
-    if committed:
-        finish_first_install(state, workspace)
-        return False
-    return True
-
-
-# 提问（或沿用上次的意图）并把选择写成 patch：首装的内容放在标记块里，每次重跑整块重写，块外原样保留（见 first_install.write_patch）。
-# 返回要装的扩展包。
-def _choose_first_install(state: Path, workspace: Path, distribution: Path, plugin_home: Path, extra_repo: str,
-                          profile: str | None, groups: list[str], assume_yes: bool, reselect: bool) -> tuple[str, ...]:
-    from agent.plugins.absorbed import read_absorbed
-    from scripts.first_install import choose, preset_extra_rows, write_patch
-
-    rows = preset_extra_rows(distribution, os.environ.get("AKASHIC_PLUGIN_BUNDLE", "base"))
-    choice = choose(repo=extra_repo, home=plugin_home, preset_rows=rows, profile=profile, groups=groups, assume_yes=assume_yes,
-                    state=state, reselect=reselect, absorbed=frozenset(item.partition("@")[0] for item in read_absorbed(distribution)))
-    write_patch(choice, rows, workspace / "bundle.patch.toml")
-    return choice.install
-
-
-# 重跑时 init 会读 patch：用户在块外新定义了与块内同名的 row 会让它重复而失败，所以 init 之前先按上次的意图整块重写一遍。
-def _refresh_patch(state: Path, workspace: Path, distribution: Path) -> None:
-    from scripts.first_install import load_intent, preset_extra_rows, write_patch
-
-    intent = load_intent(state)
-    patch = workspace / "bundle.patch.toml"
-    if intent is not None and patch.exists():
-        write_patch(intent, preset_extra_rows(distribution, os.environ.get("AKASHIC_PLUGIN_BUNDLE", "base")), patch)
-
-
 def prepare_install(preparation: Preparation, core: Path, distribution: Path,
                     python: Path, state: Path, extra_repo: str, extra_inputs: Path | None = None,
-                    allow_retire: bool = False, profile: str | None = None, groups: list[str] | None = None,
-                    assume_yes: bool = False, reselect: bool = False) -> None:
-    """Initialize only launcher-owned data and retain the installer's existing choices."""
+                    allow_retire: bool = False) -> None:
+    from agent.plugins.selection import PluginSelection
+    from scripts.first_install import Progress, finish_first_install, first_install_packages
+
+    # 初始化启动器拥有的数据；已有选择交给正式安装器。
     workspace = state / "workspace"
     config = state / "config.toml"
     plugin_home = state / "plugin-home"
@@ -246,34 +206,32 @@ def prepare_install(preparation: Preparation, core: Path, distribution: Path,
             os.fsync(directory)
         finally:
             os.close(directory)
-    # 是否首次安装必须在提问与写任何文件之前定下来，与 ensure 的拒绝条件同一个判定：有选择记录而回执缺失就直接报错退出。
-    first = _first_install_pending(state, workspace, receipt)
-    if first:
-        _refresh_patch(state, workspace, distribution)
+    # 写回执和提交 Root 不是同一步。回执已写而 Root 仍为空也要重试首装。
+    selection = PluginSelection(workspace)
+    first = not selection.path.exists() or selection.read() is None
+    if not first and not receipt.exists():
+        raise RuntimeError("既有 selection 缺少首次分发 receipt；不能猜测插件来源或重装默认组合。请使用原入口核对已有安装。")
     if not receipt.exists():
         preparation.step("准备数据目录")
         preparation.run([str(python), str(core / "main.py"), "init", "--config", str(config),
                          "--workspace", str(workspace)], cwd=core)
-    # 2. The formal installer is the only owner of profile installation and receipts.
-    # 首次安装：先让用户选装哪些扩展包（有终端才提问；--profile/--groups 可覆盖），选择先落成意图记录，再据此写 bundle.patch.toml。
-    install_extra: tuple[str, ...] = ()
-    if first and extra_inputs is None:
-        install_extra = _choose_first_install(state, workspace, distribution, plugin_home, extra_repo, profile, groups or [],
-                                              assume_yes, reselect)
-    # 首次安装：联网部分（取包、求依赖 wheel）先单独做完，再用离线输入安装；失败在这一步退出，状态不变。
+    mode = os.environ.get("AKASHIC_PLUGIN_BUNDLE", "base")
+    install_extra = first_install_packages(source=distribution, mode=mode, repo=extra_repo, home=plugin_home,
+                                           patch=workspace / "bundle.patch.toml", inputs=extra_inputs) if first else ()
+    installer = [str(python), str(core / "scripts/install_plugin_distribution.py"),
+                 "--distribution", str(distribution), "--bundle", str(distribution / "bundles" / f"{mode}.toml"),
+                 "--workspace", str(workspace), "--plugins-home", str(plugin_home), "--config", str(config),
+                 "--extra-repo", extra_repo]
+    if install_extra:
+        installer += ["--install-extra", ",".join(install_extra)]
     prefetched: Path | None = None
-    from scripts.first_install import Progress
     shown = Progress()
     if first and extra_inputs is None:
         prefetched = state / ".extra-prefetch"
         shutil.rmtree(prefetched, ignore_errors=True)
         preparation.step("下载扩展包")
         try:
-            preparation.run([str(python), str(core / "scripts/install_plugin_distribution.py"),
-                             "--distribution", str(distribution), "--bundle", str(distribution / "bundles" / (os.environ.get("AKASHIC_PLUGIN_BUNDLE", "base") + ".toml")),
-                             "--workspace", str(workspace), "--plugins-home", str(plugin_home), "--config", str(config),
-                             "--extra-repo", extra_repo, "--prefetch-extra", str(prefetched),
-                             "--install-extra", ",".join(install_extra)], cwd=core, progress=shown)
+            preparation.run([*installer, "--prefetch-extra", str(prefetched)], cwd=core, progress=shown)
         except RuntimeError as error:
             shutil.rmtree(prefetched, ignore_errors=True)
             lines = [line for line in preparation.log.read_text(encoding="utf-8", errors="replace").splitlines() if line.startswith("RuntimeError")]
@@ -281,23 +239,16 @@ def prepare_install(preparation: Preparation, core: Path, distribution: Path,
         extra_inputs = prefetched
     preparation.step("检查已安装功能" if receipt.exists() else "安装默认功能")
     # 发行版已不再自带而 preset 仍启用的插件从 extra 仓库补装；只有存在缺口时才联网。
-    command = [str(python), str(core / "scripts/install_plugin_distribution.py"),
-               "--distribution", str(distribution), "--bundle", str(distribution / "bundles" / (os.environ.get("AKASHIC_PLUGIN_BUNDLE", "base") + ".toml")),
-               "--workspace", str(workspace), "--plugins-home", str(plugin_home), "--config", str(config),
-               "--ensure-bundle", "--receipt", str(receipt), "--extra-repo", extra_repo]
+    command = [*installer, "--ensure-bundle", "--receipt", str(receipt)]
     if extra_inputs is not None:
         command += ["--extra-inputs", str(extra_inputs)]
-    if install_extra:
-        command += ["--install-extra", ",".join(install_extra)]
     if allow_retire:
         command.append("--allow-retire")
     try:
         preparation.run(command, cwd=core, progress=shown if install_extra else None)
         if prefetched is not None:
             shutil.rmtree(prefetched, ignore_errors=True)
-        if first:
-            from scripts.first_install import finish_first_install
-            finish_first_install(state, workspace)
+        finish_first_install(state, workspace)
         _print_closed_summary(workspace)
     except RuntimeError as error:
         # 子进程的原因在日志里；补装失败时把"缺哪些包、怎么办"带到终端。
@@ -442,18 +393,13 @@ def main() -> int:
     parser.add_argument("--extra-repo", help="extra 插件仓库地址（可为本地路径）；默认取 AKASHIC_EXTRA_REPO 或官方仓库")
     parser.add_argument("--extra-inputs", type=Path,
                         help="预先下载好的 extra 输入目录，不联网；用于离线环境和 CI")
-    parser.add_argument("--profile", choices=("full", "minimal", "custom"), help="首次安装的扩展包选择；不给且有终端就提问，没有终端（或 --yes）只装核心，扩展包在网页引导里挑选")
-    parser.add_argument("--groups", default="", help="自选的包组（逗号分隔，隐含 custom）")
-    parser.add_argument("--yes", action="store_true", help="首次安装不提问不确认")
+    parser.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)  # 兼容非交互启动脚本
     parser.add_argument("--login", action="store_true", help="只打印一条一次性登录链接（2 分钟内有效）后退出，不启动服务")
-    parser.add_argument("--reselect", action="store_true", help="首次安装失败后重跑时重新选择（默认沿用上次的选择，不再提问）")
     parser.add_argument("--allow-retire", action="store_true",
                         help="确认让在用而发行版不再提供、extra 上游也没有的内置插件消失；默认启动失败并列出它们")
     parser.add_argument("--host", default="127.0.0.1",
                         help="监听地址；computer 浏览器经宿主出口访问 localhost，开发实例不需要改它")
     args = parser.parse_args()
-    if args.extra_inputs and (args.profile or args.groups):
-        parser.error("--extra-inputs 是预先下载好的输入目录，已经决定了要装的包，不能同时给 --profile/--groups")
     if args.port is not None and not 1 <= args.port <= 65535:
         parser.error("--port 必须在 1 到 65535 之间")
     state = args.state.expanduser().resolve()
@@ -494,8 +440,7 @@ def main() -> int:
                 else:
                     core, distribution, python = prepare_source(preparation, args.cache.expanduser().resolve())
                 prepare_install(preparation, core, distribution, python, state, resolve_repo(args.extra_repo),
-                                args.extra_inputs.resolve() if args.extra_inputs else None, args.allow_retire,
-                                args.profile, [item for item in args.groups.split(",") if item], args.yes, args.reselect)
+                                args.extra_inputs.resolve() if args.extra_inputs else None, args.allow_retire)
             return run_service(preparation, core, python, state, args.port,
                                args.distribution is not None, not args.no_browser, distribution, args.host)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:

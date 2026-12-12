@@ -52,7 +52,7 @@ if [ ! -d "$root" ]; then
     sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$root"
 fi
 
-# curl | sh 时标准输入是脚本本身；确认与选包的提问改从终端读。
+# curl | sh 时标准输入是脚本本身；部署确认改从终端读。
 # 节点可读不代表有控制终端（无 PTY 的 ssh、cron）；真能打开才改从终端读，否则保留 --yes 的非交互入口。
 if [ ! -t 0 ] && (: < /dev/tty) 2>/dev/null; then
     python3 "$temporary/scripts/akashic_release/cli.py" install \

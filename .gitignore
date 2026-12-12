@@ -126,3 +126,6 @@ lme_error_log_*.txt
 /plugins/*/message_ui.css
 !/plugins/conversation_ui/web_module.js
 !/plugins/conversation_ui/web_module.css
+
+# Operator-only tools, fetched at the pinned official revision.
+/.host-tools/

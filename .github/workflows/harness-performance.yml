@@ -18,7 +18,8 @@ on:
       - "bootstrap/**"
       - "core/**"
       - "infra/**"
-      - "plugins/**"
+      - "OFFICIAL_REF"
+      - ".github/actions/official/**"
       - "sdk/python/**"
       - "requirements.txt"
       - "scripts/build_plugin_distribution.py"
@@ -87,6 +88,10 @@ jobs:
           uv venv .venv --seed --python 3.12
           uv pip install --python .venv -r requirements.txt -e sdk/python
           (cd .harness-perf-benchmark && bun install --frozen-lockfile)
+
+      - uses: ./.github/actions/official
+        with:
+          release: 'true'
 
       - name: Resolve baseline
         id: base
@@ -185,6 +190,10 @@ jobs:
         run: |
           uv venv .venv --seed --python 3.12
           uv pip install --python .venv -r requirements.txt -e sdk/python
+
+      - uses: ./.github/actions/official
+        with:
+          release: 'true'
 
       - name: Probe session-size scaling
         run: |

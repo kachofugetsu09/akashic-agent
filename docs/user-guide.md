@@ -2,6 +2,12 @@
 
 安装见 [README](../README.md)。这里是装好之后会用到的操作。
 
+## 首次安装与恢复
+
+安装器会准备 Docker 底座和固定版本的宿主工具，再从官方索引下载全量插件。第一次安装需要联网，下载或校验失败时请修复网络后重跑安装命令，不要手工删除工作区或编辑选择文件。网页引导只负责设置密码、模型和可选服务，不会再要求选择安装哪些功能。
+
+宿主桥和工作负载控制器从 `OFFICIAL_REF` 固定的官方源码加载，独立于工作区内可热更新的插件。升级旧实例前请先备份；如果发布涉及数据库迁移，不要只把 Docker 镜像切回旧版本。
+
 ## 数据在哪里
 
 全部在 `/srv/data/services/akashic` 下：`state/` 是配置、会话、插件和记忆，`runtime-sources/`、`releases/`、`bridge-venvs/` 是各个版本的程序，`activation/` 是每次部署的记录。服务的环境文件在 `~/.config/akashic-container/runtime.env`。各类数据的具体位置和恢复方法，见[持久状态地图](./design/persistence-state-map.md)。

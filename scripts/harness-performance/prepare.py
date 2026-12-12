@@ -1,7 +1,6 @@
 """为一侧源码构建正式发行版、安装 base 组合并配置 mock 模型，产出可复制的 workspace 模板。
 
-插件来自 --root 仓库 HEAD 提交构建的发行版（与发布镜像同一条链），核心代码直接运行 --root 工作树；
-因此本地对比前要先提交插件改动。
+宿主发行版取自 --root HEAD，官方插件由 ensure_bundle 从 AKASHIC_EXTRA_REPO 安装。
 """
 from __future__ import annotations
 
@@ -69,13 +68,20 @@ def build_distribution(side: Side) -> None:
 
 
 # 基线一侧可能是尚未支持补装的旧提交：只在该侧的 ensure_bundle 认识 extra_repo 时才传。
-# CI 环境联网取 extra 仓库（AKASHIC_EXTRA_REPO 可改地址）；发行版没有缺口时不联网。
-def _extra_arguments(ensure_bundle: Any) -> dict[str, str]:
-    if "extra_repo" not in inspect.signature(ensure_bundle).parameters:
+# 显式传入 base 集合，避免新版默认全量首装让两侧多出不同的后台任务。
+def _extra_arguments(ensure_bundle: Any, side: Side) -> dict[str, Any]:
+    parameters = inspect.signature(ensure_bundle).parameters
+    if "extra_repo" not in parameters:
         return {}
     from agent.plugins.extra_repo import resolve_repo
 
-    return {"extra_repo": resolve_repo(None)}
+    options: dict[str, Any] = {"extra_repo": resolve_repo(None)}
+    if "install_extra" in parameters:
+        from scripts.akashic_release.extra import composition_ids
+
+        enabled, _, _ = composition_ids(side.distribution, "base", side.state / "workspace/bundle.patch.toml")
+        options["install_extra"] = tuple(sorted(item.removesuffix("@release") for item in enabled if item.endswith("@release")))
+    return options
 
 
 # 只通过正式安装链与模型设置命令写入状态，不直接改数据库。
@@ -84,7 +90,6 @@ async def install_and_configure(side: Side, *, context_window: int = 1_000_000) 
     from agent.plugin_composition.config_input import save_config
     from bootstrap.app import AppRuntime
     from bootstrap.init_workspace import init_workspace
-    from plugins.gateway.contract import RpcMethod
     from scripts.install_plugin_distribution import ensure_bundle
 
     # 1. 新建 workspace 与 base 组合；reply 的 max_steps=0 表示不设步数上限（默认 40 跑不完 100 轮）。
@@ -95,12 +100,15 @@ async def install_and_configure(side: Side, *, context_window: int = 1_000_000) 
     save_config(workspace / "plugin-data/reply-release", {"max_steps": 0})
     _ = ensure_bundle(side.distribution, side.distribution / "bundles/base.toml", workspace=workspace,
                       plugins_home=side.state / "home", config_path=config,
-                      receipt_path=workspace / "runtime/distribution-install.json", **_extra_arguments(ensure_bundle))
+                      receipt_path=workspace / "runtime/distribution-install.json", **_extra_arguments(ensure_bundle, side))
 
     # 2. 启动一次运行时，经 models/command 注册 mock 连接、模型与默认角色。
     app = AppRuntime(Config.load(config, workspace=workspace), workspace)
     await app.start()
     try:
+        # 只在运行时挂载安装制品后导入，纯 Core 工作树没有插件源码。
+        from plugins.gateway.contract import RpcMethod
+
         core = app.core
         assert core is not None
         method = core.plugin_manager.live_root.service_value(RpcMethod.key("models/command"))

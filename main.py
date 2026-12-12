@@ -22,8 +22,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-_DISTRIBUTION_COMMANDS = frozenset({"dashboard", "workload-controller"})
-_MANAGEMENT_COMMANDS = frozenset({"plugin-install", "plugin-status", "plugin-uninstall"})
+_MANAGEMENT_COMMANDS = frozenset(
+    {
+        "plugin-install",
+        "plugin-status",
+        "plugin-uninstall",
+        "plugin-prerequisites",
+        "plugin-set-enabled",
+    }
+)
 _DEFAULT_WORKSPACE = "~/.akashic/workspace"
 _PLUGIN_ROLLOUT_OWNER_TURN_ENV = "AKASHIC_PLUGIN_ROLLOUT_OWNER_TURN"
 _AGENT_INTERNAL_PLUGIN_COMMANDS = frozenset(
@@ -203,7 +210,7 @@ if __name__ == "__main__" and _run_lightweight_command():
 
 
 from agent.config import Config
-from agent.plugins.entrypoints import invoke_plugin_command, invoke_distribution_command
+from agent.plugins.entrypoints import invoke_plugin_command
 
 # 各命令的实现只在对应分支导入；插件命令客户端不加载迁移、重启、HTTP 与管理命令。
 if TYPE_CHECKING:
@@ -696,12 +703,17 @@ if __name__ == "__main__":
             sys.exit(1)
         plugin_id = args[1]
         enabled = args[0] == "plugin-enable"
-        # 实例在线时走 Gateway：与设置页同一条路径，启用前检测外部前置条件并热重载；没有运行中的实例（或没有 Gateway）才只写 patch。
-        try:
-            online = asyncio.run(invoke_plugin_command("plugin-set-enabled", (plugin_id, "on" if enabled else "off"),
-                                                       workspace=workspace, config_path=Path(config_path)))
-        except LookupError:
-            online = 3
+        from bootstrap.local_management import management
+
+        # 实例在线时走本地管理口：与设置页同一条路径，启用前检测外部前置条件并热重载；没有运行中的实例才只写 patch。
+        online = asyncio.run(
+            management(
+                (plugin_id, "on" if enabled else "off"),
+                workspace=workspace,
+                config_path=Path(config_path),
+                command="plugin-set-enabled",
+            )
+        )
         if online != 3:
             sys.exit(online)
         from agent.plugins.install import set_installed_plugin_enabled
@@ -766,21 +778,25 @@ if __name__ == "__main__":
             while flag in command_args:
                 index = command_args.index(flag)
                 del command_args[index:index + 2]
+        if args[0] in _MANAGEMENT_COMMANDS:
+            from bootstrap.local_management import management
+
+            sys.exit(
+                asyncio.run(
+                    management(
+                        tuple(command_args),
+                        workspace=workspace,
+                        config_path=Path(config_path),
+                        command=args[0],
+                    )
+                )
+            )
         try:
-            if args[0] in _DISTRIBUTION_COMMANDS:
-                configured = os.environ.get("AKASHIC_PLUGIN_DISTRIBUTION")
-                result = invoke_distribution_command(args[0], tuple(command_args),
-                    distribution=Path(configured) if configured else None,
-                    workspace=workspace, config_path=Path(config_path))
-            else:
-                result = invoke_plugin_command(args[0], tuple(command_args),
-                    workspace=workspace, config_path=Path(config_path))
+            result = invoke_plugin_command(args[0], tuple(command_args),
+                workspace=workspace, config_path=Path(config_path))
             sys.exit(asyncio.run(result))
         except (LookupError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
-            if isinstance(exc, LookupError) and args[0] in _MANAGEMENT_COMMANDS:
-                print("管理命令需要运行中的 Gateway。用 plugin-doctor 查看实际 ID，运行 "
-                      "plugin-enable gateway@<marketplace> 后重启实例。", file=sys.stderr)
             sys.exit(2)
 
     if "--inspect-modules" in args:

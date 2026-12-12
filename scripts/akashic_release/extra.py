@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Callable, Iterator, cast
@@ -22,6 +22,7 @@ from agent.plugins.absorbed import read_absorbed
 from agent.plugins.resources import stage_archives
 from agent.plugins.prerequisites import parse_needs, unmet
 from agent.plugins.package_index import load_index
+from agent.plugins.static_manifest import is_plugin_name
 from agent.plugins.extra_repo import (
     ExtraAction,
     SelectedPackage,
@@ -60,11 +61,6 @@ class ExtraOptions:
     install_extra: tuple[str, ...] = ()
     # 首次安装的选择文件（bundle.patch.toml 内容）：workspace 还没初始化、patch 还不存在时，用它代替 workspace 里的 patch 计算应装集合。
     patch_file: Path | None = None
-    # 首次安装的选择参数（akashic-release install 的 --profile/--groups/--yes）；不在 prepare_extra_inputs 里用，由首次激活分支读取。
-    profile: str | None = None
-    groups: tuple[str, ...] = ()
-    assume_yes: bool = False
-    reselect: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,27 +99,22 @@ def read_selected(
     return document["root_ref"], selected
 
 
-# 目标发行版自带的身份：发行版目录读 distribution.json；源码检出读 plugins/ 下各 plugin.py 声明的名字。
-def provided_ids(source: Path) -> frozenset[str]:
-    report = source / "distribution.json"
-    if report.exists():
-        document = json.loads(report.read_text(encoding="utf-8"))
-        return frozenset(f"{row['name']}@{document['marketplace']}" for row in document["plugins"])
-    # 身份取 plugin.py 里的 name，不能用目录名：目录 conversation_ui 的插件名是 conversation-ui。
-    return frozenset(f"{read_literals(path)[0]}@{MARKETPLACE}" for path in (source / "plugins").glob("*/plugin.py"))
-
-
 def _read_rows(path: Path) -> dict[str, dict[str, object]]:
     return dict(tomllib.loads(path.read_text(encoding="utf-8"))["rows"])
+
+
+def preset_rows(checkout: Path, mode: str) -> dict[str, dict[str, object]]:
+    rows = _read_rows(checkout / "bundles/base.toml")
+    if mode != "base":
+        rows.update(_read_rows(checkout / "bundles" / f"{mode}.toml"))
+    return rows
 
 
 # preset 行（base 加 mode）叠加用户 patch，语义同 Core 的 load_bundles：patch 行先按 id、再按同插件找到 preset 行；
 # 同一插件时按字段继承（只覆盖 disabled），不同插件（同 id 换 provider）则整行替换。
 # 返回 (实际生效的启用身份, preset 里出现的身份)，与 pkg sync 口径一致。
 def composition_ids(checkout: Path, mode: str, patch: Path) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
-    rows = _read_rows(checkout / "bundles/base.toml")
-    if mode != "base":
-        rows.update(_read_rows(checkout / "bundles" / f"{mode}.toml"))
+    rows = preset_rows(checkout, mode)
     preset = frozenset(str(row["plugin"]) for row in rows.values())
     for identity, row in (_read_rows(patch) if patch.exists() else {}).items():
         key = identity if identity in rows else next((k for k, v in rows.items() if v["plugin"] == row["plugin"]), None)
@@ -184,13 +175,14 @@ def read_literals(plugin_py: Path) -> tuple[str, int, tuple[str, ...]]:
     return name, api_version, images
 
 
+# 临时仓库在取包后立即清理；避免 Git 后台维护继续写 objects/pack。
 # 取指定提交成 git bundle；release 分支无父提交，按 SHA 取到的就是全部历史。
 # store 给出时从本地仓库（fetch_commits 一次取回的）取，产物与直接从上游取同一个提交逐字节相同。
 def fetch_bundle(repo: str, name: str, commit: str, destination: Path, store: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="akashic-extra-") as directory:
         work = Path(directory)
         _git("init", "--quiet", cwd=work)
-        _git("fetch", "--quiet", "--", repo if store is None else f"file://{store}", commit, cwd=work)
+        _git("fetch", "--quiet", "--no-auto-maintenance", "--", repo if store is None else f"file://{store}", commit, cwd=work)
         ref = f"refs/heads/release/{name}"
         _git("update-ref", ref, commit, cwd=work)
         _git("bundle", "create", str(destination), ref, cwd=work)
@@ -205,7 +197,7 @@ def fetch_commits(repo: str, wants: Mapping[str, str], store: Path) -> None:
     shas = list(dict.fromkeys(wants.values()))
     for attempt in (1, 2):
         try:
-            _git("fetch", "--quiet", "--no-tags", "--", repo, *shas, cwd=store)
+            _git("fetch", "--quiet", "--no-auto-maintenance", "--no-tags", "--", repo, *shas, cwd=store)
             return
         except RuntimeError as error:
             message = str(error)
@@ -239,9 +231,15 @@ def _sha256(path: Path) -> str:
 
 
 # 离线输入目录：每个包一份 bundle 与旁注 json，沿用此前联网部署留下的 .inputs 目录即可。
-def _offline_heads(directory: Path) -> dict[str, str]:
-    sidecars = (json.loads(path.read_text(encoding="utf-8")) for path in directory.glob("extra-*.json"))
-    return {str(item["plugin_id"]).partition("@")[0]: str(item["target_commit"]) for item in sidecars}
+def offline_heads(directory: Path) -> dict[str, str]:
+    heads: dict[str, str] = {}
+    for path in directory.glob("extra-*.json"):
+        item = json.loads(path.read_text(encoding="utf-8"))
+        name, _, marketplace = str(item["plugin_id"]).partition("@")
+        if marketplace != MARKETPLACE or not is_plugin_name(name) or path.name != _SIDECAR.format(name=name):
+            raise ValueError(f"离线插件身份与文件不符: {path}")
+        heads[name] = str(item["target_commit"])
+    return heads
 
 
 # 为一个动作产出 bundle 与清单条目：联网取代码或取离线输入，校验，预拉镜像。
@@ -306,11 +304,11 @@ def _produce(
 
 
 # 首次安装时按 index 取各包的外部前置条件；取不到 index（或不需要）就是空，沿用旧行为。
-def _needs_by_name(repo: str, workspace: Path, options: ExtraOptions) -> dict[str, tuple[str, ...]]:
+def _needs_by_name(repo: str, plugins_home: Path, options: ExtraOptions) -> dict[str, tuple[str, ...]]:
     if not options.record_needs or options.inputs is not None:
         return {}
     try:
-        index = load_index(repo, workspace.parent / "plugin-home")
+        index = load_index(repo, plugins_home)
     except RuntimeError:
         return {}
     return {name: package.needs for name, package in index.packages.items() if package.needs}
@@ -321,11 +319,20 @@ def prepare_extra_inputs(
     *, workspace: Path, plugins_home: Path, source: Path, mode: str, root_ref: str | None, options: ExtraOptions,
     out: Path, run: Run,
 ) -> ExtraResult:
-    # 1. 旧选择、目标发行版自带集合、preset 与 patch 的启用集合。
+    # 1. Core 不再提供插件。只有已安装制品能满足 preset 和用户 patch。
     current_root, selected = read_selected(workspace, target_python(options.image, run, options.wheel_resolver))
     if current_root != root_ref:
         raise RuntimeError("选择在读取期间改变，停止部署")
+    repo = resolve_repo(options.repo)
     patch_path = options.patch_file or workspace / "bundle.patch.toml"
+    # 镜像直接启动没有宿主预取阶段。仅在空 Root 的 ensure 补齐全量清单；
+    # 已提交选择即使离线也能重启，单独的 --prefetch-extra 不改 workspace。
+    if root_ref is None and not options.install_extra and not options.record_needs:
+        from scripts.first_install import first_install_packages
+
+        install = first_install_packages(source=source, mode=mode, repo=repo, home=plugins_home,
+                                         patch=patch_path, inputs=options.inputs)
+        options = replace(options, install_extra=install, record_needs=True)
     enabled, preset, known = composition_ids(source, mode, patch_path)
     patched = {str(row["plugin"]) for row in _read_rows(patch_path).values()} if patch_path.exists() else set()
     absorbed = read_absorbed(source)
@@ -333,13 +340,14 @@ def prepare_extra_inputs(
                            for identity, provider in sorted(absorbed.items()) if identity in selected or identity in patched)
     # 首装选定要装的包并入应装集合；已被 Core 吸收的身份（如 index 里仍列着的 session_reference）不能被装回来。
     wanted = frozenset(f"{name}@{MARKETPLACE}" for name in options.install_extra) - absorbed.keys()
+    # 全量安装只提升为必装，不覆盖 patch / mode 的显式停用或替换。
+    wanted -= (known | preset) - enabled
     enabled, preset, known = enabled | wanted, preset | wanted, known | wanted
-    repo = resolve_repo(options.repo)
     remote: dict[str, str] = {}
 
     installed = frozenset(pid for pid, package in selected.items() if not package.builtin) | cache_installed_ids(
         workspace, plugins_home)
-    missing = sorted(enabled - provided_ids(source) - installed)
+    missing = sorted(enabled - installed)
     in_use = frozenset(pid for pid, package in selected.items() if package.builtin)
     repairs = any(package.repair and not package.builtin for package in selected.values())
     # 启动补装只为 preset 要求的缺口、在用的内置插件和需要重建环境的已装包联网；只在 patch 里启用而没在用的行不是启动的前置条件。
@@ -350,13 +358,13 @@ def prepare_extra_inputs(
         if not remote:
             try:
                 with measure("extra.ls_remote"):
-                    remote.update(_offline_heads(options.inputs) if options.inputs is not None else list_release_heads(repo))
+                    remote.update(offline_heads(options.inputs) if options.inputs is not None else list_release_heads(repo))
             except (RuntimeError, OSError) as error:
                 raise RuntimeError(f"{str(error).splitlines()[0]}；需要装的插件: {', '.join(missing)}") from error
         return remote
 
     # 2. 缺口分类与 pkg sync 共用；preset 缺失且上游也没有会在这里失败，换来源与首装由旧选择区分。
-    gaps = classify_gaps(enabled=sorted(enabled), present=provided_ids(source) | installed, preset=preset,
+    gaps = classify_gaps(enabled=sorted(enabled), present=installed, preset=preset,
                          heads=heads, needs_switch=lambda pid: pid.endswith("@" + MARKETPLACE), in_use=in_use)
     actions: list[ExtraAction] = []
     for gap in gaps:
@@ -392,7 +400,7 @@ def prepare_extra_inputs(
         if options.inputs is None:
             with measure("extra.fetch_all", packages=len(actions)):
                 fetch_commits(repo, {action.plugin_id.partition("@")[0]: action.commit for action in actions}, store / "git")
-        needs = _needs_by_name(repo, workspace, options)
+        needs = _needs_by_name(repo, plugins_home, options)
         targets = tuple(_produce(action, repo, options, out, run, workspace=workspace, pins=pins, resolver=resolver,
                                  store=None if options.inputs is not None else store / "git",
                                  needs=needs.get(action.plugin_id.partition("@")[0], ())) for action in actions)

@@ -67,7 +67,9 @@ def verify_host_toolchain_deployment(
     if declared_python not in python_version:
         raise RuntimeError("Host Bridge Python 与 mise contract 不一致")
     environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(runtime_checkout.resolve(strict=True))
+    from scripts.akashic_release.host_plugins import verify_host_plugins
+    tools = verify_host_plugins(runtime_checkout) if (runtime_checkout / "OFFICIAL_REF").exists() else runtime_checkout
+    environment["PYTHONPATH"] = os.pathsep.join((str(runtime_checkout.resolve(strict=True)), str(tools)))
     module_path = subprocess.run(
         [
             str(bridge_python),
@@ -82,7 +84,7 @@ def verify_host_toolchain_deployment(
         text=True,
     ).stdout.strip()
     expected_module = str(
-        (runtime_checkout / "plugins" / "host_execution" / "bridge" / "server.py").resolve(strict=True)
+        (tools / "plugins" / "host_execution" / "bridge" / "server.py").resolve(strict=True)
     )
     if module_path != expected_module:
         raise RuntimeError("Host Bridge module 未从 release checkout 加载")

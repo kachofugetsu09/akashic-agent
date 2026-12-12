@@ -21,11 +21,13 @@ from utils.timing import measure
 
 
 def prepare_wheels(distribution: Path) -> None:
-    """Resolve dependency wheels with the target Python while building the image."""
+    """兼容旧版带内置源码的分发；纯 Core 的依赖由 extra 输入携带。"""
+    report = _report(distribution / "distribution.json")
+    if report["plugins"] == []:
+        return
     from agent.plugins.python_environment import wheel_tree_sha256
     from agent.plugins.static_manifest import load_static_plugin_manifest
 
-    report = _report(distribution / "distribution.json")
     for row in cast(list[dict[str, str]], report["plugins"]):
         source = distribution / "sources" / row["name"]
         manifest = load_static_plugin_manifest(source)

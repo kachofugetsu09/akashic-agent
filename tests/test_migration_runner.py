@@ -66,3 +66,51 @@ def test_core_only_cli_restarts_after_creating_runtime_data(
         "20261111_01_patch_follows_preset",
     }
     assert not (workspace / "sessions.db").exists()
+
+
+def test_core_dependency_moves_to_official_replacement(tmp_path: Path) -> None:
+    """换来源时 Core 先行只执行依赖闭包；其它官方 step 留到发布检查后。"""
+    from agent.migrations import MigrationRunner
+    from agent.plugins.source_resolver import ResolvedPluginSource
+    from bootstrap.workspace_lock import WorkspaceMaintenanceLock
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "old-data").touch()
+    core = tmp_path / "migrations/core"
+    core.mkdir(parents=True)
+    (core / "host.py").write_text(
+        'from yoyo import step\n__depends__ = {"moved"}\nsteps = [step("INSERT INTO moved VALUES (1)")]\n'
+    )
+    (core.parent / "catalog.toml").write_text(
+        'schema_version = 2\n[[migrations]]\nid = "moved"\nbundle = "fixture"\n'
+    )
+    bundles = tmp_path / "distribution/bundles"
+    bundles.mkdir(parents=True)
+    (bundles / "base.toml").write_text("schema_version = 1\n[rows]\n")
+    (bundles.parent / "distribution.json").write_text('{"marketplace":"release","plugins":[]}')
+    package = tmp_path / "target/fixture_migrations"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package.parent / "migration.catalog.toml").write_text(
+        'schema_version = 2\nbundle_id = "fixture"\nversion = "1.0.0"\n'
+        'migration_root = "fixture_migrations"\npackage_name = "fixture_migrations"\n'
+        + ''.join(f'[[migrations]]\nid = "{name}"\npath = "{name}.py"\ndepends = []\ntransactional = true\n'
+                  for name in ("moved", "later"))
+    )
+    for name in ("moved", "later"):
+        (package / f"{name}.py").write_text(f'from yoyo import step\nsteps = [step("CREATE TABLE {name}(n INT)")]\n')
+    runner = MigrationRunner(
+        repo_root=tmp_path, workspace=workspace, config_path=tmp_path / "config.toml",
+        plugins_home=tmp_path / "home", bundle_directory=bundles, fixed_sources=(),
+        replacement_sources=(ResolvedPluginSource(package.parent, "installed", "release", "fixture"),),
+    )
+    lock = WorkspaceMaintenanceLock(workspace)
+    lock.acquire()
+    try:
+        assert runner.check() == ("host", "later", "moved")
+        assert runner.run_under_maintenance(lock, core_only=True).migrations == ("moved", "host")
+        assert runner.run_under_maintenance(lock).migrations == ("later",)
+        assert not runner.check()
+    finally:
+        lock.release()

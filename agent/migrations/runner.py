@@ -144,7 +144,7 @@ class MigrationRunner:
             core_migrations = _read_migrations(str(self.migrations_root))
             bundles = discover_migration_bundles(
                 plugin_dirs=self.plugin_dirs,
-                fixed_sources=self._migration_sources(core_only),
+                fixed_sources=self._migration_sources(),
                 trusted_marketplaces=self._official_marketplaces(),
             )
             requirements = load_migration_requirements(self.migration_catalog)
@@ -249,9 +249,9 @@ class MigrationRunner:
             return frozenset()
         return frozenset({distribution_marketplace(self.bundle_directory.parent)})
 
-    # 内置来源加官方已装来源；Core 先行阶段不读选择，保持原有的失败顺序。
-    def _migration_sources(self, core_only: bool) -> tuple[ResolvedPluginSource, ...] | None:
-        if self.fixed_sources is None or core_only or not self._official_marketplaces():
+    # Core 的历史依赖也可能由官方外置制品提供；先行阶段只裁剪执行集合，不裁剪来源。
+    def _migration_sources(self) -> tuple[ResolvedPluginSource, ...] | None:
+        if self.fixed_sources is None or not self._official_marketplaces():
             return self.fixed_sources
         assert self.bundle_directory is not None
         replaced = frozenset(f"{item.plugin_name}@{item.marketplace}" for item in self.replacement_sources)
@@ -370,24 +370,6 @@ def initialize_empty_workspace(*, repo_root: Path, workspace: Path, config_path:
             )))
     finally:
         lock.release()
-
-
-# 首装挑选窗口里在线安装从没装过的插件时，把它目标版本的迁移并入新建起点：它的数据还不存在，由当前代码直接建成
-# 最新形态，历史迁移不适用（与新 workspace 记录起点同一口径）。返回并入前的起点，安装失败时用它还原；
-# 没有起点的旧 workspace 不改动并返回 None。
-def adopt_fresh_plugin_migrations(workspace: Path, ids: tuple[str, ...]) -> tuple[str, ...] | None:
-    baseline = _read_baseline(workspace / "migrations.sqlite3")
-    if baseline is None:
-        return None
-    replace_workspace_baseline(workspace, (*baseline, *(item for item in ids if item not in baseline)))
-    return baseline
-
-
-# 整体改写已有的新建起点：只用于上面的并入，以及安装失败后的还原。
-def replace_workspace_baseline(workspace: Path, ids: tuple[str, ...]) -> None:
-    with closing(sqlite3.connect(workspace / "migrations.sqlite3")) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        connection.execute("UPDATE _akashic_workspace_origin SET baseline_ids=?", (json.dumps(list(ids)),))
 
 
 def _read_applied_ids(path: Path) -> tuple[str, ...]:

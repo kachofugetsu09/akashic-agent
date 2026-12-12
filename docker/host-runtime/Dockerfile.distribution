@@ -79,8 +79,6 @@ ARG AKASHIC_CORE_SHA256
 COPY core.tar /opt/akashic/distribution/core.tar
 COPY distribution.json /opt/akashic/distribution/distribution.json
 COPY bundles /opt/akashic/distribution/bundles
-COPY sources /opt/akashic/distribution/sources
-COPY *.bundle /opt/akashic/distribution/
 COPY Dockerfile.distribution /opt/akashic/distribution/Dockerfile.distribution
 COPY distribution-entrypoint.sh /opt/akashic/distribution/distribution-entrypoint.sh
 COPY distribution-entrypoint.sh /opt/akashic/distribution-entrypoint.sh
@@ -99,11 +97,7 @@ RUN test -n "${AKASHIC_SOURCE_COMMIT}" \
     && /opt/venv/bin/python -c "import akashic_sdk; assert akashic_sdk.__file__.startswith('/opt/akashic/source/sdk/python/src/')" \
     && node --version
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    export PIP_CACHE_DIR=/root/.cache/pip \
-    && mkdir -p /tmp/akashic-distribution-workspace /tmp/akashic-distribution-plugins \
-    && /opt/venv/bin/python /opt/akashic/source/scripts/distribution_runtime.py prepare-wheels \
-        --distribution /opt/akashic/distribution \
+RUN --network=none mkdir -p /tmp/akashic-distribution-workspace /tmp/akashic-distribution-plugins \
     && /opt/venv/bin/python /opt/akashic/source/scripts/install_plugin_distribution.py \
         --distribution /opt/akashic/distribution \
         --bundle /opt/akashic/distribution/bundles/base.toml \

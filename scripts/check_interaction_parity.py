@@ -327,7 +327,9 @@ def collect_surface(plugins_dir: Path) -> Surface:
     """从插件目录独立采集两侧入口。"""
     surface = Surface()
     paths: dict[tuple[str, ...], str] = {}
-    py_files = sorted(plugins_dir.rglob("*.py"))
+    # 创作技能附带可复制的示例插件，不是 skills 插件实际注册的 UI 或模型工具。
+    templates = plugins_dir / "skills/bundled/develop-akashic-plugin/templates"
+    py_files = sorted(py for py in plugins_dir.rglob("*.py") if not py.is_relative_to(templates))
     ui_plugins = {
         py.relative_to(plugins_dir).parts[0]
         for py in py_files

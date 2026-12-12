@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, cast
 
 from agent.plugins.extra_repo import resolve_repo
-from scripts.akashic_release.extra import ExtraOptions, ExtraResult, merge_inputs, prepare_extra_inputs
+from scripts.akashic_release.extra import ExtraOptions, ExtraResult, merge_inputs, prepare_extra_inputs, preset_rows
 from scripts.akashic_release.doctor import read_environment, release_health_timeout, verify_release
 from scripts.akashic_release.manifest import activation_receipt, atomic_write, read_json, write_json
 from scripts.akashic_release.model import ReleasePaths
@@ -43,7 +43,7 @@ def _verify_selected_runtime(
         ], check=False, capture_output=True, text=True, timeout=30)
         if result.returncode == 0:
             break
-        if (time.monotonic() >= deadline or not any(message in result.stderr for message in (
+        if time.monotonic() >= deadline or (result.returncode != 3 and not any(message in result.stderr for message in (
             "[Errno 111] Connection refused", "[Errno 2] No such file or directory",
         ))):
             raise RuntimeError(f"runtime control 未就绪: {result.stderr.strip()}")
@@ -64,6 +64,10 @@ def _verify_selected_runtime(
         raise RuntimeError("live runtime 未报告 plugin owner 状态")
     source_errors = {row["plugin_id"]: row["error_text"] for row in status.get("source_failures", [])
                      if row["source_type"] == "installed" and row["plugin_id"] is not None}
+    # 预设随目标 checkout 发布。业务包外置后不再有 distribution_source，
+    # 不能仅凭来源字段就允许已选的预设插件启动失败。按名称兼容显式换源。
+    rows = preset_rows(Path(candidate["AKASHIC_RUNTIME_CHECKOUT"]), str(preset["bundle"]))
+    required = {str(row["plugin"]).partition("@")[0] for row in rows.values()}
     active_refs: list[str] = []
     degraded: dict[str, str] = {}
     ready = 0
@@ -80,8 +84,7 @@ def _verify_selected_runtime(
             item.get("input_ref") != selected or item.get("state") != "active"
             or item.get("fiber_state") != "active"
         ):
-            # 外置插件坏掉只降级它自己；Core 与内置插件仍须全部就绪，否则 Agent 无法自救。
-            if item.get("selected_distribution_source") is not None:
+            if item.get("selected_distribution_source") is not None or str(plugin_id).partition("@")[0] in required:
                 raise RuntimeError(f"selected plugin 尚未 ACTIVE: {item.get('plugin_id')}")
             degraded[str(item.get("plugin_id"))] = str(item.get("load_error") or item.get("fiber_state") or item.get("state"))
             print(f"外置插件未就绪，Core 照常启动: {item.get('plugin_id')}", file=sys.stderr, flush=True)
@@ -264,7 +267,7 @@ def _ensure_first_install(*, paths: ReleasePaths, candidate: Mapping[str, str], 
                "--mount", f"type=bind,src={inputs},dst=/opt/akashic/deploy-inputs,readonly"]
     for key in ("AKASHIC_CONFIG", "AKASHIC_WORKSPACE", "AKASHIC_PLUGIN_HOME", "AKASHIC_RUNTIME_COMMIT", "AKASHIC_RUNTIME_TREE"):
         command += ["--env", f"{key}={candidate[key]}"]
-    # 预取按哪个 profile 产出 targets，离线 ensure 就按同一个补装（否则两阶段组合不一致）。
+    # 预取与离线 ensure 使用相同的 bundle 和首装集合。
     command += ["--env", f"AKASHIC_PLUGIN_BUNDLE={bundle}"]
     command += [candidate["AKASHIC_IMAGE"], "ensure", "--extra-inputs", "/opt/akashic/deploy-inputs", "--install-extra", ",".join(install_extra)]
     if (inputs / "profile.patch.toml").exists():
@@ -404,7 +407,7 @@ def _start_and_record(
     with measure("release.health"):
         verify_release(environment_file)
     if root_ref is None:
-        # 首次安装 profile 只在首次启动建立选择；升级不会再次应用它。
+        # 首次激活建立选择；升级不会再次应用首装集合。
         root_ref = _read_selection(paths=paths, candidate=candidate, run=run)["root_ref"]
         if not isinstance(root_ref, str):
             raise RuntimeError("首次启动尚未发布 Root")
@@ -435,33 +438,29 @@ def _record_failure(
     write_json(attempt_path, attempt)
 
 
-# 首次激活的扩展包安装。给了离线输入（--extra-inputs）就按它装，不选择、不联网读 index；否则按意图选择、预取、离线安装。
-# patch 与 start 共用同一个"按意图写 patch"：workspace 已初始化（上次失败留下 patch）时直接合并写 workspace 的 patch，
-# 否则写进输入目录，由 ensure 初始化 workspace 后放进去。
+# 宿主预取后再启动无网络的 ensure。显式离线输入从旁注恢复完整包集合，不读取远端。
 def _first_install_extra(*, paths: ReleasePaths, target: str, current: Mapping[str, str], candidate: Mapping[str, str],
                          extra: ExtraOptions, inputs_dir: Path, run: Run) -> None:
-    from agent.plugins.absorbed import read_absorbed
-    from scripts.first_install import Progress, choose, finish_first_install, preset_extra_rows, write_patch
+    from scripts.first_install import Progress, finish_first_install, first_install_packages
 
     mode = current.get("AKASHIC_PLUGIN_BUNDLE", "base")
-    if extra.inputs is not None:
-        _ensure_first_install(paths=paths, candidate=candidate, inputs=extra.inputs.resolve(strict=True), run=run, install_extra=(), bundle=mode,
-                              progress=Progress())
-        return
-    inputs_dir.mkdir(parents=True, exist_ok=True)
-    rows = preset_extra_rows(paths.source(target), mode)
-    choice = choose(repo=resolve_repo(extra.repo), home=paths.state / "plugin-home", preset_rows=rows, profile=extra.profile,
-                    groups=list(extra.groups), assume_yes=extra.assume_yes, state=paths.state, reselect=extra.reselect,
-                    absorbed=frozenset(item.partition("@")[0] for item in read_absorbed(paths.source(target))))
     workspace_patch = paths.state / "workspace/bundle.patch.toml"
-    patch = workspace_patch if workspace_patch.exists() else inputs_dir / "profile.patch.toml"
-    write_patch(choice, rows, patch)
+    if extra.inputs is None:
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+    patch = workspace_patch if workspace_patch.exists() or extra.inputs is not None else inputs_dir / "profile.patch.toml"
+    install = first_install_packages(source=paths.source(target), mode=mode, repo=resolve_repo(extra.repo),
+                                     home=paths.state / "plugin-home", patch=patch, inputs=extra.inputs)
+    if extra.inputs is not None:
+        _ensure_first_install(paths=paths, candidate=candidate, inputs=extra.inputs.resolve(strict=True), run=run,
+                              install_extra=install, bundle=mode, progress=Progress(len(install)))
+        finish_first_install(paths.state, paths.state / "workspace")
+        return
     found = prepare_extra_inputs(workspace=paths.state / "workspace", plugins_home=paths.state / "plugin-home",
                              source=paths.source(target), mode=mode, root_ref=None,
                              options=replace(extra, image=candidate["AKASHIC_IMAGE"], gaps_only=True, record_needs=True,
-                                             install_extra=choice.install, patch_file=patch),
+                                             install_extra=install, patch_file=patch),
                              out=inputs_dir, run=run)
-    _ensure_first_install(paths=paths, candidate=candidate, inputs=inputs_dir, run=run, install_extra=choice.install, bundle=mode,
+    _ensure_first_install(paths=paths, candidate=candidate, inputs=inputs_dir, run=run, install_extra=install, bundle=mode,
                           progress=Progress(len(found.targets)))  # N 取预取实际产出的目标数
     finish_first_install(paths.state, paths.state / "workspace")
 
@@ -502,11 +501,12 @@ def activate_release(
             raise ValueError("首次初始化的 state 备份请由部署者在安装前完成")
         # 首次激活也在服务启动之前联网取好 extra 包与 wheel，并在 --network none 的容器里离线装好：
         # 下载耗时不再落在启动后的健康检查期限内；任何一步失败都在启动前抛错，状态不变、可重跑。
-        if extra is not None and extra.enabled:
-            _first_install_extra(paths=paths, target=target, current=current, candidate=candidate, extra=extra,
-                                 inputs_dir=attempt_path.with_suffix(".inputs"), run=run)
+        if extra is not None and not extra.enabled:
+            raise ValueError("首次安装需要官方插件，不支持 --no-extra；离线安装请使用 --extra-inputs")
+        _first_install_extra(paths=paths, target=target, current=current, candidate=candidate, extra=extra or ExtraOptions(),
+                             inputs_dir=attempt_path.with_suffix(".inputs"), run=run)
     else:
-        # 首次激活已提交 Root 但上次没走到收尾：补写网页挑选标记并丢掉首装意图（没有意图时什么都不做）。
+        # 旧版安装可能遗留首装标记。
         from scripts.first_install import finish_first_install
         finish_first_install(paths.state, paths.state / "workspace")
         if plan is not None and (plan.is_symlink() or not plan.is_file()):

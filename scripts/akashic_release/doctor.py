@@ -103,6 +103,8 @@ def verify_release(environment_file: Path) -> None:
 async def _inspect_bridge(environment: Mapping[str, str]) -> dict[str, object]:
     """Inspect the Bridge inside the generation-owned Python environment."""
 
+    from scripts.akashic_release.host_plugins import bind_host_plugins
+    bind_host_plugins(Path(environment["AKASHIC_RUNTIME_CHECKOUT"]))
     from plugins.host_execution.bridge.client import HostBridgeShellProcessManager
 
     manager = HostBridgeShellProcessManager(

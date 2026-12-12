@@ -44,7 +44,6 @@ Windows 用户请通过 **WSL2**（推荐 Ubuntu 24.04）运行：
 1. **设置密码**：页面会让你设置一个自己的密码，至少 10 个字符。以后在其他设备上登录时使用。
 2. **跟着引导走**：
    - **连接模型**（必须）：选一个模型服务，填入它的 API Key：内置 DeepSeek、智谱 GLM 等预设；其他兼容 OpenAI 接口的服务选“自定义 API”，再填地址。
-   - **选择功能**：列出官方扩展包，每个都写明大小和依赖。默认全部安装，不需要的取消勾选即可。安装要几分钟，页面会显示装到第几个；也可以先关掉引导去聊天。
    - 聊天软件、记忆等后面几步都可以先跳过，以后在“功能设置”里随时开。
 3. **开始对话**。
 
@@ -52,18 +51,18 @@ Windows 用户请通过 **WSL2**（推荐 Ubuntu 24.04）运行：
 
 ## 插件与扩展
 
-Akashic 把“核心闭环”和“功能扩展”拆开维护：
+第一次安装会从[官方插件仓库](https://github.com/kachofugetsu09/akashic-plugins)取得完整的官方插件组合。无需挑选最小版或手动补装聊天界面。需要额外账号、设备或系统依赖的功能，仍需配置后才能使用。
 
-- **核心仓库（本仓库，Core）**：只保留长程主循环（账本、上下文、压缩、基础文件与 Shell）、Web 宿主与包管理，更新 Core 需要重新部署并重启一次。
-- **官方扩展仓库（[akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins)，`extra`）**：浏览器、记忆、值班、子任务、画布、手机端侧等非核心功能都在这里，按单个插件的 `release/<插件名>` 分支发布，Core 镜像默认不内置。
-- **安装与热更新**：在网页端“功能设置”→“插件”→“可安装”里可一键安装；也可以让 Akashic 帮忙装，或在终端里用 `akashic-release pkg` 管理（`list` / `groups` / `install <名|@组>` / `upgrade`）。官方扩展插件与私人插件都支持**热安装与热更新**，改完或升级不需要重启 Core。
+- **本仓库**维护插件运行时、SDK、包管理和部署工具。Docker 镜像不包含业务插件。重新启动时恢复已提交的选择，不自动跟随上游分支升级。
+- **官方插件仓库**维护 Agent 主循环、账本、模型、工具、Web、引导和其他功能。每个插件从自己的 `release/<插件名>` 分支安装。
+- **管理插件**：打开“功能设置”→“插件”，或运行 `akashic-release pkg list`。普通插件可在线安装、换代，更新时相关功能可能暂不可用。更换底座、宿主工具或执行离线数据迁移仍需走部署流程。
 - **私有源**：自己的插件可以放进一个和官方扩展仓库同样结构的仓库（私有仓库也行），用 `pkg source add <名称> <地址>` 登记成来源，可以登记多个；安装和更新跟官方插件走同一套命令，详见[使用手册](./docs/user-guide.md#私有源)。
-- **自建插件**：想让 Akashic 自己扩展新能力时，它会按内置 Skill [`develop-akashic-plugin`](./skills/develop-akashic-plugin/SKILL.md) 写插件源码并热加载。
+- **自建插件**：想让 Akashic 自己扩展新能力时，它会按内置 Skill [`develop-akashic-plugin`](https://github.com/kachofugetsu09/akashic-plugins/blob/main/plugins/skills/bundled/develop-akashic-plugin/SKILL.md) 写插件源码并热加载。
 
 ## 手机
 
 - **[Akashic Android Shell](https://github.com/kachofugetsu09/akashic-android-shell/releases)**：Android 原生外壳，在手机上用 Akashic，不依赖 Google 推送也能收到消息通知。
-- **让 Akashic 操作手机**：在 Shell 里开启后台手机控制，再在「选择功能」里装上「手机端侧」（phone-use、phone-assist）。它在一块独立的后台虚拟屏上操作，不占用你正在看的屏幕；首次启用需要在 Wi-Fi 下开一次无线调试。
+- **让 Akashic 操作手机**：在 Shell 里开启后台手机控制，再到“功能设置”里配置已安装的手机端侧插件（phone-use、phone-assist）。它在一块独立的后台虚拟屏上操作，不占用你正在看的屏幕；首次启用需要在 Wi-Fi 下开一次无线调试。
 
 ## 常用操作
 
@@ -100,7 +99,7 @@ Akashic 把“核心闭环”和“功能扩展”拆开维护：
 | --- | --- |
 | 使用手册（更新、备份、远程访问、登录） | [使用手册](./docs/user-guide.md) |
 | 官方插件仓库（extra） | [akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins) |
-| 插件开发与安装 | [插件能力手册](./docs/design/plugin-v3-capabilities.md)、[`develop-akashic-plugin`](./skills/develop-akashic-plugin/SKILL.md)、[`plugin-system`](./plugins/plugin_update/skills/plugin-system/SKILL.md) |
+| 插件开发与安装 | [插件能力手册](./docs/design/plugin-v3-capabilities.md)、[`develop-akashic-plugin`](https://github.com/kachofugetsu09/akashic-plugins/blob/main/plugins/skills/bundled/develop-akashic-plugin/SKILL.md)、[`plugin-system`](https://github.com/kachofugetsu09/akashic-plugins/blob/main/plugins/plugin_update/skills/plugin-system/SKILL.md) |
 | 手机接入 | [Android Shell](https://github.com/kachofugetsu09/akashic-android-shell) |
 | Python 客户端与协议 | [Python SDK](./sdk/python/README.md)、[协议 schema](./schema/app-server-v2.json) |
 | 开发与部署 | [启动与部署说明](./docs/design/product-startup.md)、[部署操作手册](./docs/design/operator-deployment.md) |

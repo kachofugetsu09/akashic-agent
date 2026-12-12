@@ -107,19 +107,9 @@ services:
       - no-new-privileges:true
     environment:
       HOME: /tmp
-      PYTHONPATH: /opt/akashic/source
+      PYTHONPATH: /opt/akashic/source:/opt/host-tools
       PYTHONUNBUFFERED: "1"
-    entrypoint:
-      - /opt/venv/bin/python
-      - -m
-      - agent.plugins.entrypoints
-      - --distribution
-      - /opt/akashic/distribution
-      - --workspace
-      - "${AKASHIC_WORKSPACE:?AKASHIC_WORKSPACE is required}"
-      - --config
-      - "${AKASHIC_CONFIG:?AKASHIC_CONFIG is required}"
-      - workload-controller
+    entrypoint: [/opt/venv/bin/python, -m, plugins.host_execution.controller]
     command:
       - --workspace
       - "${AKASHIC_WORKSPACE:?AKASHIC_WORKSPACE is required}"
@@ -144,6 +134,12 @@ services:
       - --host-egress-dir
       - "${AKASHIC_WORKLOAD_RUNTIME_DIR:-${AKASHIC_EXPERIMENT_ROOT}/workload-runtime}/host-egress"
     volumes:
+      - type: bind
+        source: "${AKASHIC_RUNTIME_CHECKOUT:?AKASHIC_RUNTIME_CHECKOUT is required}/.host-tools/plugins"
+        target: /opt/host-tools/plugins
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
