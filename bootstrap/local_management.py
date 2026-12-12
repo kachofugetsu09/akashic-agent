@@ -79,6 +79,8 @@ async def _listen(ctx: Context) -> None:
             _check_peer(writer.get_extra_info("socket"))
             try:
                 line = await asyncio.wait_for(reader.readline(), timeout=5)
+                if not line:
+                    return
                 async with ctx.runtime_scope():
                     permit = ctx.require(RESTART_GATE).acquire()
                     try:
@@ -141,7 +143,10 @@ def request(workspace: Path, *args: str) -> dict[str, object]:
         _check_peer(stream)
         stream.sendall(json.dumps(args).encode() + b"\n")
         with stream.makefile("rb") as response:
-            payload = cast(dict[str, object], json.loads(response.readline()))
+            raw = response.readline()
+        if not raw:
+            raise ConnectionError("本地插件管理连接已关闭")
+        payload = cast(dict[str, object], json.loads(raw))
         if "error" in payload:
             raise RuntimeError(str(payload["error"]))
         return cast(dict[str, object], payload["result"])

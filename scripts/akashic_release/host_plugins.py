@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 _REPOSITORY = "https://github.com/kachofugetsu09/akashic-plugins.git"
 
@@ -26,7 +27,14 @@ def prepare_host_plugins(checkout: Path) -> None:
     root.mkdir()
     commit = _pin(checkout)
     _git(root, "init", "-q")
-    _git(root, "fetch", "-q", "--depth=1", _REPOSITORY, commit)
+    for attempt in (1, 2):
+        try:
+            _git(root, "fetch", "-q", "--no-auto-maintenance", "--no-tags", "--depth=1", _REPOSITORY, commit)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(2)
     _git(root, "sparse-checkout", "set", "plugins")
     _git(root, "checkout", "-q", "--detach", commit)
     verify_host_plugins(checkout)
@@ -44,4 +52,6 @@ def verify_host_plugins(checkout: Path) -> Path:
 def bind_host_plugins(checkout: Path) -> None:
     # Old generations still carry their own operators; rollback must work offline.
     root = verify_host_plugins(checkout) if (checkout / "OFFICIAL_REF").exists() else checkout
-    sys.path.append(str(root))
+    entry = str(root)
+    if entry not in sys.path:
+        sys.path.append(entry)

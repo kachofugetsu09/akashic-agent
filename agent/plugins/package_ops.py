@@ -95,8 +95,14 @@ def _install_online(ctx: Context, plugin_id: str, sha: str) -> tuple[Result, str
     prior = None if before is None else before.get("generation_id")
     _ = request(ctx.workspace, "plugin-install", ctx.repo, plugin_id.partition("@")[2], sha, update_id)
     deadline = time.monotonic() + ctx.timeout
+    last_error = ""
     while True:
-        view = request(ctx.workspace, "plugin-status", update_id)
+        try:
+            view = request(ctx.workspace, "plugin-status", update_id)
+            last_error = ""
+        except (OSError, RuntimeError, ValueError) as error:
+            view = {}
+            last_error = _last_line(error)
         state = str(view.get("state", ""))
         if state == "active" or _settled_elsewhere(ctx, view, prior, plugin_id, sha):
             return "installed", ""
@@ -105,7 +111,8 @@ def _install_online(ctx: Context, plugin_id: str, sha: str) -> tuple[Result, str
         if state == "failed":
             return "failed", str(view.get("error", "")) or "激活失败"
         if time.monotonic() >= deadline:
-            return "in-progress", f"{ctx.timeout:.0f} 秒内未到终态（state={state or 'unknown'}）；plugin-status {update_id} 查询"
+            reason = f"，最近错误: {last_error}" if last_error else ""
+            return "in-progress", f"{ctx.timeout:.0f} 秒内未到终态（state={state or 'unknown'}{reason}）；plugin-status {update_id} 查询"
         time.sleep(0.25)
 
 
@@ -128,7 +135,10 @@ def _install_offline(ctx: Context, plugin_id: str, sha: str) -> PluginInstallRes
 def _live_view(ctx: Context, plugin_id: str) -> dict[str, object] | None:
     if not ctx.online:
         return None
-    payload = request(ctx.workspace, "plugin-status")
+    try:
+        payload = request(ctx.workspace, "plugin-status")
+    except (OSError, RuntimeError, ValueError):
+        return None
     for item in cast(list[dict[str, object]], payload.get("plugins", [])):
         if item.get("plugin_id") == plugin_id:
             return item
