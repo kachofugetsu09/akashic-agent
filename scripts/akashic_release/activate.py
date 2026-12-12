@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, cast
 
 from agent.plugins.extra_repo import resolve_repo
-from scripts.akashic_release.extra import ExtraOptions, ExtraResult, merge_inputs, prepare_extra_inputs
+from scripts.akashic_release.extra import ExtraOptions, ExtraResult, merge_inputs, prepare_extra_inputs, preset_rows
 from scripts.akashic_release.doctor import read_environment, release_health_timeout, verify_release
 from scripts.akashic_release.manifest import activation_receipt, atomic_write, read_json, write_json
 from scripts.akashic_release.model import ReleasePaths
@@ -43,7 +43,7 @@ def _verify_selected_runtime(
         ], check=False, capture_output=True, text=True, timeout=30)
         if result.returncode == 0:
             break
-        if (time.monotonic() >= deadline or not any(message in result.stderr for message in (
+        if time.monotonic() >= deadline or (result.returncode != 3 and not any(message in result.stderr for message in (
             "[Errno 111] Connection refused", "[Errno 2] No such file or directory",
         ))):
             raise RuntimeError(f"runtime control 未就绪: {result.stderr.strip()}")
@@ -64,6 +64,10 @@ def _verify_selected_runtime(
         raise RuntimeError("live runtime 未报告 plugin owner 状态")
     source_errors = {row["plugin_id"]: row["error_text"] for row in status.get("source_failures", [])
                      if row["source_type"] == "installed" and row["plugin_id"] is not None}
+    # 预设随目标 checkout 发布。业务包外置后不再有 distribution_source，
+    # 不能仅凭来源字段就允许已选的预设插件启动失败。按名称兼容显式换源。
+    rows = preset_rows(Path(candidate["AKASHIC_RUNTIME_CHECKOUT"]), str(preset["bundle"]))
+    required = {str(row["plugin"]).partition("@")[0] for row in rows.values()}
     active_refs: list[str] = []
     degraded: dict[str, str] = {}
     ready = 0
@@ -80,8 +84,7 @@ def _verify_selected_runtime(
             item.get("input_ref") != selected or item.get("state") != "active"
             or item.get("fiber_state") != "active"
         ):
-            # 外置插件坏掉只降级它自己；Core 与内置插件仍须全部就绪，否则 Agent 无法自救。
-            if item.get("selected_distribution_source") is not None:
+            if item.get("selected_distribution_source") is not None or str(plugin_id).partition("@")[0] in required:
                 raise RuntimeError(f"selected plugin 尚未 ACTIVE: {item.get('plugin_id')}")
             degraded[str(item.get("plugin_id"))] = str(item.get("load_error") or item.get("fiber_state") or item.get("state"))
             print(f"外置插件未就绪，Core 照常启动: {item.get('plugin_id')}", file=sys.stderr, flush=True)
