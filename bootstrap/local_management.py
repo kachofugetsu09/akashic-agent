@@ -69,7 +69,12 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
 
 
 async def _listen(ctx: Context) -> None:
+    connections: set[asyncio.Task[None]] = set()
+
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            connections.add(task)
         try:
             _check_peer(writer.get_extra_info("socket"))
             try:
@@ -89,6 +94,12 @@ async def _listen(ctx: Context) -> None:
             pass
         finally:
             writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1)
+            except (ConnectionError, OSError, TimeoutError, asyncio.CancelledError):
+                pass
+            if task is not None:
+                connections.discard(task)
 
     async def setup() -> Callable[[], Awaitable[None]]:
         path = _endpoint(ctx.runtime.workspace, create=True)
@@ -105,6 +116,10 @@ async def _listen(ctx: Context) -> None:
             server.close()
             if sys.version_info < (3, 13):
                 path.unlink(missing_ok=True)
+            for conn in tuple(connections):
+                _ = conn.cancel()
+            if connections:
+                _ = await asyncio.gather(*connections, return_exceptions=True)
             await server.wait_closed()
 
         return stop
