@@ -175,13 +175,14 @@ def read_literals(plugin_py: Path) -> tuple[str, int, tuple[str, ...]]:
     return name, api_version, images
 
 
+# 临时仓库在取包后立即清理；避免 Git 后台维护继续写 objects/pack。
 # 取指定提交成 git bundle；release 分支无父提交，按 SHA 取到的就是全部历史。
 # store 给出时从本地仓库（fetch_commits 一次取回的）取，产物与直接从上游取同一个提交逐字节相同。
 def fetch_bundle(repo: str, name: str, commit: str, destination: Path, store: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="akashic-extra-") as directory:
         work = Path(directory)
         _git("init", "--quiet", cwd=work)
-        _git("fetch", "--quiet", "--", repo if store is None else f"file://{store}", commit, cwd=work)
+        _git("fetch", "--quiet", "--no-auto-maintenance", "--", repo if store is None else f"file://{store}", commit, cwd=work)
         ref = f"refs/heads/release/{name}"
         _git("update-ref", ref, commit, cwd=work)
         _git("bundle", "create", str(destination), ref, cwd=work)
@@ -196,7 +197,7 @@ def fetch_commits(repo: str, wants: Mapping[str, str], store: Path) -> None:
     shas = list(dict.fromkeys(wants.values()))
     for attempt in (1, 2):
         try:
-            _git("fetch", "--quiet", "--no-tags", "--", repo, *shas, cwd=store)
+            _git("fetch", "--quiet", "--no-auto-maintenance", "--no-tags", "--", repo, *shas, cwd=store)
             return
         except RuntimeError as error:
             message = str(error)

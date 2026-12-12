@@ -428,3 +428,18 @@ def test_runtime_verification_retries_missing_socket_and_requires_selected_prese
     live = activate._verify_selected_runtime(candidate=candidate, root_ref="root", run=Mock(
         return_value=subprocess.CompletedProcess([], 0, json.dumps(status), "")))
     assert live["active_selected"] == 1
+
+
+def test_legacy_picker_marker_does_not_waive_online_migrations(tmp_path: Path) -> None:
+    from agent.plugins.install import _reject_pending_migrations
+    from bootstrap.init_workspace import init_workspace
+
+    workspace = tmp_path / "workspace"
+    _ = init_workspace(config_path=tmp_path / "config.toml", workspace=workspace)
+    (workspace / "runtime/first-install-pending.json").touch()
+    ledger = workspace / "migrations.sqlite3"
+    before = ledger.read_bytes()
+    with patch("agent.migrations.runner.pending_artifact_migrations", return_value=("pending",)):
+        with pytest.raises(ValueError, match="在线安装不执行迁移"):
+            _reject_pending_migrations(workspace, tmp_path, "sample", "release")
+    assert ledger.read_bytes() == before

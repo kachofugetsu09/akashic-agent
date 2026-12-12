@@ -62,7 +62,7 @@ Windows 用户请通过 **WSL2**（推荐 Ubuntu 24.04）运行：
 ## 手机
 
 - **[Akashic Android Shell](https://github.com/kachofugetsu09/akashic-android-shell/releases)**：Android 原生外壳，在手机上用 Akashic，不依赖 Google 推送也能收到消息通知。
-- **让 Akashic 操作手机**：在 Shell 里开启后台手机控制，再在「选择功能」里装上「手机端侧」（phone-use、phone-assist）。它在一块独立的后台虚拟屏上操作，不占用你正在看的屏幕；首次启用需要在 Wi-Fi 下开一次无线调试。
+- **让 Akashic 操作手机**：在 Shell 里开启后台手机控制，再到“功能设置”里配置已安装的手机端侧插件（phone-use、phone-assist）。它在一块独立的后台虚拟屏上操作，不占用你正在看的屏幕；首次启用需要在 Wi-Fi 下开一次无线调试。
 
 ## 常用操作
 
