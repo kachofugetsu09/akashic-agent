@@ -142,6 +142,68 @@ async def test_live_selection_compile_abort_then_commit(tmp_path: Path) -> None:
     finally:
         await manager.terminate_all()
 
+
+@pytest.mark.asyncio
+async def test_reload_resumes_after_consumer_drain_with_resident_task(tmp_path: Path) -> None:
+    """依赖方占用到超时后，旧版巡检应退出，业务结束后自动切到新版。"""
+    plugins = tmp_path / "plugins"
+    source = _write_checked_plugin(plugins, "summary", _v3_source(
+        "summary",
+        exports="""import asyncio
+from agent.plugin_composition import ServiceKey
+started = asyncio.Event()
+stopped = asyncio.Event()
+async def sweep():
+    started.set()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        stopped.set()
+""",
+        body="""    await ctx.provide(ServiceKey("test.summary"), version)
+    await ctx.spawn(sweep(), name="summary.sweep")
+""",
+    ))
+    _write_checked_plugin(plugins, "reader", _v3_source(
+        "reader",
+        exports="""import asyncio
+from agent.plugin_composition import ServiceKey
+inject = (ServiceKey("test.summary"),)
+versions = asyncio.Queue()
+""",
+        body="""    versions.put_nowait(ctx.require(inject[0]))
+""",
+    ))
+    initialize_plugin_workspace(tmp_path / "workspace")
+    manager = _manager(tmp_path)
+    try:
+        await manager.load_all()
+        old = manager.generation("summary")
+        reader = manager.generation("reader")
+        assert old and old.fiber and reader and reader.fiber
+        versions = reader.instance.module.versions
+        assert versions.get_nowait() == "1.0.0"
+        await asyncio.wait_for(old.instance.module.started.wait(), 3)
+
+        # 1. 在同一个业务调用中请求升级，保持两个真实作用域跨过排空期限。
+        manager.POST_PUBLISH_TIMEOUT_SECONDS = 1.0
+        async with old.fiber.context.runtime_scope(), reader.fiber.context.runtime_scope():
+            (source / "plugin.py").write_text(_v3_source(
+                "summary", version="2.0.0",
+                exports="from agent.plugin_composition import ServiceKey\n",
+                body='    await ctx.provide(ServiceKey("test.summary"), version)\n',
+            ), encoding="utf-8")
+            result = await manager.reconcile_changed(plugin_ids=frozenset({"summary"}))
+            assert result[0]["publication_state"] == "handoff_pending"
+            assert not old.scope.closed and versions.empty()
+
+        # 2. 只释放业务调用，无需显式重试或再次提交。
+        assert await asyncio.wait_for(versions.get(), 4) == "2.0.0"
+        assert old.scope.closed and old.instance.module.stopped.is_set()
+    finally:
+        await manager.terminate_all()
+
+
 @pytest.mark.asyncio
 async def test_cold_selected_import_failure_retains_failed_generation_and_peer(
     tmp_path: Path,

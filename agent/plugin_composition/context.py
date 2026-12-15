@@ -1491,6 +1491,9 @@ class Fiber:
             except Exception:
                 logger.exception("Fiber 准入关闭通知失败 fiber=%s", self.name)
         self._cancel_releasable_calls()
+        # 托管循环本身也持有调用许可。依赖方排空可能超时，必须在等待它之前通知循环退出。
+        for task in tuple(self._tasks):
+            _ = task.cancel()
 
     def _close_child_admissions(self) -> None:
         for child in tuple(self.children):
@@ -1507,10 +1510,8 @@ class Fiber:
         self._close_admission()
         self._close_child_admissions()
         await self.root._owner_became_inactive(self)
-        # 后台循环由 Fiber 停止；先取消并等待，避免排空等待它自己长期持有的许可。
+        # 关闭准入时已发出取消。重试卸载时只等待，避免再次取消打断任务的收尾。
         tasks = tuple(self._tasks)
-        for task in tasks:
-            _ = task.cancel()
         if tasks:
             async def join_tasks() -> None:
                 await asyncio.gather(*tasks, return_exceptions=True)
