@@ -229,6 +229,13 @@ Core 侧一个 PR，extra 侧先行或同时：
 - 验收技能的截图脚本（`skills/verify-akashic-plugin/scripts/shoot_page.py`）不再假设镜像里有浏览器：依次试 Playwright 自带、插件资源（最近发布的在前）、系统浏览器。
 - 上面三份“之后从 Core 删除”的清单已在 #2211 一次执行：`requirements.txt` 与 `docker/host-runtime/requirements.lock` 去掉 html2text、jieba、llvmlite、lxml、numba、numpy、pyromark、python-telegram-bot、telegramify-markdown、threadpoolctl；`Dockerfile.distribution` 去掉 `/opt/playwright` 与 Chromium 安装（playwright 包本身保留）。镜像 2.25 GB → 1.63 GB。生产部署前后能力快照一致（只有 `session_reference` 并回 Core 的预期变化）。
 
+#### 按运行平台选择资源
+
+插件可在默认的 `resources.json` 旁放置 `resources.<系统>-<架构>.json`，例如 `resources.darwin-arm64.json`。
+系统取目标解释器的 `sys.platform`，架构取 `platform.machine()`，均转为小写，`amd64` 归为 `x86_64`，`aarch64` 归为 `arm64`。
+命中时使用整份平台清单，缺少时沿用默认清单。两者均使用 v1 格式，资源名应保持一致，便于旧版 Core 继续读取默认清单。
+匹配的清单无效时安装失败。向容器部署时，宿主按目标镜像选择清单，离线输入须包含对应 SHA-256 的归档。
+
 ### Phase 5：新用户体验
 
 实际做法按 2026-11-22 的定稿，取代下面原来的“先做 / 做完后再定”：
