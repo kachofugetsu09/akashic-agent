@@ -13,13 +13,14 @@ import tempfile
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Callable, Iterator, cast
 
 from utils.timing import measure
 from agent.plugins.absorbed import read_absorbed
-from agent.plugins.resources import stage_archives
+from agent.plugins.resources import current_platform, platform_key, stage_archives
 from agent.plugins.prerequisites import parse_needs, unmet
 from agent.plugins.package_index import load_index
 from agent.plugins.static_manifest import is_plugin_name
@@ -242,10 +243,30 @@ def offline_heads(directory: Path) -> dict[str, str]:
     return heads
 
 
+def _resource_target(options: ExtraOptions, run: Run) -> Callable[[], str]:
+    # 与 target_python 使用同一个执行点，仅有平台清单时才探测，每次部署最多一次。
+    if options.image is None or options.wheel_resolver is not None:
+        return current_platform
+    image = options.image
+
+    @cache
+    def probe() -> str:
+        code = "import sys, platform; print(sys.platform, platform.machine())"
+        done = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "/opt/venv/bin/python", image, "-c", code],
+                   check=False, capture_output=True, text=True)
+        fields = (done.stdout or "").split()
+        if done.returncode != 0 or len(fields) != 2:
+            raise RuntimeError(f"无法读取目标镜像 {image} 的资源平台：{(done.stderr or '').strip()[-300:]}")
+        return platform_key(fields[0], fields[1])
+
+    return probe
+
+
 # 为一个动作产出 bundle 与清单条目：联网取代码或取离线输入，校验，预拉镜像。
 def _produce(
     action: ExtraAction, repo: str, options: ExtraOptions, out: Path, run: Run, *, workspace: Path,
-    pins: dict[str, tuple[str, str]], resolver: Resolver, store: Path | None = None, needs: tuple[str, ...] = (),
+    pins: dict[str, tuple[str, str]], resolver: Resolver, resource_target: Callable[[], str],
+    store: Path | None = None, needs: tuple[str, ...] = (),
 ) -> dict[str, object]:
     name = action.plugin_id.partition("@")[0]
     bundle = out / _BUNDLE.format(name=name)
@@ -283,7 +304,7 @@ def _produce(
                                                 resolver=resolver, out=out)
         # 资源归档（resources.json）：与求 wheel 同属停机前宿主侧准备；离线输入目录里已有的原样复用。
         with measure("extra.resources", plugin=name):
-            resources = stage_archives(code, out / f"extra-{name}-resources",
+            resources = stage_archives(code, out / f"extra-{name}-resources", target=resource_target,
                                        reuse=None if options.inputs is None else options.inputs / f"extra-{name}-resources")
     needs = needs or tuple(parse_needs(sidecar.get("needs", []), name))
     # 前置条件在宿主侧（预取运行的地方）判定一次，结果写进目标（unmet：不满足的条件列表，空表示都满足）；
@@ -401,7 +422,9 @@ def prepare_extra_inputs(
             with measure("extra.fetch_all", packages=len(actions)):
                 fetch_commits(repo, {action.plugin_id.partition("@")[0]: action.commit for action in actions}, store / "git")
         needs = _needs_by_name(repo, plugins_home, options)
+        resource_target = _resource_target(options, run)
         targets = tuple(_produce(action, repo, options, out, run, workspace=workspace, pins=pins, resolver=resolver,
+                                 resource_target=resource_target,
                                  store=None if options.inputs is not None else store / "git",
                                  needs=needs.get(action.plugin_id.partition("@")[0], ())) for action in actions)
     return ExtraResult(targets, skipped, retiring)

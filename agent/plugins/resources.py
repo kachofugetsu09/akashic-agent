@@ -15,6 +15,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import string
@@ -124,12 +125,43 @@ def parse_manifest(text: str, label: str = RESOURCES_FILE) -> tuple[Resource, ..
     return resources
 
 
-# 插件根的声明；没有 resources.json 返回空元组。
-def read_manifest(plugin_root: Path) -> tuple[Resource, ...]:
-    path = plugin_root / RESOURCES_FILE
+def platform_key(system: str, machine: str) -> str:
+    """以目标 Python 的 sys.platform 和 platform.machine() 命名清单。"""
+    arch = machine.lower()
+    arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(arch, arch)
+    key = f"{system.lower()}-{arch}"
+    if not re.fullmatch(r"[a-z0-9_]+-[a-z0-9_]+", key):
+        raise ResourceError(f"无效的资源目标平台: {key!r}")
+    return key
+
+
+def current_platform() -> str:
+    return platform_key(sys.platform, platform.machine())
+
+
+def _manifest_path(plugin_root: Path, target: Callable[[], str] | None = None) -> Path:
+    # 平台清单整份替代默认清单。普通插件无需为此启动目标镜像探测平台。
+    default = plugin_root / RESOURCES_FILE
+    variants = {path.name: path for path in plugin_root.glob("resources.*.json")}
+    if not variants:
+        return default
+    key = current_platform() if target is None else target()
+    path = variants.get(f"resources.{key}.json")
+    if path is None:
+        return default
+    if path.is_symlink() or not path.is_file():
+        raise ResourceError(f"{path.name} 必须是普通文件")
+    return path
+
+
+def _read_manifest(path: Path) -> tuple[Resource, ...]:
     if path.is_symlink() or not path.is_file():
         return ()
-    return parse_manifest(path.read_text(encoding="utf-8"), RESOURCES_FILE)
+    return parse_manifest(path.read_text(encoding="utf-8"), path.name)
+
+
+def read_manifest(plugin_root: Path) -> tuple[Resource, ...]:
+    return _read_manifest(_manifest_path(plugin_root))
 
 
 def published_path(resource: Resource, root: Path) -> Path:
@@ -451,7 +483,7 @@ def ensure_resources(code: Path, workspace: Path, *, archives: Path | None = Non
 
 
 # ---- 部署：宿主侧停机前取回归档，停机窗口内离线发布 ----
-# 宿主直接下载（不起目标镜像）：归档是与平台无关的 zip，内容由 sha256 钉死，目标镜像不参与下载就没有"镜像里是否有网络"的问题；
+# 宿主按运行目标选择清单后直接下载，归档内容由 sha256 钉死，目标镜像不参与下载。
 # 代理沿用进程环境变量（urllib 与 git、pip 同一套）。下载后随部署清单带入，目标镜像里 --network none 发布。
 # 部署流程里这一步没有外层超时，而下载期限只是尽力检查（不能打断阻塞 I/O），所以在子进程里跑本模块的 download 入口，
 # 父进程用 subprocess 的硬超时兜底：超时即杀子进程并失败，发生在停机之前。
@@ -465,28 +497,36 @@ def unique_archives(items: tuple[Resource, ...]) -> list[Resource]:
 
 
 # 把声明的归档下载到 destination（<sha256>.zip，每个唯一 sha256 一份），返回部署清单条目；没有 resources.json 返回 None。
-def stage_archives(code: Path, destination: Path, *, reuse: Path | None = None, seconds: float = ARCHIVE_SECONDS) -> dict[str, object] | None:
-    items = unique_archives(read_manifest(code))
+def stage_archives(
+    code: Path, destination: Path, *, reuse: Path | None = None, seconds: float = ARCHIVE_SECONDS,
+    target: Callable[[], str] | None = None,
+) -> dict[str, object] | None:
+    manifest = _manifest_path(code, target)
+    items = unique_archives(_read_manifest(manifest))
     if not items:
         return None
     destination.mkdir(parents=True, exist_ok=True)
     missing: list[Resource] = []
     for item in items:
-        target = destination / f"{item.sha256}.zip"
-        if reuse is not None and (reuse / target.name).is_file():
-            shutil.copyfile(reuse / target.name, target)
-        if not target.is_file():
+        archive = destination / f"{item.sha256}.zip"
+        if reuse is not None:
+            source = reuse / archive.name
+            if not source.is_file():
+                raise ResourceError(f"离线输入缺少 {manifest.name} 所需的归档 {archive.name}，请按目标平台重新预取")
+            if source.resolve() != archive.resolve():
+                shutil.copyfile(source, archive)
+        if not archive.is_file():
             missing.append(item)
     if missing:
-        _download_in_subprocess(code, destination, [item.name for item in missing], seconds)
+        _download_in_subprocess(manifest, destination, [item.name for item in missing], seconds)
     for item in items:
         check_archive(item, destination / f"{item.sha256}.zip")
     return {"relative_path": destination.name, "sha256": sorted(item.sha256 for item in items)}
 
 
 # 子进程下载：硬超时到了杀掉子进程；失败信息原样带回。
-def _download_in_subprocess(code: Path, destination: Path, names: list[str], seconds: float) -> None:
-    command = [sys.executable, "-B", "-m", "agent.plugins.resources", "download", "--manifest", str(code / RESOURCES_FILE),
+def _download_in_subprocess(manifest: Path, destination: Path, names: list[str], seconds: float) -> None:
+    command = [sys.executable, "-B", "-m", "agent.plugins.resources", "download", "--manifest", str(manifest),
                "--dest", str(destination), "--max-seconds", str(seconds - 30), *[arg for name in names for arg in ("--name", name)]]
     try:
         done = subprocess.run(command, cwd=_REPO_ROOT, capture_output=True, text=True, timeout=seconds, check=False,
@@ -565,7 +605,7 @@ STARTUP_REPAIR_SECONDS = 60.0
 
 # 取回一个已装 artifact 声明的全部资源；失败抛 ResourceError。
 def repair_resources(code: Path, workspace: Path, *, seconds: float = REPAIR_PACKAGE_SECONDS) -> None:
-    command = [sys.executable, "-B", "-m", "agent.plugins.resources", "fetch", "--manifest", str(code / RESOURCES_FILE),
+    command = [sys.executable, "-B", "-m", "agent.plugins.resources", "fetch", "--manifest", str(_manifest_path(code)),
                "--root", str(resource_root(workspace)), "--max-seconds", str(max(seconds - 15, 1.0))]
     try:
         done = subprocess.run(command, cwd=_REPO_ROOT, capture_output=True, text=True, timeout=seconds, check=False,
