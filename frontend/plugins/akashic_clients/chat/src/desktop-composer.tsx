@@ -400,6 +400,8 @@ export const DesktopComposer = memo(function DesktopComposer({
         </PromptInputTools>
         <PromptInputTools className="composer__trail">
           <ComposerAttachmentButton />
+          <PluginUiSlot key={`actions:${draftKey}`} name="composer.actions" sessionId={draftKey.startsWith("new:") ? undefined : draftKey}
+            refreshToken={generating ? 1 : 0} quiet />
           <ComposerSubmit input={input} status={status} stopPending={stopPending} steerable={steerable}
             hasReferences={references.length > 0 || quotes.length > 0} onStop={onStop} disabled={!canSend} />
         </PromptInputTools>

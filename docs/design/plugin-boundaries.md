@@ -64,6 +64,8 @@ R9 的领域词表与扫描范围都偏窄。
 | `composer.suggest` | 数据源：`triggers`、`items(query)`、`insert(item)`、`decorate(text)` | 菜单视觉、键盘、IME、可访问性、提及高亮 | 技能 |
 | `composer.status` | 挂载 | 输入框下方状态行的布局与收起 | 工作目录、调用统计 |
 | `composer.toolbar` | 挂载 | 输入框工具条位置 | 模型胶囊、后台任务 |
+| `composer.actions` | 挂载 | 输入框尾部动作位（紧邻发送按钮左侧） | 语音输入、快捷动作 |
+| `conversation.stage` | 挂载 | 对话消息区舞台覆盖位（仅覆盖消息容器） | Live2D 语音舞台 |
 | `chat.notice` | 挂载 | 通知条位置与层级 | 宿主执行桥 |
 | `tool.result` | 挂载，只交给工具 owner | 通用数据展示兜底；其他插件不能认领别人的工具结果 | shell 命令块 |
 | `navigation.section` | 挂载 + 置顶引用 `(plugin_id, ref)` | 侧栏分区顺序、折叠、置顶存储 | 项目 |

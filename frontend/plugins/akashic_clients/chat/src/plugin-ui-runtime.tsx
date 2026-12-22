@@ -99,8 +99,10 @@ const SLOT_NAMES = new Set<PluginUiSlotName>([
   "header.end",
   "header.meta",
   "composer.toolbar",
+  "composer.actions",
   "composer.status",
   "composer.suggest",
+  "conversation.stage",
   "scope.fields",
   "scope.badge",
   "navigation.groups",
@@ -1080,7 +1082,7 @@ function MountedPlugin({
     let live = true;
     const stopPushes = new Set<() => void>();
     const shown = shownSubscriptions(() => live);
-    const composer = slot === "composer.toolbar" ? composerControls() : null;
+    const composer = slot === "composer.toolbar" || slot === "composer.actions" ? composerControls() : null;
     const scopeFields = slot === "scope.fields" && fields ? fields.controls() : null;
     setError(null);
     const stopIntents = subscribeWorkbenchIntents(() => {

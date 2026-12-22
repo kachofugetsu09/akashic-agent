@@ -15,8 +15,10 @@ export type PluginUiSlotName =
   | "header.end"
   | "header.meta"
   | "composer.toolbar"
+  | "composer.actions"
   | "composer.status"
   | "composer.suggest"
+  | "conversation.stage"
   | "scope.fields"
   | "scope.badge"
   | "navigation.groups"
@@ -126,7 +128,11 @@ export interface PluginUiSlotFacts {
   "header.meta": { sessionId: string; meta: HeaderMetaControls };
   /** 输入框工具位；新会话还没有 sessionId。 */
   "composer.toolbar": { sessionId?: string; composer: ComposerControls };
+  /** 输入框尾部动作位（紧邻发送按钮左侧）；新会话还没有 sessionId。 */
+  "composer.actions": { sessionId?: string; composer: ComposerControls };
   "composer.status": { sessionId: string };
+  /** 对话内容区舞台覆盖位（仅覆盖消息展示容器，不动顶栏、侧栏、工作台与输入区）。 */
+  "conversation.stage": { sessionId?: string };
   /** 会话导航下的插件面板；没有会话时不挂载。 */
   "drawer.panel": { sessionId: string };
   /** 新建某个维度取值的表单里的附加设置；取值尚未产生。 */
