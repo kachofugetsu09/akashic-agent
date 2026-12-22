@@ -251,10 +251,11 @@ def _stage_deployment_targets(
         # 已安装目标版本可继续准备输入；第三种 cache 状态必须显式修复。
         target_code = _code_identity(code)
         if kind == "upgrade":
-            same_current = old_code == artifact and _provenance(old_code) == current_source
-            installed_target = current_code == target_code and _git("-C", str(artifact), "rev-parse", "HEAD") == commit
-            if not same_current and not installed_target:
-                raise SelectionConflictError(f"selection/cache 既不是原输入也不是本次目标: {plugin_id}")
+            _check_upgrade_artifact(
+                workspace=workspace, plugins_home=plugins_home, plugin_id=plugin_id,
+                old_code=old_code, artifact=artifact, current_code=current_code,
+                current_source=current_source, target_code=target_code, commit=commit,
+            )
         identity = load_static_plugin_manifest(code)
         if identity.name != name:
             raise ValueError(f"external target 静态身份不一致: {plugin_id}")
@@ -301,6 +302,29 @@ def _stage_deployment_targets(
                        "commit": commit, "code": code, "kind": kind, "upstream": target.get("upstream"), "inprocess_pins": target.get("inprocess_pins"), "needs": parse_needs(target.get("needs", []), plugin_id), "unmet": (None if target.get("unmet") is None else parse_needs(target["unmet"], plugin_id)),
                        "wheels": wheels, "bundle_sha256": bundle_digest})
     return result
+
+
+def _check_upgrade_artifact(
+    *, workspace: Path, plugins_home: Path, plugin_id: str, old_code: Path, artifact: Path,
+    current_code: str, current_source: dict[str, str] | None, target_code: str, commit: str,
+) -> None:
+    """Accept only the selected input, exact target, or a journal-owned installed intermediate."""
+
+    same_current = old_code == artifact and _provenance(old_code) == current_source
+    installed_target = current_code == target_code and _git(
+        "-C", str(artifact), "rev-parse", "HEAD",
+    ) == commit
+    if same_current or installed_target:
+        return
+    name, marketplace = plugin_id.rsplit("@", 1)
+    base = plugins_home / "cache" / marketplace / name
+    # A failed live activation can leave its committed install pointer ahead of
+    # selection.  The next explicit deployment is allowed to supersede it only
+    # when the durable journal proves that exact artifact was installed by us.
+    with ReloadJournal.inspect_existing(workspace) as journal:
+        if journal.owns_installed_artifact(plugin_id, base, artifact):
+            return
+    raise SelectionConflictError(f"selection/cache 既不是原输入也不是本次目标: {plugin_id}")
 
 
 # 本批每个目标的新状态：带进程内依赖的是它的解析结果，不带的（升级后去掉依赖、首装无依赖）是空映射——
