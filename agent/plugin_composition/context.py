@@ -111,6 +111,16 @@ class _Provider:
     revoking: bool = False
 
 
+type _ContributorReads = dict[ServiceKey[Any], tuple[Callable[[], tuple[Context, ...]], tuple[Context, ...]]]
+
+
+@dataclass(slots=True)
+class _ServiceOrigins:
+    contributors: tuple[Context, ...]
+    dynamic: _ContributorReads
+    origins: tuple[CallerIdentity, ...]
+
+
 @dataclass(slots=True)
 class _HealthEntry:
     owner: Fiber
@@ -282,6 +292,12 @@ class Context:
         caller._require_current()
         return caller
 
+    def _check_contributor(self, context: Context) -> None:
+        context._require_current()
+        fiber = context._fiber
+        if context._root is not self._root or self._root._fibers.get(fiber.fiber_id) is not fiber:
+            raise CompositionError("SERVICE_SCOPE_MISMATCH", "贡献 Context 不属于当前 Root")
+
     def service_origins(
         self, key: ServiceKey[Any], *, contributors: tuple[Context, ...] = (),
     ) -> tuple[CallerIdentity, ...]:
@@ -289,17 +305,32 @@ class Context:
         # 1. 服务必须属于真实调用者的许可；遍历只读取冻结的依赖。
         caller = self._caller_context()
         caller.require(key)
+        # Keep only the last explicit selection per caller/service, never arbitrary combinations.
+        contributors = tuple(contributors)
+        cache_key = (caller, key)
+        cached = self._root._service_origins.get(cache_key)
+        dynamic: _ContributorReads = {}
+        if cached is not None and cached.contributors == contributors:
+            for context in contributors:
+                self._check_contributor(context)
+            # Replay in graph order only up to the first change. Later branches may be gone.
+            for service, (read, previous) in cached.dynamic.items():
+                current = tuple(read())
+                dynamic[service] = (read, current)
+                if current != previous:
+                    break
+                for context in current:
+                    self._check_contributor(context)
+            else:
+                return cached.origins
+
         origins: dict[str, CallerIdentity] = {}
         contexts: set[int] = set()
         services: set[ServiceKey[Any]] = set()
         pending: list[Context] = []
 
         def include_context(context: Context) -> None:
-            context._require_current()
-            fiber = context._fiber
-            if (context._root is not self._root
-                or self._root._fibers.get(fiber.fiber_id) is not fiber):
-                raise CompositionError("SERVICE_SCOPE_MISMATCH", "贡献 Context 不属于当前 Root")
+            self._check_contributor(context)
             if id(context) in contexts:
                 return
             runtime = context.runtime
@@ -319,8 +350,12 @@ class Context:
             if provider.owner.runtime is None:
                 return
             include_context(provider.owner.context)
-            if provider.binding_contributors is not None:
-                for context in provider.binding_contributors():
+            read = provider.binding_contributors
+            if read is not None:
+                # Reuse the prefix read above so each callback runs once per lookup.
+                if service not in dynamic:
+                    dynamic[service] = (read, tuple(read()))
+                for context in dynamic[service][1]:
                     include_context(context)
 
         # 2. 动态贡献者仍由原 provider 声明，身份只取内核登记的 Context。
@@ -331,7 +366,9 @@ class Context:
             context = pending.pop()
             for dependency in context._fiber.dependencies:
                 include_service(dependency, context)
-        return tuple(origins[name] for name in sorted(origins))
+        result = tuple(origins[name] for name in sorted(origins))
+        self._root._service_origins[cache_key] = _ServiceOrigins(contributors, dynamic, result)
+        return result
 
     @asynccontextmanager
     async def open_service(self, key: ServiceKey[T]) -> AsyncGenerator[T]:
@@ -1358,6 +1395,7 @@ class Fiber:
         # Fiber 重载获得新能力；Root Context 保持稳定身份。
         if not self._is_root:
             self.context = Context(self.root, self)
+        self.root._service_origins.clear()
         self.dependency_store = providers
         self.error = None
         await asyncio.sleep(0)
@@ -1557,6 +1595,7 @@ class Fiber:
         # 6. 后取得的资源仍未关闭时，不提前释放它可能依赖的旧资源。
         for effect in reversed(tuple(self.effects)):
             await effect.aclose()
+        self.root._service_origins.clear()
         self.dependency_store = {}
         self._task_failures.clear()
         self._epoch = None
@@ -1606,6 +1645,7 @@ class CompositionRoot:
         self._next_fiber_id = 1
         self._next_provider_revision = 1
         self._composition_revision = 0
+        self._service_origins: dict[tuple[Context, ServiceKey[Any]], _ServiceOrigins] = {}
         self._fibers: dict[int, Fiber] = {}
         self._providers: dict[ServiceKey[Any], _Provider] = {}
         self._health_entries: dict[tuple[int, str], _HealthEntry] = {}
@@ -2604,6 +2644,7 @@ class CompositionRoot:
 
     def _bump_composition_revision(self) -> None:
         self._composition_revision += 1
+        self._service_origins.clear()
 
     @property
     def composition_revision(self) -> int:
