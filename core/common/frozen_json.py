@@ -135,6 +135,13 @@ def frozen_memo[T](value: object, key: str, compute: Callable[[], T]) -> T:
 
 def json_value(value: object) -> object:
     """把已校验的不可变 JSON 转回可序列化容器。"""
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict or t is _FrozenJson:
+        return {key: json_value(item) for key, item in cast(dict, value).items()}
+    if t is tuple or t is _FrozenJsonArray:
+        return [json_value(item) for item in cast(tuple, value)]
     if isinstance(value, Mapping):
         return {
             key: json_value(item)

@@ -4,6 +4,9 @@ import asyncio
 import random
 import logging
 import math
+import os
+import ssl
+from functools import lru_cache
 import re
 import time
 from datetime import timezone
@@ -14,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urljoin
 
+import certifi
 import httpx
 
 
@@ -68,6 +72,23 @@ def retry_after_time(value: str | None) -> float | None:
     if not math.isfinite(seconds) or seconds < 0:
         return None
     return time.time() + seconds
+
+
+@lru_cache(maxsize=1)
+def _bundle_context(bundle: str, stamp: tuple[int, ...]) -> ssl.SSLContext:
+    return httpx.create_ssl_context(trust_env=False)
+
+
+def default_ssl_context(*, trust_env: bool = True) -> ssl.SSLContext:
+    """Share the default CA bundle for HTTP/1.1 clients. Callers must not customize it."""
+    # Explicit CA locations and key logs can change between clients, even at the same path.
+    if os.environ.get("SSLKEYLOGFILE") or (
+        trust_env and (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"))
+    ):
+        return httpx.create_ssl_context(trust_env=trust_env)
+    bundle = certifi.where()
+    info = os.stat(bundle)
+    return _bundle_context(bundle, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
 
 
 class HttpClient:
@@ -328,7 +349,7 @@ class SharedHttpResources:
 
     def __post_init__(self) -> None:
         # 两个客户端的 TLS 信任配置相同，共用一次 CA 加载。
-        ssl_context = httpx.create_ssl_context()
+        ssl_context = default_ssl_context()
         external_client = httpx.AsyncClient(
             verify=ssl_context,
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
