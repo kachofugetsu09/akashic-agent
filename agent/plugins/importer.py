@@ -17,7 +17,8 @@ _HASH_PYC_FLAGS = (0b11).to_bytes(4, "little")
 _PYC_HEADER_SIZE = 16
 
 
-@lru_cache(maxsize=128)
+# 保留一轮官方扫描的约 600 份源码，并为重载留出空间。
+@lru_cache(maxsize=1024)
 def _compile_source(source: bytes, filename: str) -> CodeType:
     """只复用相同路径和源码的字节码；模块字典与执行副作用仍每次独立。"""
     source_hash = importlib.util.source_hash(source)
