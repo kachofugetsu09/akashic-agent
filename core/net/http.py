@@ -11,9 +11,10 @@ import re
 import time
 from datetime import timezone
 from email.utils import parsedate_to_datetime
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from types import coroutine
 from typing import Any, Literal
 from urllib.parse import urljoin
 
@@ -112,6 +113,30 @@ class HttpClient:
             await self._client.aclose()
 
 
+async def _next_line(lines: AsyncIterator[str]) -> str:
+    """将 anext 返回的可等待对象统一包装为支持 send 和 throw 的协程。"""
+    return await anext(lines)
+
+
+@coroutine
+def _resume_read(read: Coroutine[Any, Any, str], pending: Any) -> Generator[Any, Any, str]:
+    """把每次挂起交给当前任务处理，包括裸 yield。"""
+    try:
+        while True:
+            try:
+                value = yield pending
+            except GeneratorExit:
+                read.close()
+                raise
+            except BaseException as error:
+                # 把取消和 Future 异常传回原等待点。
+                pending = read.throw(error)
+            else:
+                pending = read.send(value)
+    except StopIteration as done:
+        return done.value
+
+
 class StreamProgress:
     """只累计等待上游的时间，由协议消费者确认有效进展。"""
 
@@ -130,11 +155,22 @@ class StreamProgress:
                 raise TimeoutError("stream progress timeout")
             started = loop.time()
             try:
-                async with asyncio.timeout(self._remaining):
-                    line = await anext(lines)
+                # 1. 缓冲行和同步结束无需定时器。
+                read = _next_line(lines)
+                try:
+                    pending = read.send(None)
+                except StopIteration as done:
+                    line = done.value
+                else:
+                    # 2. 期限从读取开始计算，在交给消费者之前结束。
+                    async with asyncio.timeout_at(started + self._remaining):
+                        line = await _resume_read(read, pending)
             except StopAsyncIteration:
                 return
             self._remaining -= loop.time() - started
+            # 同一轮事件循环中，就绪任务可能先于已到期的定时器执行。
+            if self._remaining <= 0:
+                raise TimeoutError("stream progress timeout")
             yield line
 
 
