@@ -9,9 +9,12 @@ from pathlib import Path
 import re
 import sys
 import tokenize
+import unicodedata
 
 from agent.plugins.static_manifest import PluginSourceCompileError
 
+# Bump when the rules or their prefilter change. Only clean results persist.
+DRAIN_SAFETY_RULE_VERSION = 1
 _SAFETY_PREFIX_RE = re.compile(r"^#\s*SAFETY\(drain\)(.*)$")
 _SAFETY_VALID_RE = re.compile(r"^#\s*SAFETY\(drain\):\s*(\S.*)$")
 _SKIP_DIRS = frozenset({"__pycache__", ".venv", "node_modules", ".git"})
@@ -105,18 +108,39 @@ def _collect_safety_comments(source: str, label: str) -> tuple[set[int], set[int
     return justified, comment_lines, errors
 
 
+def check_drain_safety_source(source: str, label: str, *, compiled: bool = False) -> tuple[str, ...]:
+    """Check drain rules. Only callers that verified these bytes may skip syntax checks."""
+    return _check_source(source, label, compiled, DRAIN_SAFETY_RULE_VERSION)
+
+
 @lru_cache(maxsize=512)
-def check_drain_safety_source(source: str, label: str) -> tuple[str, ...]:
-    """静态检查单个 Python 源码文件的排空锁安全，不导入模块。"""
+def _check_source(source: str, label: str, compiled: bool, rule_version: int) -> tuple[str, ...]:
+    """Share checks only within the same rule version and syntax contract."""
     normalized = source.lstrip("\ufeff")
+    # Python normalizes identifiers, including full-width spellings of entrypoint.
+    names = unicodedata.normalize("NFKC", normalized)
+    # DRAIN001 requires entrypoint. DRAIN002 requires one of these three anchors.
+    anchored = any(name in names for name in ("runtime_scope", "call_scope", "entrypoint"))
+    justified: set[int] = set()
+    comment_lines: set[int] = set()
+    errors: list[str] = []
     try:
-        justified, comment_lines, errors = _collect_safety_comments(normalized, label)
+        # DRAIN003 also applies to comments with no protected statement.
+        if "SAFETY(drain)" in normalized or re.search(r"\r(?!\n)", normalized):
+            justified, comment_lines, errors = _collect_safety_comments(normalized, label)
+        # An encoding cookie can make compile(bytes) see different text from ast.parse(str).
+        if not anchored and compiled and not re.search(r"coding[:=]", normalized):
+            return tuple(errors)
         tree = ast.parse(normalized, filename=label)
     except (SyntaxError, tokenize.TokenError, UnicodeError) as error:
         raise PluginSourceCompileError(f"插件源码无法编译: {label}") from error
-    lines = normalized.splitlines()
+    if not anchored:
+        return tuple(errors)
+    lines = normalized.splitlines() if justified else []
 
     def is_justified(*targets: int) -> bool:
+        if not justified:
+            return False
         for target in targets:
             cursor = target - 1
             while cursor >= 1:
