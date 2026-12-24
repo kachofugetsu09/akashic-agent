@@ -8,10 +8,11 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from collections.abc import Iterable
+from typing import cast
 
 from agent.plugins.importer import FreshSourceLoader
 from agent.plugins.manifest import plugins_root
@@ -75,25 +76,69 @@ def _write_digest_fact(source: bytes, digest: bytes) -> None:
             pass
 
 
-# 只对会影响类型身份的结构取摘要；注释、空白和 docstring 改动不要求重启进程。
+@dataclass(frozen=True, slots=True)
+class _ContractSource:
+    source: bytes
+    # 路径只用于解析诊断，相同内容可跨路径复用。
+    path: Path = field(compare=False)
+
+
+@lru_cache(maxsize=256)
+def _node_header(cls: type[ast.AST]) -> bytes:
+    # 节点类型和字段名均为标识符，按声明顺序记录字段。
+    return f"({cls.__name__}:{','.join(cls._fields)};".encode()
+
+
+def _structure_digest(tree: ast.Module) -> bytes:
+    """按字段顺序计算结构摘要，忽略位置和开头的文档字符串。"""
+    digest = hashlib.sha256()
+    update = digest.update
+
+    def visit(value: object) -> None:
+        if isinstance(value, ast.AST):
+            # 1. 只处理允许文档字符串的四种作用域。
+            if isinstance(value, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = value.body
+                if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str)):
+                    value.body = body[1:] or [ast.Pass()]
+            # 2. 节点与列表分别标记边界，以区分嵌套与空字段。
+            update(_node_header(type(value)))
+            for name in value._fields:
+                visit(getattr(value, name))
+            update(b")")
+        elif isinstance(value, list):
+            update(b"[")
+            for item in cast(list[object], value):
+                visit(item)
+            update(b"]")
+        else:
+            # repr 会转义空字符，并区分布尔、整数、浮点数和字符串。
+            update(b"=")
+            update(repr(value).encode())
+            update(b"\0")
+
+    visit(tree)
+    return digest.digest()
+
+
 def _contract_digest(path: Path) -> bytes:
-    source = path.read_bytes()
+    return _source_digest(_ContractSource(path.read_bytes(), path))
+
+
+@lru_cache(maxsize=128)
+def _source_digest(item: _ContractSource) -> bytes:
+    """只按完整源码字节复用摘要。"""
+    source = item.source
     cached = _read_digest_fact(source)
     if cached is not None:
         return cached
     try:
-        tree = ast.parse(source, filename=str(path))
+        tree = ast.parse(source, filename=str(item.path))
     except SyntaxError:
         # 语法错误留给该插件自己的导入失败，不在登记阶段拖垮其他插件。
         return hashlib.sha256(source).digest()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        body = node.body
-        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-                and isinstance(body[0].value.value, str):
-            node.body = body[1:] or [ast.Pass()]
-    digest = hashlib.sha256(ast.dump(tree).encode()).digest()
+    digest = _structure_digest(tree)
     _write_digest_fact(source, digest)
     return digest
 
