@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Literal, cast
 
 from agent.plugin_composition.config_input import load_config, config_bytes, CONFIG_INPUT
-from agent.plugins.drain_safety import check_drain_safety_source, PluginDrainSafetyError
+from agent.plugins import drain_safety
+from agent.plugins.drain_safety import PluginDrainSafetyError
 from agent.plugins.importer import (
+    bytecode_root,
     ensure_source_compiles,
-    record_source_compile,
-    source_compile_verified,
+    read_source_checks,
+    record_source_checks,
 )
 from agent.plugins.selection import PluginSelection
 from agent.plugins.manifest import (
@@ -85,24 +87,34 @@ def read_initial_config(plugin_dir: Path) -> tuple[dict[str, object], str] | Non
 
 # Check every Python source before publishing an installation pointer.
 def check_plugin_source(code_dir: Path, *, enforce_drain_safety: bool = False) -> None:
+    """Check syntax before drain safety, keeping diagnostics in source path order."""
+    root = bytecode_root()
     drain_violations: list[str] = []
     for source_path in sorted(code_dir.rglob("*.py")):
         if any(part in {"__pycache__", ".venv", "node_modules"} for part in source_path.parts):
             continue
         try:
             source_bytes = source_path.read_bytes()
-            # UTF-8 严格性保持不变；同一内容只在首次真正编译，之后以内容哈希
-            # 事实命中；未命中时经与导入共用的 PEP 552 缓存编译，同时温暖导入。
             source_text = source_bytes.decode("utf-8")
-            if not source_compile_verified(source_bytes):
+            # 1. Legacy b"1" proves compilation only. Bind clean results to this exact file content.
+            key = f"{hashlib.sha256(source_bytes).hexdigest()}.{sys.implementation.cache_tag}"
+            fact = root / "compile-facts" / f"{key}.json" if root is not None else None
+            cached = read_source_checks(fact)
+            clean = f'"drain-{drain_safety.DRAIN_SAFETY_RULE_VERSION}:{key}"'.encode()
+            if cached == clean:
+                continue
+            if cached != b"1":
                 ensure_source_compiles(source_bytes, str(source_path))
-                record_source_compile(source_bytes)
         except (SyntaxError, UnicodeError) as error:
             raise PluginSourceCompileError(
                 f"插件源码无法编译: {source_path}"
             ) from error
         rel = source_path.relative_to(code_dir).as_posix()
-        drain_violations.extend(check_drain_safety_source(source_text, rel))
+        # 2. Never reuse a violation across labels or turn an advisory warning into a pass.
+        errors = drain_safety.check_drain_safety_source(source_text, rel, compiled=True)
+        if fact is not None and (not errors or cached != b"1"):
+            record_source_checks(fact, b"1" if errors else clean)
+        drain_violations.extend(errors)
     if drain_violations:
         if enforce_drain_safety:
             raise PluginDrainSafetyError("插件排空安全检查未通过:\n" + "\n".join(drain_violations))

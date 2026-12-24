@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import importlib.abc
 import importlib.util
-import hashlib
 import marshal
 import os
 import sys
 from pathlib import Path
+from threading import get_ident
 from types import CodeType, ModuleType
 from functools import lru_cache
 
@@ -39,34 +39,33 @@ def ensure_source_compiles(source: bytes, filename: str) -> None:
     _compile_source(source, filename)
 
 
-# 编译校验事实按内容寻址：同一源码只需真正编译一次，命中只付一次哈希。
-def _compile_fact_path(source: bytes) -> Path | None:
-    tag = sys.implementation.cache_tag
-    if tag is None:
+def bytecode_root() -> Path | None:
+    """Resolve the host cache once per source scan."""
+    if sys.implementation.cache_tag is None:
         return None
     try:
-        root = Path(sys.pycache_prefix) if sys.pycache_prefix else plugins_root() / "bytecode"
+        return Path(sys.pycache_prefix) if sys.pycache_prefix else plugins_root() / "bytecode"
     except ValueError:
         return None
-    digest = hashlib.sha256(source).hexdigest()
-    return root / "compile-facts" / f"{digest}.{tag}.json"
 
 
-def source_compile_verified(source: bytes) -> bool:
-    """同一 Python 实现是否已编译通过这份源码；只读事实，不验证文件路径。"""
-    path = _compile_fact_path(source)
-    return path is not None and path.is_file()
+def read_source_checks(path: Path | None) -> bytes | None:
+    if path is None:
+        return None
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
-def record_source_compile(source: bytes) -> None:
-    """记录编译通过事实；只读安装目录或并发写失败时静默放弃，下次重新编译。"""
-    path = _compile_fact_path(source)
-    if path is None or sys.dont_write_bytecode:
+def record_source_checks(path: Path, result: bytes) -> None:
+    """Publish successful checks atomically. A cache write failure only costs a recheck."""
+    if sys.dont_write_bytecode:
         return
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{get_ident()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _ = temporary.write_bytes(b"1")
+        _ = temporary.write_bytes(result)
         os.replace(temporary, path)
     except OSError:
         try:
@@ -77,12 +76,9 @@ def record_source_compile(source: bytes) -> None:
 
 # 字节码属于宿主缓存，镜像源码绝对路径放在插件 home 下，不写入插件制品目录。
 def _cache_path(filename: str) -> Path | None:
+    root = bytecode_root()
     tag = sys.implementation.cache_tag
-    if tag is None:
-        return None
-    try:
-        root = Path(sys.pycache_prefix) if sys.pycache_prefix else plugins_root() / "bytecode"
-    except ValueError:
+    if root is None or tag is None:
         return None
     source = Path(filename).resolve(strict=False)
     # 与 CPython 相同，优化级别进入文件名；-O 与非 -O 的字节码不能互相复用。
