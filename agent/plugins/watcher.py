@@ -9,6 +9,7 @@ from agent.plugins.artifacts import ARTIFACTS_DIR
 from agent.plugins.fs_watch import InotifyTreeWatcher
 from agent.plugins.input_preparation import SOURCE_EXCLUDED_NAMES
 from agent.plugins.manager import PluginManager
+from core.common.file_io import run_file_io
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,15 @@ class PluginWatcher:
             self._debounce_handle.cancel()
         self._debounce_handle = loop.call_later(self._debounce_seconds, self._changed.set)
 
+    async def _refresh_targets(self) -> None:
+        """Release an unusable event source and continue with interval polling."""
+        assert self._events is not None
+        await self._events.refresh(self._manager.watch_targets)
+        if not self._events.active:
+            self._events.close()
+            self._events = None
+            logger.warning("[fallback] 插件监听失效或预算耗尽，改为轮询")
+
     async def run(self) -> None:
         """事件驱动监听插件文件状态，慢速兜底探测兜住事件缺口，变化后热重载。"""
 
@@ -63,29 +73,24 @@ class PluginWatcher:
         blocked_revision: dict[str, str] | None = None
         pending_ids: frozenset[str] = frozenset()
         full_pending = False
-        if self._fs_events:
-            # 已安装版本按内容寻址、装好即不变；换版只新增目录并改 pointer，
-            # 不下钻历史版本，生产上万个目录的监听不再撑满预算、阻塞事件循环。
-            events = InotifyTreeWatcher(
-                self._on_fs_event,
-                exclude=lambda name: name in SOURCE_EXCLUDED_NAMES,
-                shallow=lambda name: name == ARTIFACTS_DIR,
-            )
-            # 平台不支持或监听预算耗尽时回退到纯轮询。
-            self._events = events if events.start() else None
-            if self._events is None:
-                logger.warning("[fallback] 插件监听: inotify 不可用或监听预算耗尽，改为轮询")
-            if self._events is not None:
-                # 首次扫描前先用源码树目标武装事件来源；配置文件目标在扫描后补齐。
-                trees, files = self._manager.watch_targets()
-                self._events.set_targets(trees, files)
         self._run_started = True
-        # 首个扫描不等兜底间隔：无基线时立即建立基线，有基线时立即验证一次指纹。
-        self._changed.set()
         try:
-            # 1. 启动前已停止时，不再触碰 manager
             if not self._running:
                 return
+            if self._fs_events:
+                # Watch source roots before scanning, then add discovered config files.
+                events = InotifyTreeWatcher(
+                    self._on_fs_event,
+                    exclude=lambda name: name in SOURCE_EXCLUDED_NAMES,
+                    shallow=lambda name: name == ARTIFACTS_DIR,
+                )
+                if events.start():
+                    self._events = events
+                    await self._refresh_targets()
+                else:
+                    events.close()
+                    logger.warning("[fallback] 插件监听: inotify 不可用，改为轮询")
+            self._changed.set()
             while self._running:
                 if not self._accepting():
                     await asyncio.sleep(self._interval_seconds)
@@ -109,18 +114,18 @@ class PluginWatcher:
                 self._manual_scan_pending = False
                 # 3. 读取最新状态；单次文件竞争交给下一轮恢复
                 try:
-                    current_revision = await asyncio.to_thread(
-                        self._manager.watch_revision
-                    )
+                    current_revision = await run_file_io(self._manager.watch_revision)
                 except (OSError, ValueError, RuntimeError):
                     self._forced = self._forced or forced or manual_scan
                     self._manual_scan_pending = self._manual_scan_pending or manual_scan
                     logger.exception("插件热重载状态扫描失败")
                     continue
+                if not self._running:
+                    break
                 if self._events is not None:
-                    # 扫描后刷新监听目标：安装/卸载改变根集合与 data_dir 配置。
-                    trees, files = self._manager.watch_targets()
-                    self._events.set_targets(trees, files)
+                    await self._refresh_targets()
+                    if not self._running:
+                        break
                 # 启动只记下磁盘基线，不把关机期间留下的候选重新当成更新。
                 # 明确的手动唤醒仍可请求处理当前输入。
                 if revision is None:

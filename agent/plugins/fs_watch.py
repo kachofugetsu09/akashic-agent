@@ -14,6 +14,8 @@ import struct
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from core.common.file_io import run_file_io
+
 _IN_MODIFY = 0x00000002
 _IN_ATTRIB = 0x00000004
 _IN_MOVED_FROM = 0x00000040
@@ -72,6 +74,9 @@ class InotifyTreeWatcher:
         self._files: tuple[Path, ...] = ()
         self._missing_trees: set[Path] = set()
         self._saturated = False
+        self._dirty = False
+        self._updating = False
+        self._closing = False
 
     @property
     def active(self) -> bool:
@@ -100,6 +105,28 @@ class InotifyTreeWatcher:
         self._rebuild()
         return not self._saturated
 
+    async def refresh(
+        self, targets: Callable[[], tuple[tuple[Path, ...], tuple[Path, ...]]],
+    ) -> None:
+        """Give the worker exclusive access while the kernel queues events."""
+        assert self._fd is not None and not self._updating
+        loop = asyncio.get_running_loop()
+        _ = loop.remove_reader(self._fd)
+        self._updating = True
+        invalidated = self._dirty
+        try:
+            # Cancellation must wait for the last syscall before we can close the fd.
+            await run_file_io(lambda: self.set_targets(*targets()))
+        finally:
+            self._updating = False
+            if self._closing:
+                self.close()
+            else:
+                loop.add_reader(self._fd, self._drain)
+        if invalidated and self.active:
+            # A new subtree could change between the scan and installing its watches.
+            self._on_change()
+
     def set_targets(
         self,
         trees: Iterable[Path],
@@ -109,7 +136,7 @@ class InotifyTreeWatcher:
         trees = tuple(trees)
         files = tuple(files)
         # 上次缺失的根现已出现时必须重建，把父目录扁平监听升级为递归树。
-        if trees == self._trees and not any(os.path.isdir(root) for root in self._missing_trees):
+        if not self._dirty and trees == self._trees and not any(os.path.isdir(root) for root in self._missing_trees):
             if files == self._files:
                 return
             # 只换文件目标（开机扫描后补齐配置文件）时不重走整棵树。
@@ -125,7 +152,11 @@ class InotifyTreeWatcher:
     def close(self) -> None:
         if self._fd is None:
             return
+        if self._updating:
+            self._closing = True
+            return
         _ = asyncio.get_running_loop().remove_reader(self._fd)
+        self._closing = False
         os.close(self._fd)
         self._fd = None
         self._tree_dirs = {}
@@ -141,7 +172,8 @@ class InotifyTreeWatcher:
         self._flat_dirs = {}
         self._file_dirs = {}
         self._covered = set()
-        self._missing_trees: set[Path] = set()
+        self._missing_trees.clear()
+        self._dirty = False
         self._saturated = False
         for root in self._trees:
             if self._saturated:
@@ -167,6 +199,9 @@ class InotifyTreeWatcher:
     def _add_files(self) -> None:
         file_targets: dict[str, set[str]] = {}
         for target in self._files:
+            # A disabled or newly installed plugin may not have a data directory yet.
+            while target.parent != target and not target.parent.is_dir():
+                target = target.parent
             parent = os.path.dirname(target) or os.sep
             file_targets.setdefault(parent, set()).add(os.path.basename(target))
         for parent, names in file_targets.items():
@@ -239,10 +274,11 @@ class InotifyTreeWatcher:
     def _drain(self) -> None:
         assert self._fd is not None
         try:
-            data = os.read(self._fd, 65536)
+            data = os.read(self._fd, 8192)
         except BlockingIOError:
             return
         except OSError:
+            self._saturated = True
             self._on_change()
             return
         changed = False
@@ -253,36 +289,28 @@ class InotifyTreeWatcher:
             name = os.fsdecode(data[offset : offset + name_len].rstrip(b"\0"))
             offset += name_len
             if mask & _IN_Q_OVERFLOW:
-                changed = True
+                self._dirty = changed = True
                 continue
-            if mask & _IN_IGNORED:
-                directory = self._tree_dirs.pop(wd, None)
-                if directory is not None:
-                    self._covered.discard(directory)
-                directory = self._flat_dirs.pop(wd, None)
-                if directory is not None:
-                    self._covered.discard(directory)
-                file_entry = self._file_dirs.pop(wd, None)
-                if file_entry is not None:
-                    self._covered.discard(file_entry[0])
-                changed = True
+            # Ignore IN_IGNORED left by our own removal of an obsolete watch.
+            if wd not in self._tree_dirs and wd not in self._flat_dirs and wd not in self._file_dirs:
+                continue
+            if mask & (_IN_IGNORED | _IN_DELETE_SELF | _IN_MOVE_SELF):
+                self._dirty = changed = True
                 continue
             if wd in self._file_dirs:
                 if name in self._file_dirs[wd][1]:
+                    if mask & _IN_ISDIR:
+                        self._dirty = True
                     changed = True
                 continue
             if wd in self._flat_dirs:
                 changed = True
                 continue
-            directory = self._tree_dirs.get(wd)
-            if directory is None:
-                continue
             if self._exclude(name):
                 continue
-            if mask & (_IN_CREATE | _IN_MOVED_TO) and mask & _IN_ISDIR:
-                # 新建与移入的目录都要递归纳入监听，否则目录内部后续修改静默丢失
-                # （评审 #1119）。
-                self._add_tree(Path(directory) / name)
+            if mask & _IN_ISDIR and mask & (_IN_CREATE | _IN_DELETE | _IN_MOVED_TO | _IN_MOVED_FROM):
+                # Directory names and their watch descriptors may no longer agree.
+                self._dirty = True
             changed = True
         if changed:
             self._on_change()
