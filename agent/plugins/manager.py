@@ -375,10 +375,10 @@ class PluginManager:
     def watch_revision(self) -> dict[str, str]:
         """分别记录每个输入的磁盘变化，不把一次选择变更扩成全量更新。"""
         manifest = plugin_choices(self._workspace, self._distribution.root)
-        probe = self._watch_probe(manifest)
-        if probe is not None and probe == self._watch_fingerprint:
+        if self._watch_fingerprint is not None and self._watch_probe(manifest) == self._watch_fingerprint:
             return dict(self._watch_result)
         revisions: dict[str, bytes] = {}
+        computed: dict[str, bytes] = {}
         root_map: dict[str, str] = {}
         mods, failures = self._discover_modules(
             record_source_failures=False,
@@ -386,7 +386,9 @@ class PluginManager:
         for failure in failures:
             identity = failure.plugin_id or f"source:{failure.source_type}:{failure.source_root}"
             revisions[identity] = _source_metadata_revision(failure.source_root)
-            root_map[str(failure.source_root.resolve(strict=False))] = ""
+            root = str(failure.source_root.resolve(strict=False))
+            computed[root] = revisions[identity]
+            root_map[root] = ""
         for mod in mods:
             plugin_id = _resolve_plugin_id(mod)
             plugin_dir = Path(mod["plugin_root"])
@@ -399,7 +401,9 @@ class PluginManager:
                 _source_metadata_revision(plugin_dir)
                 + _path_metadata(data_dir / CONFIG_INPUT)
             )
-            root_map[str(plugin_dir.resolve(strict=False))] = str(data_dir)
+            root = str(plugin_dir.resolve(strict=False))
+            computed[root] = revisions[plugin_id]
+            root_map[root] = str(data_dir)
         result = {
             plugin_id: hashlib.sha256(
                 revisions.get(plugin_id, b"source:missing")
@@ -411,9 +415,13 @@ class PluginManager:
         # 把它们记为无数据目录，后续探测才能稳定命中指纹。
         # 这类源的启用变化经 manifest 与禁用集合指纹覆盖，不依赖 data_dir。
         for root in self._watch_roots():
-            root_map.setdefault(root, "")
+            if root not in computed:
+                root_map[root] = ""
+                computed[root] = _source_metadata_revision(Path(root))
+        # Use the same source and config bytes for the result and its cache key.
+        fingerprint = self._watch_probe(manifest, computed)
         self._watch_root_map = root_map
-        self._watch_fingerprint = self._watch_probe(manifest)
+        self._watch_fingerprint = fingerprint
         self._watch_result = result
         return result
 
@@ -435,7 +443,11 @@ class PluginManager:
                 roots.add(str(plugin_root.resolve(strict=False)))
         return roots
 
-    def _watch_probe(self, manifest: Mapping[str, object]) -> bytes:
+    def _watch_probe(
+        self,
+        manifest: Mapping[str, object],
+        computed: Mapping[str, bytes] | None = None,
+    ) -> bytes:
         """枚举源码根并按元数据指纹判定是否必须重做完整发现。
 
         指纹与结果摘要使用同一套检测输入（目录枚举 + 逐文件元数据 +
@@ -446,8 +458,11 @@ class PluginManager:
         digest.update(
             repr(sorted(str(path) for path in self._distribution.ignored_installed_roots)).encode()
         )
-        for root in sorted(self._watch_roots()):
+        for root in sorted(self._watch_roots() if computed is None else computed):
             digest.update(root.encode())
+            if computed is not None:
+                digest.update(computed[root])
+                continue
             digest.update(_source_metadata_revision(Path(root)))
             data_dir = self._watch_root_map.get(root, "")
             if data_dir:
