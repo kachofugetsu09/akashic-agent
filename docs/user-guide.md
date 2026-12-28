@@ -38,6 +38,8 @@ akashic-release pkg upgrade calendar           # 只升级一个
 
 每个包只从它原来的来源升级，不会换到别的来源。某个私有源连不上时，只有它自己的包报错，其余照常升级。
 
+在线批量升级按来源索引里的依赖顺序处理本次选中的包。公共合同变化时，提供方及依赖它的新版本会显示 `restart-required`，当前版本继续运行，下次启动才切换。若提示镜像准备失败，修复后重新运行 `pkg upgrade <包名>`。磁盘热加载可手动重扫同一版本。
+
 ### 私有源
 
 和 [akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins) 同样结构的仓库都可以当插件来源，可以登记多个，类似 pacman 的仓库。

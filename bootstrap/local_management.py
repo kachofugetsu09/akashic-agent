@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from agent.plugin_composition import CompositionRoot, Context, PluginRuntime
 from agent.plugin_composition.plugin_updates import PLUGIN_UPDATES
+from agent.plugins.prerequisites import CONTROLLER_TIMEOUT_S
 from agent.restart import RESTART_GATE
 from core.common.unix_socket import prepare_unix_socket, socket_alias_path
 
@@ -138,7 +139,9 @@ async def mount(root: CompositionRoot, workspace: Path) -> None:
 
 def request(workspace: Path, *args: str) -> dict[str, object]:
     with socket.socket(socket.AF_UNIX) as stream:
-        stream.settimeout(300)
+        # 启用与在线安装可能先在管理操作之外等待 Controller 准备镜像。
+        preparing = args[:1] == ("plugin-install",) or args[:1] == ("plugin-set-enabled",) and args[-1] == "on"
+        stream.settimeout(300 + CONTROLLER_TIMEOUT_S if preparing else 300)
         stream.connect(str(_endpoint(workspace)))
         _check_peer(stream)
         stream.sendall(json.dumps(args).encode() + b"\n")
