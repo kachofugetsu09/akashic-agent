@@ -20,6 +20,22 @@ from scripts.akashic_release.model import ReleasePaths
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_installed_pins_reads_complete_metadata_headers(tmp_path: Path) -> None:
+    runtime = tmp_path / "runtime"
+    site = runtime / "plugin-python-environments/env/.inprocess/.venv/lib/python3.14/site-packages"
+    metadata = site / "protobuf-6.33.6.dist-info/METADATA"
+    metadata.parent.mkdir(parents=True)
+    record = {"plugin_id": "demo@local", "source_type": "installed", "python_environments": {"inprocess/": "env"}}
+    (runtime / "plugin-stable.json").write_text(json.dumps({"inputs": {"demo": record}}), encoding="utf-8")
+    headers = "Metadata-Version: 2.4\nName: protobuf\n" + "Classifier: Example\n" * 12
+    metadata.write_text(headers + "Version: 6.33.6\n\nVersion: 0\n", encoding="utf-8")
+    assert extra.installed_pins(tmp_path) == {"protobuf": ("6.33.6", "demo@local")}
+    metadata.write_text(headers + "\nVersion: 0\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="demo@local.*protobuf.*Version"):
+        extra.installed_pins(tmp_path)
+    assert extra.installed_pins(tmp_path, frozenset({"demo"})) == {}
+
+
 def _index(
     names: tuple[str, ...] = ("alpha", "beta", "gone", "gamma"),
     note: str = "",
