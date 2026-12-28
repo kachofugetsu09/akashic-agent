@@ -52,6 +52,20 @@ from agent.plugins.static_manifest import (
 
 
 @dataclass(frozen=True)
+class InstallImages:
+    revision: str
+    images: tuple[str, ...]
+    pointers: ArtifactPointers | None
+    enabled: bool | None
+
+
+class ImagesRequired(Exception):
+    def __init__(self, plan: InstallImages):
+        super().__init__("安装前须准备镜像")
+        self.plan = plan
+
+
+@dataclass(frozen=True)
 class PluginInstallResult:
     plugin_name: str
     plugin_version: str
@@ -151,6 +165,8 @@ def install_git_plugin(
     reserved_ids: frozenset[str] = frozenset(),
     takeover: frozenset[str] = frozenset(),
     reject_pending_migrations: bool = False,
+    prepare_images: bool = False,
+    ready: InstallImages | None = None,
     dependency_batch: DependencyBatch | None = None,
 ) -> PluginInstallResult:
     home = (plugins_home or plugins_root()).resolve(strict=False)
@@ -218,6 +234,15 @@ def install_git_plugin(
             source=source,
             plugins_home=home,
         )
+        previous_enabled = choices.get(f"{plugin_name}@{marketplace}")
+        if prepare_images and (static_manifest.images or ready is not None):
+            # 首轮只读。锁外拉取后重进同一提交，期间的升级、卸载或停用都不能被迟到结果覆盖。
+            plan = InstallImages(source_revision, static_manifest.images,
+                                 read_pointers(cache_root / plugin_name), previous_enabled)
+            if ready is None:
+                raise ImagesRequired(plan)
+            if plan != ready:
+                raise RuntimeError("镜像准备期间插件已变化，请重新安装")
         # 部署清单的显式接管由发布器统一改写归属；普通安装在写 cache 前撤下同身份的孤立历史条目。
         if f"{plugin_name}@{marketplace}" not in takeover:
             _ = release_orphaned_adoption(workspace, home, f"{plugin_name}@{marketplace}")
@@ -228,7 +253,6 @@ def install_git_plugin(
             static_manifest.version,
             "插件 version",
         )
-        previous_enabled = choices.get(f"{plugin_name}@{marketplace}")
         activation = _activate_plugin_version(
             plugin_name=plugin_name,
             plugin_version=plugin_version,
@@ -621,6 +645,8 @@ def _activate_plugin_version(
             existing_revision = _run_git(["rev-parse", "HEAD"], cwd=target_root)
             if existing_revision != source_revision:
                 raise RuntimeError(f"插件 artifact 身份冲突: {target_root}")
+            if load_static_plugin_manifest(target_root).images != static_manifest.images:
+                raise RuntimeError(f"插件 artifact 镜像声明已变化: {target_root}")
             environment_ref = staging_root / ENVIRONMENT_FILE
             previous_ref = target_root / ENVIRONMENT_FILE
             if environment_ref.exists() and (

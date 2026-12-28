@@ -408,6 +408,18 @@ def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
     ]
     if len(upgrade_shas) > 1:
         _ = prefetch_git_commits(ctx.repo, upgrade_shas, plugins_home=plugins_root())
+    # 只排序本轮目标，不像 install 那样补装依赖。合同提供方须先让 Core 观察到变更。
+    needs: dict[str, set[str]] = {}
+    if ctx.online and len(upgrade_shas) > 1:
+        try:
+            index = load_index(ctx.repo, plugins_root())
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"读不到包组信息，按原顺序升级: {error}", file=sys.stderr)
+        else:
+            known = [name for name in targets if name in index.packages]
+            needs = {name: set(closure(index, [name])) - {name} for name in known}
+            targets = [name for name in closure(index, known) if name in needs] + [
+                name for name in targets if name not in needs]
     outcomes: list[Outcome] = []
     absorbed = absorbed_plugin_ids()
     for name in targets:
@@ -424,6 +436,11 @@ def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
         elif name not in heads:
             outcomes.append(Outcome(name, "failed", "上游已移除 release 分支"))
         elif heads[name] != package.head or package.repair:
+            # restart-required 已固定新输入，消费者照常提交给下次启动。失败或仍在安装的依赖则不能越过。
+            if blocked := [item.name for item in outcomes
+                           if item.result in {"failed", "in-progress", "needs-switch"} and item.name in needs.get(name, set())]:
+                outcomes.append(Outcome(name, "failed", f"依赖 {', '.join(blocked)} 未就绪，未升级"))
+                continue
             # 提交没变但依赖环境需要重建（旧 Core 装的、Python 小版本变了等）：同一提交重装，建出环境。
             outcomes.append(install_one(ctx, state, package.plugin_id, heads[name], upgrade=True))
         elif package.resource_repair and package.artifact is not None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import cast
 
 from agent.plugins._operation import OperationBusyError
 from agent.plugins.artifacts import ARTIFACTS_DIR
@@ -72,6 +73,9 @@ class PluginWatcher:
         failed_attempts = 0
         blocked_revision: dict[str, str] | None = None
         pending_ids: frozenset[str] = frozenset()
+        pulls: dict[str, tuple[tuple[str, ...], asyncio.Task[None]]] = {}
+        failures: dict[str, int] = {}
+        ready: set[str] = set()
         full_pending = False
         self._run_started = True
         try:
@@ -97,7 +101,7 @@ class PluginWatcher:
                     continue
                 # 2. 事件来源存活时只留慢速兜底；事件唤醒或兜底超时都走同一扫描。
                 events_live = self._events is not None and self._events.active
-                timeout = self._interval_seconds if not events_live else self._backstop_seconds
+                timeout = self._interval_seconds if not events_live or pending_ids else self._backstop_seconds
                 try:
                     _ = await asyncio.wait_for(
                         self._changed.wait(),
@@ -140,12 +144,28 @@ class PluginWatcher:
                     failed_revision = None
                     failed_attempts = 0
                     blocked_revision = None
+                # 镜像任务独立唤醒对应插件。等待不占用扫描循环，也不消耗整批 revision 的失败次数。
+                for plugin_id, (images, task) in tuple(pulls.items()):
+                    if not task.done():
+                        continue
+                    del pulls[plugin_id]
+                    if task.cancelled():
+                        continue
+                    if task.exception() is None:
+                        ready.update(images)
+                        failures.pop(plugin_id, None)
+                    else:
+                        failures[plugin_id] = failures.get(plugin_id, 0) + 1
+                        if failures[plugin_id] >= _MAX_RECONCILE_ATTEMPTS:
+                            logger.error("插件 %s 镜像准备失败，保留旧版本；修复后可手动重扫", plugin_id)
+                            continue
+                    pending_ids |= {plugin_id}
                 changed = bool(pending_ids) or forced or current_revision != revision
                 changed_ids = frozenset(
                     plugin_id for plugin_id in current_revision.keys() | revision.keys()
                     if current_revision.get(plugin_id) != revision.get(plugin_id)
                 ) | pending_ids
-                if blocked_revision == current_revision and not manual_scan:
+                if blocked_revision == current_revision and not manual_scan and not pending_ids:
                     changed = False
                 if not changed and not self._notification_pending:
                     continue
@@ -158,13 +178,14 @@ class PluginWatcher:
                         blocked_revision = None
                     try:
                         results = await self._manager.reconcile_observed(
-                            plugin_ids=None if full_pending else changed_ids,
+                            plugin_ids=None if full_pending else changed_ids, ready=frozenset(ready),
                         )
                     except OperationBusyError:
                         pending_ids = changed_ids
                         self._forced = True
                         continue
                     except Exception:
+                        ready.clear()
                         failed_attempts += 1
                         pending_ids = changed_ids
                         logger.exception("插件热重载失败")
@@ -181,6 +202,17 @@ class PluginWatcher:
                             self._forced = True
                         continue
                     else:
+                        ready.clear()
+                        for result in results:
+                            if result.get("publication_state") != "images_pending":
+                                continue
+                            identity = str(result["plugin_id"])
+                            if manual_scan or current_revision.get(identity) != revision.get(identity):
+                                failures.pop(identity, None)
+                            images = cast(tuple[str, ...], result["images"])
+                            pull = self._manager.prepare_images(images)
+                            pulls[identity] = (images, pull)
+                            pull.add_done_callback(lambda _: self._changed.set())
                         # 安装器原子替换目录时，单次 discover 可能只看到短暂缺口。
                         # 禁用结果先确认一次，只向移动端发布稳定后的最终目录。
                         needs_confirmation = any(
@@ -200,7 +232,7 @@ class PluginWatcher:
                             pending_ids = deferred
                             full_pending = False
                         revision = current_revision
-                        if not deferred or any(r.get("publication_state") != "draining" for r in results):
+                        if not results or any(r.get("publication_state") not in {"draining", "images_pending"} for r in results):
                             self._notification_pending = self._after_reconcile is not None
                         failed_revision = None
                         failed_attempts = 0

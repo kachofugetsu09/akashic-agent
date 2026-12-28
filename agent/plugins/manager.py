@@ -56,7 +56,9 @@ from agent.plugins._operation import (
 from agent.plugin_composition.config_input import decode_config, encode_config
 from agent.plugins.bundles import absorbed_plugin_ids
 from agent.plugins.channel_credentials import CoreProviderClientFactory
-from agent.plugins.prerequisites import check_before_enable, ensure_images, installed_head, load_disabled, parse_needs, unmet
+from agent.plugins.prerequisites import (
+    CONTROLLER_TIMEOUT_S, ImagePullBusy, check_before_enable, ensure_images, installed_head, load_disabled, parse_needs, unmet,
+)
 from agent.plugins.composable import ComposablePlugin
 from agent.plugins.generation import PluginGeneration
 from agent.plugins.host import (
@@ -79,6 +81,8 @@ from agent.plugins.input_preparation import (
 from agent.plugins.install import (
     _split_installed_plugin_id,
     finalize_uninstall_plugin,
+    ImagesRequired,
+    InstallImages,
     install_git_plugin,
 )
 from agent.plugins.manifest import (
@@ -191,6 +195,8 @@ class PluginManager:
         # 按到达顺序排队进入操作；持有者在 _start_operation 返回前释放，不跨操作执行期持有。
         self._admission = asyncio.Lock()
         self._stopping = False
+        self._image_lock = asyncio.Lock()
+        self._pulls: dict[tuple[str, ...], asyncio.Task[None]] = {}
         self._draining_generations: dict[str, list[PluginGeneration]] = {}
         # 旧代排空超出操作期限时的后台续接：等旧调用结束后关闭旧代并启动已选新代。
         self._handoffs: dict[str, asyncio.Task[None]] = {}
@@ -1259,19 +1265,66 @@ class PluginManager:
             _ = self._draining_generations.pop(generation.plugin_id, None)
 
 
+    def prepare_images(self, images: tuple[str, ...]) -> asyncio.Task[None]:
+        """同一清单共享在途任务；Controller 只允许一次拉取。完成后不缓存宿主状态。"""
+        if self._stopping:
+            raise RuntimeError("插件管理已停止")
+        if images in self._pulls:
+            return self._pulls[images]
+
+        async def prepare() -> None:
+            deadline = asyncio.get_running_loop().time() + CONTROLLER_TIMEOUT_S
+            async with self._image_lock:
+                while True:
+                    try:
+                        _ = await run_file_io(lambda: ensure_images(images))
+                        return
+                    except ImagePullBusy:
+                        if asyncio.get_running_loop().time() >= deadline:
+                            raise
+                        await asyncio.sleep(1)
+
+        def finished(task: asyncio.Task[None]) -> None:
+            del self._pulls[images]
+            if not task.cancelled() and (error := task.exception()) is not None:
+                logger.error("插件镜像准备失败: %s", error)
+
+        task = asyncio.create_task(prepare(), name="plugin-images", context=TaskContext())
+        self._pulls[images] = task
+        task.add_done_callback(finished)
+        return task
+
     async def reconcile_changed(
         self, *, plugin_ids: frozenset[str] | None = None,
     ) -> list[dict[str, object]]:
         """应用指定的变化输入；显式全量请求仍检查当前已选来源。"""
-        return await self._run_operation(lambda: self._reconcile_changed(plugin_ids), label="重新加载插件")
+        results = await self._run_operation(lambda: self._reconcile_changed(plugin_ids), label="重新加载插件")
+        complete: list[dict[str, object]] = []
+        for item in results:
+            if item["publication_state"] != "images_pending":
+                complete.append(item)
+                continue
+            images = cast(tuple[str, ...], item["images"])
+            try:
+                await asyncio.shield(self.prepare_images(images))
+            except Exception as error:
+                complete.append({**item, "publication_state": "images_failed", "error": str(error)})
+                continue
+            target = frozenset({str(item["plugin_id"])})
+            complete.extend(await self._run_operation(
+                lambda: self._reconcile_changed(target, ready=frozenset(images)), label="重新加载插件",
+            ))
+        return complete
 
 
-    async def reconcile_observed(self, plugin_ids: frozenset[str] | None) -> list[dict[str, object]]:
+    async def reconcile_observed(
+        self, plugin_ids: frozenset[str] | None, *, ready: frozenset[str] = frozenset(),
+    ) -> list[dict[str, object]]:
         """磁盘观察不是管理命令：让出操作槽，只推迟排空闭包中的输入。"""
         if self._admission.locked() or (self._operation is not None and not self._operation.task.done()):
             raise OperationBusyError("插件操作进行中，稍后重扫")
         return await self._run_operation(
-            lambda: self._reconcile_changed(plugin_ids, defer_blocked=True), label="重新加载插件",
+            lambda: self._reconcile_changed(plugin_ids, defer_blocked=True, ready=ready), label="重新加载插件",
         )
 
     def read_config_input(self, plugin_id: str) -> dict[str, object]:
@@ -1295,7 +1348,7 @@ class PluginManager:
                 if (replay := self._config_replay(plugin_id, request_id, expected_input, revision)) is not None:
                     return replay
                 generation = self._active_generations[plugin_id]
-                if generation.input_ref != expected_input:
+                if generation.input_ref != expected_input or not self._selection_contains(self._selection.read(), expected_input):
                     raise ValueError("配置已更新，请刷新后重试")
                 for ref in config_refs(config):
                     path = _credential_path(generation.data_dir, ref)
@@ -1427,18 +1480,24 @@ class PluginManager:
             pass
         else:
             raise RuntimeError("已有插件更新请求只能查询，不能重跑安装")
-        accepted: asyncio.Future[UpdateStatus] = asyncio.get_running_loop().create_future()
         label = f"安装插件（{marketplace}，{ref_name[:12] or source}）"
-        async with self._admitted(label):
-            self._start_operation(
-                lambda: self._install_public(
-                    source=source, marketplace=marketplace, ref_name=ref_name,
-                    sparse_paths=sparse_paths, update_id=update_id, accepted=accepted,
-                ),
-                label=label, background=True, update_id=update_id, accepted=accepted,
-            )
-        # 调用方取消只结束等待；宿主任务继续负责安装与排空。
-        return await asyncio.shield(accepted)
+        ready: InstallImages | None = None
+        while True:
+            accepted: asyncio.Future[UpdateStatus] = asyncio.get_running_loop().create_future()
+            async with self._admitted(label):
+                self._start_operation(
+                    lambda: self._install_public(
+                        source=source, marketplace=marketplace, ref_name=ref_name,
+                        sparse_paths=sparse_paths, update_id=update_id, accepted=accepted, ready=ready,
+                    ),
+                    label=label, background=True, update_id=update_id, accepted=accepted,
+                )
+            try:
+                return await asyncio.shield(accepted)
+            except ImagesRequired as request:
+                ready = request.plan
+                ref_name = ready.revision
+                await asyncio.shield(self.prepare_images(ready.images))
 
     async def uninstall(self, plugin_id: str) -> dict[str, object]:
         """Return after selection removal; one Manager task owns physical cleanup."""
@@ -1504,8 +1563,8 @@ class PluginManager:
     async def _install_public(
         self, *, source: str, marketplace: str, ref_name: str,
         sparse_paths: list[str], update_id: str,
-        accepted: asyncio.Future[UpdateStatus],
-    ) -> UpdateStatus:
+        accepted: asyncio.Future[UpdateStatus], ready: InstallImages | None,
+    ) -> UpdateStatus | None:
         """Run install, input binding, selection CAS, and same-Root activation."""
         installation_started = False
         try:
@@ -1531,7 +1590,7 @@ class PluginManager:
                     update_id=update_id,
                     reserved_ids=frozenset(f"{item.plugin_name}@{item.marketplace}"
                                            for item in self._distribution.sources),
-                    reject_pending_migrations=True,
+                    reject_pending_migrations=True, prepare_images=True, ready=ready,
                 )
             )
             if install_cancelled:
@@ -1555,7 +1614,7 @@ class PluginManager:
             self._reload_journal.set_input_ref(result.update_id, generation.input_ref)
             expected_ref = self._selection.read()
             previous = self._active_generations.get(generation.plugin_id)
-            changed = self._restart_required(ResolvedPluginSource(
+            changed = await self._restart_required(ResolvedPluginSource(
                 generation.code_dir, generation.source_type, plugin_name=result.plugin_name,
             ))
             if changed:
@@ -1574,6 +1633,11 @@ class PluginManager:
                 update_id=result.update_id, accepted=accepted,
             )
             return self.read_update(result.update_id)
+        except ImagesRequired as request:
+            # 尚未发布或登记更新，让出操作槽，准备成功后重新准入。
+            if not accepted.done():
+                accepted.set_exception(request)
+            return None
         except BaseException as error:
             if installation_started:
                 try:
@@ -1698,6 +1762,7 @@ class PluginManager:
 
     async def _reconcile_changed(
         self, plugin_ids: frozenset[str] | None = None, *, defer_blocked: bool = False,
+        ready: frozenset[str] = frozenset(),
     ) -> list[dict[str, object]]:
         """Reconcile changed inputs in the one formal Root and owner map."""
         if self._live_root is None:
@@ -1755,8 +1820,14 @@ class PluginManager:
             missing, self._live_root, workspace=self._workspace,
             sources={}, register_live=False,
         )
-        readiness_ids = set(restored)
+        readiness_ids: set[str] = set()
+        deferred: set[str] = set()
         for generation in restored.values():
+            if result := await self._defer_candidate(generation, selection_ref, ready):
+                results.append(result)
+                deferred.add(generation.plugin_id)
+                continue
+            readiness_ids.add(generation.plugin_id)
             results.append(await self._update_live_generation(
                 generation, None, expected_ref=selection_ref, check_readiness=False,
             ))
@@ -1780,7 +1851,7 @@ class PluginManager:
             result = await self._deactivate_plugin(plugin_id, expected_ref=selection_ref)
             selection_ref = cast(str, result["selection_ref"])
             results.append(result)
-        for plugin_id in sorted(desired):
+        for plugin_id in sorted(desired - deferred):
             if plugin_ids is not None and plugin_id not in plugin_ids:
                 continue
             if plugin_id not in selected_ids:
@@ -1835,13 +1906,6 @@ class PluginManager:
             if (skipped := self._drain_skip(plugin_id, selection_ref)) is not None:
                 results.append(skipped)
                 continue
-            if self._restart_required(ResolvedPluginSource(
-                Path(mod["plugin_root"]), cast(Literal["builtin", "installed"], mod["source_type"]),
-                plugin_name=mod["name"],
-            )):
-                results.append({"plugin_id": plugin_id, "publication_state": "restart_required",
-                                "selection_ref": selection_ref})
-                continue
             generation = await self._prepare_one_with_source_diagnostics(
                 mod,
             )
@@ -1859,9 +1923,9 @@ class PluginManager:
                 if active.fiber.state is FiberState.PENDING:
                     readiness_ids.add(plugin_id)
                 continue
-            result = await self._update_live_generation(
-                generation, active, expected_ref=selection_ref,
-            )
+            result = await self._defer_candidate(generation, selection_ref, ready)
+            if result is None:
+                result = await self._update_live_generation(generation, active, expected_ref=selection_ref)
             selection_ref = cast(str, result["selection_ref"])
             results.append(result)
         # 2. 现有依赖图完成激活后，按本次实际恢复范围报告最终就绪。
@@ -1869,6 +1933,29 @@ class PluginManager:
         for plugin_id in sorted(readiness_ids - self._drain_blocked_plugins().keys()):
             self._require_local_generation_ready(self._active_generations[plugin_id])
         return results
+
+    async def _defer_candidate(
+        self, generation: PluginGeneration, selection_ref: str | None, ready: frozenset[str],
+    ) -> dict[str, object] | None:
+        """未就绪不保留候选 owner。下轮按实际源码、选择与启停意图重新准备。"""
+        plugin_id = generation.plugin_id
+        images = generation.static_manifest.images if generation.static_manifest else ()
+        if ready.issuperset(images):
+            if not await self._restart_required(ResolvedPluginSource(
+                generation.code_dir, generation.source_type, plugin_name=plugin_id.partition("@")[0],
+            )):
+                return None
+            replacement = self._generation_input_ref(generation)
+            if not self._selection_contains(selection_ref, replacement):
+                operation = self._check_operation_commit()
+                components = self._selection_for_plugin(selection_ref, plugin_id, replacement)
+                selection_ref = self._selection.commit(components, expected_ref=selection_ref)
+                operation.committed = selection_ref
+            result: dict[str, object] = {"publication_state": "restart_required"}
+        else:
+            result = {"publication_state": "images_pending", "images": images}
+        await self._dispose_generation(generation, state="discarded")
+        return {**result, "plugin_id": plugin_id, "selection_ref": selection_ref}
 
     async def _update_live_generation(
         self,
@@ -2174,19 +2261,29 @@ class PluginManager:
         return await asyncio.to_thread(unmet, declared)
 
     async def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
-        return await self._run_operation(lambda: self._set_plugin_enabled(plugin_id, enabled),
+        images: tuple[str, ...] = ()
+        disabled = False
+        if enabled:
+            async with self._admitted(f"检查 {plugin_id}"):
+                self.require_installed_plugin(plugin_id)
+                images = self._plugin_images(plugin_id)
+                disabled = self._explicitly_disabled(plugin_id)
+            if images:
+                await asyncio.shield(self.prepare_images(images))
+        return await self._run_operation(lambda: self._set_plugin_enabled(plugin_id, enabled, images, disabled),
                                          label=f"{'启用' if enabled else '停用'} {plugin_id}")
 
     # 用户启停：写入持久选择后在同一 live Root 内生效，公开合同变化才留到重启。
-    async def _set_plugin_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
+    async def _set_plugin_enabled(
+        self, plugin_id: str, enabled: bool, images: tuple[str, ...], disabled: bool,
+    ) -> dict[str, object]:
         # 1. 只接受已安装或发行版自带的插件，选择与 CLI plugin-enable 同源。
         self.require_installed_plugin(plugin_id)
         # 外部前置条件（docker、命令行工具）曾未满足而被关闭的插件，启用前重新检测。
         if enabled:
             await run_file_io(lambda: check_before_enable(self._workspace, plugin_id, installed_head(self.installed_plugins_home, plugin_id)))
-            images = self._plugin_images(plugin_id)
-            if images:
-                _ = await run_file_io(lambda: ensure_images(images))
+            if images != self._plugin_images(plugin_id) or (images and disabled != self._explicitly_disabled(plugin_id)):
+                raise RuntimeError("镜像声明或启停选择已改变，请重新启用")
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=enabled, distribution=self._distribution.root)
         # 2. 停用沿用排空路径，依赖它的插件由组合图转入等待。
         if not enabled:
@@ -2194,18 +2291,18 @@ class PluginManager:
             self._notify_updates()
             return {"plugin_id": plugin_id, "publication_state": "disabled"}
         # 3. 已选中的输入按变化调和；调和不报告未变化的插件，已在运行即视为启用完成。
-        results = await self._reconcile_changed(frozenset({plugin_id}))
+        results = await self._reconcile_changed(frozenset({plugin_id}), ready=frozenset(images))
         result: dict[str, object] | None = next((item for item in results if item.get("plugin_id") == plugin_id), None)
         if result is None and plugin_id in self._active_generations:
             result = {"plugin_id": plugin_id, "publication_state": "unchanged"}
         # 4. 只有确实未选入的插件才按安装路径准备新 generation。
         elif result is None or result.get("publication_state") == "unselected_source":
-            result = await self._select_enabled(plugin_id)
+            result = await self._select_enabled(plugin_id, frozenset(images))
         self._notify_updates()
         return result
 
     # 把重新启用的插件准备为新 generation 并挂入当前 Root。
-    async def _select_enabled(self, plugin_id: str) -> dict[str, object]:
+    async def _select_enabled(self, plugin_id: str, ready: frozenset[str]) -> dict[str, object]:
         mods, _failures = self._discover_modules(record_source_failures=True)
         mod = next((item for item in mods if _resolve_plugin_id(item) == plugin_id), None)
         if mod is None:
@@ -2214,15 +2311,8 @@ class PluginManager:
         if generation is None:
             return {"plugin_id": plugin_id, "publication_state": "source_unavailable"}
         expected_ref = self._selection.read()
-        if self._restart_required(ResolvedPluginSource(
-            generation.code_dir, generation.source_type, plugin_name=mod["name"],
-        )):
-            # 当前 Root 保留旧类型；选择提交给下次启动。
-            operation = self._check_operation_commit()
-            components = self._selection_for_plugin(expected_ref, plugin_id, self._generation_input_ref(generation))
-            operation.committed = self._selection.commit(components, expected_ref=expected_ref)
-            await self._dispose_generation(generation, state="discarded")
-            return {"plugin_id": plugin_id, "publication_state": "restart_required"}
+        if result := await self._defer_candidate(generation, expected_ref, ready):
+            return result
         return await self._update_live_generation(generation, None, expected_ref=expected_ref)
 
     async def reconcile_disabled_and_drain(self, plugin_id: str) -> None:
@@ -2300,6 +2390,12 @@ class PluginManager:
         )
         if len(selected) != 1:
             raise RuntimeError("selection 未提供该插件的唯一局部重试输入")
+        record = self._selection.read_input(selected[0])
+        if await self._restart_required(ResolvedPluginSource(
+            Path(str(record["code"])), cast(Literal["builtin", "installed"], record["source_type"]),
+            plugin_name=plugin_id.partition("@")[0],
+        )):
+            return {"plugin_id": plugin_id, "publication_state": "restart_required"}
         owners: list[PluginGeneration] = []
         active = self._active_generations.get(plugin_id)
         if active is not None:
@@ -2787,8 +2883,8 @@ class PluginManager:
 
 
     # 公共合同变化，或已安装插件的依赖环境变化且旧环境模块已导入：当前进程不能原位换代，只能重启。
-    def _restart_required(self, source: ResolvedPluginSource) -> bool:
-        if public_contracts.register((source,)):
+    async def _restart_required(self, source: ResolvedPluginSource) -> bool:
+        if await run_file_io(lambda: public_contracts.restart_required(source)):
             return True
         try:
             site = self._dependency_site(source.plugin_root, source.source_type)
@@ -2870,6 +2966,8 @@ class PluginManager:
             if previous is not None:
                 previous.revoke()
             # 停机后不再启动新代：撤掉等旧调用的续接，旧代由下面的全量关闭接管。
+            for pull in self._pulls.values():
+                _ = pull.cancel()
             for handoff in self._handoffs.values():
                 _ = handoff.cancel()
             operation = ManagerOperation(deadline)
@@ -2888,6 +2986,8 @@ class PluginManager:
         if previous is not None and not previous.task.done():
             # 不再次 cancel；此前的关闭或不可取消线程仍沿原调用栈结束。
             await asyncio.wait((previous.task,))
+        if self._pulls:
+            _ = await asyncio.wait(tuple(self._pulls.values()))
         if self._handoffs:
             _ = await asyncio.wait(tuple(self._handoffs.values()))
         # 各 Fiber 的在途调用排空预留停机收尾窗口，避免 Fiber 排空超时与外层操作截止同刻触发而冲掉 GenerationCleanupPending 交接。

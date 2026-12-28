@@ -268,6 +268,10 @@ class _ControllerUnsupported(Exception):
     pass
 
 
+class ImagePullBusy(ValueError):
+    """Controller 暂时不能接纳新的镜像任务。"""
+
+
 # 与 Workload Controller 的一行 JSON 协议（version=1）；失败回包里 error 是文字，旧版控制器对未知 action 报"action 无效"。
 def _controller_ensure(socket_path: Path, image: str, timeout: float = CONTROLLER_TIMEOUT_S) -> None:
     request = json.dumps({"version": 1, "action": "image_ensure", "body": {"image": image}}, separators=(",", ":")).encode() + b"\n"
@@ -289,8 +293,8 @@ def _controller_ensure(socket_path: Path, image: str, timeout: float = CONTROLLE
     error = str(reply.get("error", "")) if isinstance(reply, dict) else ""
     if "action 无效" in error:
         raise _ControllerUnsupported(error)
-    if "正在拉取" in error:
-        raise ValueError(f"宿主上的控制器{error}（同一时间只拉一个镜像）；稍后再试启用")
+    if "正在拉取" in error or "上一次拉取仍未退出" in error:
+        raise ImagePullBusy(f"宿主上的控制器{error}（同一时间只拉一个镜像）；稍后再试启用")
     raise ValueError(f"镜像 {image} 在宿主上准备失败：{error or '控制器没有返回原因'}")
 
 

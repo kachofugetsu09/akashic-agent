@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from typing import cast
 
 from agent.plugins.importer import FreshSourceLoader
+from agent.plugins.input_preparation import SOURCE_EXCLUDED_NAMES
 from agent.plugins.manifest import plugins_root
 from agent.plugins.source_resolver import ResolvedPluginSource
 
@@ -150,19 +151,78 @@ class _Contract:
     digest: bytes
 
 
+@lru_cache(maxsize=512)
+def _imports(source: bytes) -> frozenset[str]:
+    """只识别插件公共命名空间，包含子模块、函数体与字面量动态导入。"""
+    if b"plugins" not in source:
+        return frozenset()
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, UnicodeError):
+        return frozenset()  # 留给源码准备报告。
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            modules.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Call) and node.args:
+            arg = node.args[0]
+            if (isinstance(arg, ast.Constant) and isinstance(arg.value, str) and (
+                isinstance(node.func, ast.Name) and node.func.id in {"__import__", "import_module"}
+                or isinstance(node.func, ast.Attribute) and node.func.attr == "import_module"
+            )):
+                modules.add(arg.value)
+    return frozenset(name.split(".")[1] for name in modules if name.startswith("plugins."))
+
+
+def _providers(root: Path) -> set[str]:
+    names: set[str] = set()
+    for directory, children, files in os.walk(root):
+        children[:] = [name for name in children if name not in SOURCE_EXCLUDED_NAMES]
+        for name in files:
+            path = Path(directory) / name
+            if name.endswith(".py") and not path.is_symlink():
+                try:
+                    names.update(_imports(path.read_bytes()))
+                except FileNotFoundError:
+                    continue
+    return names
+
+
 class PublicContracts(importlib.abc.MetaPathFinder):
     """只加载 contract.py，不执行插件包入口或 generation 的业务模块。"""
 
     def __init__(self) -> None:
         self._files: dict[str, _Contract] = {}
+        self._roots: dict[str, Path] = {}
+        self._changed: set[str] = set()
+
+    def restart_required(self, source: ResolvedPluginSource) -> bool:
+        """从候选源码沿合同依赖查找，顺序与包名、旧 Fiber 的注入图无关。"""
+        self.register((source,))
+        if not self._changed:
+            return False
+        seen: set[str] = set()
+        pending = {source.plugin_name.replace("-", "_")}
+        while pending:
+            name = pending.pop()
+            if name in self._changed:
+                return True
+            seen.add(name)
+            if root := self._roots.get(name):
+                pending.update(_providers(root) - seen)
+        return False
 
     def register(self, sources: Iterable[ResolvedPluginSource]) -> frozenset[str]:
         """登记实际源码中的公共模块；同进程改动合同必须明确重启。"""
         pending: dict[str, _Contract] = {}
+        roots: dict[str, Path] = {}
         changed: set[str] = set()
         # 1. 发行版与外置安装均以已校验的 plugin identity 确定模块名。
         for source in sources:
             name = source.plugin_name.replace("-", "_")
+            roots[name] = source.plugin_root
             path = source.plugin_root / "contract.py"
             if not path.exists():
                 if f"plugins.{name}" in self._files:
@@ -191,6 +251,8 @@ class PublicContracts(importlib.abc.MetaPathFinder):
                     raise RuntimeError(f"已导入的公共合同与安装源码不同: {module}.contract")
             pending[module] = _Contract(source.plugin_name, path, digest)
         self._files.update(pending)
+        self._roots.update(roots)
+        self._changed.update(name.replace("-", "_") for name in changed)
         # 2. namespace 包只服务于合同导入，不执行 __init__.py。
         if self._files and self not in sys.meta_path:
             sys.meta_path.insert(0, self)
