@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
+from email.parser import BytesHeaderParser
 from pathlib import Path
 from typing import Callable, cast
 
@@ -129,9 +130,13 @@ def installed_pins(workspace: Path, exclude: frozenset[str] = frozenset()) -> di
             continue
         for site in _site_packages(workspace / _ENV_ROOT / ref):
             for metadata in site.glob("*.dist-info/METADATA"):
-                fields = dict(line.split(": ", 1) for line in metadata.read_text(encoding="utf-8").splitlines()[:12]
-                              if ": " in line)
-                pins.setdefault(_normalize(fields["Name"]), (fields["Version"], record["plugin_id"]))
+                # METADATA 不保证字段顺序；描述正文里的同名行不是版本声明。
+                fields = BytesHeaderParser().parsebytes(metadata.read_bytes())
+                name = str(fields.get("Name", "")).strip()
+                version = str(fields.get("Version", "")).strip()
+                if not name or not version:
+                    raise RuntimeError(f"插件 {record['plugin_id']} 的 {metadata} 缺少 Name 或 Version")
+                pins.setdefault(_normalize(name), (version, record["plugin_id"]))
     return pins
 
 
