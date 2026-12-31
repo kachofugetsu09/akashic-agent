@@ -102,6 +102,7 @@ CI 从 `OFFICIAL_REF` 构建一次本地官方发布仓，两侧共用。复现�
 |---|---|
 | `compare.py` | 生成剧本、准备两侧、交替测量、校验、统计与报告 |
 | `prepare.py` | 为一侧构建发行版、安装 base bundle、注册 mock 模型，产出 workspace 模板 |
+| `scaling.py` | 独立的长短会话探针。保留真实压缩流程，mock 对摘要请求返回结构化检查点；被引用的 LOOP 不计作新指令。按每轮延迟中位数和摊销 CPU 比值判定 |
 | `measured.py` | 被测命令：gateway → exec → SIGTERM，记录 wait4 CPU 与就绪时刻 |
 | `playground/perf-demo.ts` | 拷入上游 `playground/akashic/` 的接入层：Linux 采样后端与运行编排 |
 | `playground/mock.ts` | 上游 mock 外加逐请求记录，用于校验与请求总量 |
