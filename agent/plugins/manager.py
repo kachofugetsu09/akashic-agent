@@ -60,7 +60,7 @@ from agent.plugins.prerequisites import (
 )
 from agent.plugins.composable import ComposablePlugin
 from agent.plugins.generation import PluginGeneration
-from agent.plugins.handoff import Handoff, reserve_retirement
+from agent.plugins.handoff import Handoff, HandoffResult, reserve_retirement
 from agent.plugins.host import (
     check_host_dependencies as check_host_dependencies,
     provide_host_services as provide_host_services,
@@ -201,7 +201,7 @@ class PluginManager:
         # 后台续接不持操作槽。旧代可在等待时继续服务，真正排空仍由同一个 Fiber 负责。
         self._handoffs: dict[str, Handoff] = {}
         # 近期诊断不保留 Fiber、Task 或异常对象。安装失败的耐久事实归原 update_id。
-        self._last_handoffs: dict[str, dict[str, object]] = {}
+        self._last_handoffs: dict[str, HandoffResult] = {}
         # The formal local runtime has one Root and one live generation owner map.
         self._live_root: CompositionRoot | None = None
         self._plan_writer: EndpointPlanWriter | None = None
@@ -323,7 +323,7 @@ class PluginManager:
     def _start_operation(
         self, work: Callable[[], Awaitable[U]], *, label: str = "", background: bool = False,
         commit_timeout: float | None = None, update_id: str | None = None,
-        accepted: AcceptedFuture | None = None,
+        accepted: AcceptedFuture | None = None, resuming: bool = False,
     ) -> ManagerOperation:
         """Start one finite operation whose task retains cleanup ownership."""
         self._restart_gate.check_open()
@@ -332,7 +332,7 @@ class PluginManager:
             commit_timeout = self.POST_PUBLISH_TIMEOUT_SECONDS
         loop = asyncio.get_running_loop()
         operation = ManagerOperation(
-            loop.time() + commit_timeout, update_id=update_id, accepted=accepted, label=label,
+            loop.time() + commit_timeout, update_id=update_id, accepted=accepted, label=label, resuming=resuming,
         )
         self._operation = operation
 
@@ -1682,9 +1682,9 @@ class PluginManager:
         pending = self._handoffs.get(update.plugin_id)
         if pending is not None and (pending.update_id != update_id or pending.input_ref != input_ref):
             pending = None
-        last = self._last_handoffs.get(update.plugin_id)
-        if last is not None and (last["update_id"] != update_id or last["input_ref"] != input_ref):
-            last = None
+        previous = self._last_handoffs.get(update.plugin_id)
+        last = previous.summary if (previous is not None and previous.update_id == update_id
+                                    and previous.summary["input_ref"] == input_ref) else None
         failure = update.error or ("" if last is None else str(last.get("error", "")))
         readiness_error: str | None = None
         exact_generation = (
@@ -2211,7 +2211,9 @@ class PluginManager:
         _ = self._last_handoffs.pop(plugin_id, None)
         if len(self._last_handoffs) >= 64:
             del self._last_handoffs[next(iter(self._last_handoffs))]
-        self._last_handoffs[plugin_id] = {**handoff.summary(handoff.outcome), "error": error}
+        self._last_handoffs[plugin_id] = HandoffResult(
+            handoff.update_id, {**handoff.summary(handoff.outcome), "error": error},
+        )
 
     # 旧代调用全部结束后排队进入普通插件操作完成换代；仍有调用超出期限就回去继续等。
     async def _drive_handoff(self, plugin_id: str, handoff: Handoff) -> None:
@@ -2226,7 +2228,7 @@ class PluginManager:
                 async with self._admitted(label):
                     operation = self._start_operation(
                         lambda: self._finish_handoff(plugin_id, handoff), label=label, background=True,
-                        update_id=handoff.update_id,
+                        update_id=handoff.update_id, resuming=True,
                     )
             except OperationBusyError:
                 continue
@@ -2551,8 +2553,9 @@ class PluginManager:
         if handoff is None:
             self._finish_recovered_config_updates()
             last = self._last_handoffs.get(plugin_id)
-            if last is not None and last["phase"] == "failed" and last["input_ref"] == fresh.input_ref:
-                last["phase"] = "recovered"
+            if (last is not None and last.summary["phase"] == "failed"
+                    and last.summary["input_ref"] == fresh.input_ref):
+                last.summary["phase"] = "recovered"
         return {
             "plugin_id": plugin_id,
             "publication_state": "recovered",
@@ -2645,7 +2648,8 @@ class PluginManager:
                 "handoff": None if plugin_id not in self._handoffs else self._handoffs[plugin_id].view(
                     plugin_id, disabled=manifest.get(plugin_id, "@" not in plugin_id) is False,
                 ),
-                "last_handoff": (dict(self._last_handoffs[plugin_id]) if plugin_id in self._last_handoffs else None),
+                "last_handoff": (dict(self._last_handoffs[plugin_id].summary)
+                                 if plugin_id in self._last_handoffs else None),
                 # Keep the original flat projection for existing status consumers.
                 "generation_id": None if active is None else active.generation_id,
                 "input_ref": None if active is None else active.input_ref,

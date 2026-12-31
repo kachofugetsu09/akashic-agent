@@ -202,20 +202,25 @@ async def test_plugin_cleanup_cannot_trigger_retry_by_reusing_drain_error_code(t
         assert failed.state == "failed" and not failed.handoff["timed_out"]
         assert "private" not in failed.error and failed.error == host.reload_journal.update("similar-code").error
         assert operation_status(host)["update_id"] == "similar-code"
+        assert "private" not in str(operation_status(host)["error"])
         await host.retry_runtime_recovery("target@lab")
         assert attempts == ["close", "close"] and host.read_update("similar-code").state == "active"
     finally:
         await host.terminate_all()
 
 
-async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_path):
+@pytest.mark.parametrize("identity", ["reselect", "private/session/abc"])
+async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_path, identity):
     host, _, _ = installed_host(tmp_path)
     await host.load_all()
     release(tmp_path / "target", "target")
     old = host.generation("target@lab")
     try:
         async with old.fiber.context.runtime_scope():
-            receipt = await install(host, tmp_path / "target", "reselect")
+            receipt = await install(host, tmp_path / "target", identity)
+            assert receipt.update_id == identity
+            assert "private" not in json.dumps(receipt.handoff)
+            assert "private" not in json.dumps(operation_status(host))
             selection = host._selection.read()
             assert selection is not None
             refs = host._selection_components(selection)
@@ -225,7 +230,9 @@ async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_p
                                    expected_ref=selection)
         await host.wait_idle()
         assert host.generation("target@lab") is old and not old.instance.module.STATE["closes"]
-        assert host.read_update("reselect").state == "superseded"
+        status = host.read_update(identity)
+        assert status.state == "superseded" and status.handoff["phase"] == "superseded"
+        assert "private" not in json.dumps(status.handoff)
     finally:
         await host.terminate_all()
 

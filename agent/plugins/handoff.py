@@ -7,15 +7,23 @@ import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from typing import cast
+from typing import NamedTuple, cast
 
 from agent.plugin_composition.context import Context, Fiber
 
 
+def public_id(value: str | None) -> str | None:
+    return value if value and re.fullmatch(r"[a-zA-Z0-9_.:@-]{1,96}", value) else None
+
+
 def _identity(value: str | None) -> str:
-    if value is None:
-        return "external"
-    return value if re.fullmatch(r"[a-zA-Z0-9_.:@-]{1,96}", value) else "[redacted]"
+    return "external" if value is None else public_id(value) or "[redacted]"
+
+
+class HandoffResult(NamedTuple):
+    """只用原始请求 ID 匹配回执，跨边界展示独立的脱敏摘要。"""
+    update_id: str | None
+    summary: dict[str, object]
 
 
 @contextmanager
@@ -82,7 +90,7 @@ class Handoff:
 
     def summary(self, phase: str) -> dict[str, object]:
         return {
-            "update_id": None if self.update_id is None else _identity(self.update_id),
+            "update_id": public_id(self.update_id),
             "input_ref": self.input_ref, "phase": phase, "overdue": self.overdue,
             "timed_out": self.timed_out, "elapsed_ms": int((time.monotonic() - self.started) * 1000),
         }
