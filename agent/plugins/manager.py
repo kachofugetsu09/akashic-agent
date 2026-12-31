@@ -2336,7 +2336,11 @@ class PluginManager:
         declared = parse_needs(needs, "前置条件检测请求")
         return await asyncio.to_thread(unmet, declared)
 
-    async def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]:
+    async def set_plugin_enabled(
+        self, plugin_id: str, enabled: bool, *, if_update: str | None = None,
+    ) -> dict[str, object]:
+        if enabled and if_update is not None:
+            raise ValueError("更新条件只适用于停用")
         images: tuple[str, ...] = ()
         disabled = False
         if enabled:
@@ -2346,21 +2350,36 @@ class PluginManager:
                 disabled = self._explicitly_disabled(plugin_id)
             if images:
                 await asyncio.shield(self.prepare_images(images))
-        return await self._run_operation(lambda: self._set_plugin_enabled(plugin_id, enabled, images, disabled),
+        return await self._run_operation(lambda: self._set_plugin_enabled(plugin_id, enabled, images, disabled, if_update),
                                          label=f"{'启用' if enabled else '停用'} {plugin_id}")
 
     # 用户启停：写入持久选择后在同一 live Root 内生效，公开合同变化才留到重启。
     async def _set_plugin_enabled(
-        self, plugin_id: str, enabled: bool, images: tuple[str, ...], disabled: bool,
+        self, plugin_id: str, enabled: bool, images: tuple[str, ...], disabled: bool, if_update: str | None,
     ) -> dict[str, object]:
         # 1. 只接受已安装或发行版自带的插件，选择与 CLI plugin-enable 同源。
         self.require_installed_plugin(plugin_id)
+        # 包命令收到等待回执后可能发现缺少前置条件。后台续接已经拥有排空责任，
+        # 只给仍选中这次安装的插件写入停用意图，不能在此等待发起方自己。
+        pending = self._handoffs.get(plugin_id)
+        if if_update is not None:
+            update = self._reload_journal.update(if_update)
+            if (update.plugin_id != plugin_id or update.input_ref is None
+                    or not self._selection_contains(self._selection.read(), update.input_ref)
+                    or (pending is not None and pending.update_id != if_update)):
+                raise SelectionConflictError(f"{plugin_id} 的安装选择已变化，不能按原请求停用")
         # 外部前置条件（docker、命令行工具）曾未满足而被关闭的插件，启用前重新检测。
         if enabled:
             await run_file_io(lambda: check_before_enable(self._workspace, plugin_id, installed_head(self.installed_plugins_home, plugin_id)))
             if images != self._plugin_images(plugin_id) or (images and disabled != self._explicitly_disabled(plugin_id)):
                 raise RuntimeError("镜像声明或启停选择已改变，请重新启用")
+        self._check_operation_commit()
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=enabled, distribution=self._distribution.root)
+        # 只在确实还等一批许可时委托续接。操作可能已经完成，结束回调尚未来得及摘除记录。
+        if if_update is not None and pending is not None and pending.batch and not pending.task.done():
+            self._notify_updates()
+            return {"plugin_id": plugin_id, "publication_state": "handoff_pending",
+                    "message": self._handoff_message(plugin_id)}
         # 2. 停用沿用排空路径，依赖它的插件由组合图转入等待。
         if not enabled:
             await self._reconcile_disabled_and_drain(plugin_id)

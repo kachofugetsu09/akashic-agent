@@ -41,7 +41,7 @@ class PluginInstallPort(ConfigHost, Protocol):
     def plugin_status(self) -> dict[str, object]: ...
     async def uninstall(self, plugin_id: str) -> dict[str, object]: ...
     async def reconcile_disabled_and_drain(self, plugin_id: str) -> None: ...
-    async def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> dict[str, object]: ...
+    async def set_plugin_enabled(self, plugin_id: str, enabled: bool, *, if_update: str | None = None) -> dict[str, object]: ...
     async def wait_idle(self) -> None: ...
     async def unmet_prerequisites(self, needs: list[str]) -> list[str]: ...
 
@@ -140,9 +140,14 @@ class PluginUpdates:
         """等待选择移除的 accepted；宿主继续拥有物理清理。"""
         return await self._check(ctx).uninstall(plugin_id)
 
-    async def set_enabled(self, ctx: Context, plugin_id: str, enabled: bool) -> dict[str, object]:
-        """写入用户启停选择并等待当前 Root 调和完成。"""
-        return await self._check(ctx).set_plugin_enabled(plugin_id, enabled)
+    async def set_enabled(
+        self, ctx: Context, plugin_id: str, enabled: bool, *, if_update: str | None = None,
+    ) -> dict[str, object]:
+        """按原语义启停。只对指定更新停用时，仍在等待的换代可接手旧代排空。"""
+        host = self._check(ctx)
+        if if_update is not None:
+            return await host.set_plugin_enabled(plugin_id, enabled, if_update=if_update)
+        return await host.set_plugin_enabled(plugin_id, enabled)
 
     async def drain(self, ctx: Context, plugin_id: str) -> None:
         """排空用户已停用的插件；此调用不替用户修改启停决定。"""

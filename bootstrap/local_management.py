@@ -83,6 +83,8 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
             return {"unmet": await updates.unmet(ctx, needs)}
         case ["plugin-set-enabled", plugin_id, switch] if switch in ("on", "off") and 0 < len(plugin_id) <= 256:
             return await updates.set_enabled(ctx, plugin_id, switch == "on")
+        case ["plugin-set-enabled", plugin_id, "off", identity] if 0 < len(plugin_id) <= 256 and 0 < len(identity) <= 256:
+            return await updates.set_enabled(ctx, plugin_id, False, if_update=identity)
         case _:
             raise ValueError("未知管理命令或参数无效")
     return {**asdict(status), "terminal": status.state != "accepted"}

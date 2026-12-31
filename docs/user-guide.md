@@ -50,6 +50,8 @@ akashic-release pkg upgrade calendar           # 只升级一个
 
 `notification=bound` 表示已登记原会话，超出排空预算仍在等待时会有一次提醒，随后报告实际结果。`unbound` 表示没有登记会话，请保留更新 ID 自行查询。单独打开的命令行不会把结果发给最近聊天的人。旧版本缺少这些字段时也请主动查询。
 
+如果回执写着“已安装但未启用”，请先补齐列出的前置条件。旧调用结束后，宿主会按停用选择关闭旧版本。配置页里的等待提示记录命令结束时的情况，当前结果以已装列表或原更新 ID 的查询为准。
+
 ### 私有源
 
 和 [akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins) 同样结构的仓库都可以当插件来源，可以登记多个，类似 pacman 的仓库。

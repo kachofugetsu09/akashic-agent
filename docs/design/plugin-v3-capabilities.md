@@ -427,6 +427,11 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
   `plugin-install-native SOURCE MARKET REF CONTEXT PROOF`。缺少来源时后两项传空串。
   回执的 `notification` 表示来源登记结果，`bound` 只承诺已绑定会话，`unbound` 时按 ID 查询。
   老宿主继续使用原 `plugin-install` 请求和参数。
+  若包已提交选择、仍在等待换代，前置条件检查照常进行。仅在此时，包命令可用
+  `plugin-set-enabled PLUGIN_ID off UPDATE_ID` 有条件地停用该输入，对应
+  `set_enabled(ctx, plugin_id, False, if_update=update_id)`。宿主在操作槽内核对插件、请求
+  与已选输入，过期请求会被拒绝。仍在等调用释放时由原续接排空旧代，返回
+  `publication_state=handoff_pending`。省略更新 ID 的普通启停语义保持不变。
 - Generation 记录实际代码、配置和环境来源。局部排空由组合内核拥有，安装与应用恢复由 Manager 拥有；
   `agent.plugins.host` 用明确宿主端口装配消息、客户端投影与安装接口，不接收 Manager 实例。
 - `binding` 固定业务选择及来源证据，恢复调用当前兼容 provider；缺失或不兼容明确失败。
