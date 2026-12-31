@@ -14,6 +14,14 @@ type OriginHandler = Callable[[str, str, str, str, int], Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True)
+class PackageTarget:
+    """pkg 选定的分支名与同一次远端枚举中的 index 提交。空提交表示没有 index。"""
+
+    name: str
+    index_ref: str
+
+
+@dataclass(frozen=True, slots=True)
 class UpdateStatus:
     """Project one update from its durable input and live generation facts."""
 
@@ -28,6 +36,8 @@ class UpdateStatus:
     error: str
     handoff: dict[str, object] | None = None
     previous_error: str = ""
+    landed: bool = False
+    disabled_reason: str = ""
 
 
 from agent.plugin_composition.plugin_config import ConfigHost
@@ -35,7 +45,8 @@ from agent.plugin_composition.plugin_config import ConfigHost
 
 class PluginInstallPort(ConfigHost, Protocol):
     """安装控制面；不暴露 Root、源码目录、数据库或任意 Manager 方法。"""
-    async def install(self, *, source: str, marketplace: str, ref_name: str, sparse_paths: list[str], update_id: str) -> UpdateStatus: ...
+    async def install(self, *, source: str, marketplace: str, ref_name: str, sparse_paths: list[str],
+                      update_id: str, package: PackageTarget | None = None) -> UpdateStatus: ...
     def read_update(self, update_id: str) -> UpdateStatus: ...
     def watch_updates(self) -> AsyncGenerator[None]: ...
     def plugin_status(self) -> dict[str, object]: ...
@@ -122,12 +133,12 @@ class PluginUpdates:
 
     async def install(
         self, ctx: Context, update_id: str, *, source: str, marketplace: str,
-        ref: str = "", sparse: tuple[str, ...] = (),
+        ref: str = "", sparse: tuple[str, ...] = (), package: PackageTarget | None = None,
     ) -> UpdateStatus:
         """Install one request; an existing ID is read-only and never re-run."""
         host = self._request(ctx, update_id)
         _ = await host.install(source=source, marketplace=marketplace,
-            ref_name=ref, sparse_paths=list(sparse), update_id=update_id)
+            ref_name=ref, sparse_paths=list(sparse), update_id=update_id, package=package)
         status = self.read(ctx, update_id)
         assert status is not None
         return status

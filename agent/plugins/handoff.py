@@ -38,7 +38,8 @@ def reserve_retirement(branch: tuple[Fiber, ...]) -> Iterator[None]:
 
 @dataclass
 class Handoff:
-    input_ref: str
+    # 有制品但缺前置条件的包没有可选输入，只需等待旧代安全退出。
+    input_ref: str | None
     update_id: str | None
     config_request_id: str | None
     task: asyncio.Task[None] = field(init=False)

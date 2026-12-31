@@ -39,6 +39,7 @@ from agent.plugin_composition.model import (
     resolve_declared_workspace_root,
 )
 from agent.plugin_composition.plugin_updates import (
+    PackageTarget,
     UpdateStatus,
 )
 from agent.plugin_composition.tasks import PluginTasks
@@ -54,9 +55,10 @@ from agent.plugins._operation import (
 )
 from agent.plugin_composition.config_input import decode_config, encode_config
 from agent.plugins.bundles import absorbed_plugin_ids
+from agent.plugins.artifacts import read_pointers
 from agent.plugins.channel_credentials import CoreProviderClientFactory
 from agent.plugins.prerequisites import (
-    CONTROLLER_TIMEOUT_S, ImagePullBusy, check_before_enable, ensure_images, installed_head, load_disabled, parse_needs, unmet,
+    CONTROLLER_TIMEOUT_S, ImagePullBusy, check_before_enable, describe, ensure_images, installed_head, load_disabled, parse_needs, unmet,
 )
 from agent.plugins.composable import ComposablePlugin
 from agent.plugins.generation import PluginGeneration
@@ -1483,7 +1485,7 @@ class PluginManager:
 
     async def install(
         self, *, source: str, marketplace: str, ref_name: str,
-        sparse_paths: list[str], update_id: str,
+        sparse_paths: list[str], update_id: str, package: PackageTarget | None = None,
     ) -> UpdateStatus:
         """Install one fixed artifact and return when its selection CAS is accepted."""
         if not isinstance(update_id, str) or not update_id or update_id.strip() != update_id:
@@ -1502,7 +1504,7 @@ class PluginManager:
                 self._start_operation(
                     lambda: self._install_public(
                         source=source, marketplace=marketplace, ref_name=ref_name,
-                        sparse_paths=sparse_paths, update_id=update_id, accepted=accepted, ready=ready,
+                        sparse_paths=sparse_paths, update_id=update_id, accepted=accepted, ready=ready, package=package,
                     ),
                     label=label, background=True, update_id=update_id, accepted=accepted,
                 )
@@ -1578,7 +1580,7 @@ class PluginManager:
     async def _install_public(
         self, *, source: str, marketplace: str, ref_name: str,
         sparse_paths: list[str], update_id: str,
-        accepted: asyncio.Future[UpdateStatus], ready: InstallImages | None,
+        accepted: asyncio.Future[UpdateStatus], ready: InstallImages | None, package: PackageTarget | None,
     ) -> UpdateStatus | None:
         """Run install, input binding, selection CAS, and same-Root activation."""
         installation_started = False
@@ -1606,12 +1608,23 @@ class PluginManager:
                     reserved_ids=frozenset(f"{item.plugin_name}@{item.marketplace}"
                                            for item in self._distribution.sources),
                     blocked_ids=frozenset(self._drain_blocked_plugins()),
-                    reject_pending_migrations=True, prepare_images=True, ready=ready,
+                    reject_pending_migrations=True, prepare_images=True, ready=ready, package=package,
                 )
             )
             if install_cancelled:
                 raise asyncio.CancelledError
             self._check_operation_commit()
+            if package is not None:
+                update = self._reload_journal.update(update_id)
+                if update.package and update.package.missing:
+                    # 不导入、不选择已知缺条件的制品。关闭旧实例也遵守普通换代的许可边界。
+                    handoff = Handoff(None, update_id, None)
+                    if not await self._finish_handoff(update.plugin_id, handoff):
+                        self._defer_handoff(update.plugin_id, handoff)
+                    status = self.read_update(update_id)
+                    if not accepted.done():
+                        accepted.set_result(status)
+                    return status
             mod = {
                 "name": result.plugin_name,
                 "plugin_root": str(result.installed_path),
@@ -1687,6 +1700,8 @@ class PluginManager:
         last = previous.summary if (previous is not None and previous.update_id == update_id
                                     and previous.summary["input_ref"] == input_ref) else None
         failure = update.error or ("" if last is None else str(last.get("error", "")))
+        landed = update.phase == "committed"
+        missing = update.package.missing if landed and update.package else ()
         readiness_error: str | None = None
         exact_generation = (
             input_ref is not None
@@ -1694,9 +1709,9 @@ class PluginManager:
             and generation is not None
             and generation.input_ref == input_ref
         )
-        if selected and pending is not None:
+        if pending is not None and (selected or missing):
             state = "accepted"
-        elif update.superseded:
+        elif update.superseded or missing:
             # 同样的输入以后可以重新启用。它不能替原来已被取代的请求报告成功。
             state = "failed" if failure else "superseded"
         elif exact_generation and generation is not None and generation.load_error is not None:
@@ -1732,6 +1747,7 @@ class PluginManager:
             elif readiness_error is not None or failure:
                 state = "failed"
         selection = (
+            "not_selected" if missing else
             "unknown" if input_ref is None or selection_ref is None
             else "selected" if selected else "not_selected"
         )
@@ -1746,6 +1762,8 @@ class PluginManager:
             state=state,
             error=(failure or readiness_error or "") if state == "failed" else "",
             previous_error=failure if state == "active" else "",
+            landed=landed,
+            disabled_reason=describe(missing) if missing else "",
             handoff=(pending.view(update.plugin_id, disabled=self._explicitly_disabled(update.plugin_id))
                      if pending is not None else None if last is None else dict(last)),
         )
@@ -2253,7 +2271,7 @@ class PluginManager:
             if self._selection.read_input(ref).get("plugin_id") == plugin_id
         )
         handoff.outcome = "superseded" if disabled or handoff.input_ref not in selected else "active"
-        if handoff.outcome == "superseded" and handoff.update_id is not None:
+        if handoff.outcome == "superseded" and handoff.update_id is not None and handoff.input_ref is not None:
             self._reload_journal.supersede_update(handoff.update_id)
         active = self._active_generations.get(plugin_id)
         if (not disabled and not self._draining_generations.get(plugin_id) and active is not None
@@ -2264,7 +2282,11 @@ class PluginManager:
             handoff.stage = "关闭旧版本"
             with self._bounded_drain():
                 if disabled:
-                    await self._reconcile_disabled_and_drain(plugin_id)
+                    affected = self._capture_local_readiness(() if active is None else (active,))
+                    if handoff.defer(affected):
+                        return False
+                    with reserve_retirement(affected):
+                        await self._reconcile_disabled_and_drain(plugin_id)
                 elif selected:
                     result = await self._retry_runtime_recovery(plugin_id, handoff=handoff)
                     if result["publication_state"] == "handoff_pending":
@@ -2301,7 +2323,8 @@ class PluginManager:
 
     def _supersede_pending(self, plugin_id: str) -> None:
         pending = self._handoffs.get(plugin_id)
-        if pending is not None and not pending.task.done() and pending.update_id is not None:
+        if (pending is not None and not pending.task.done()
+                and pending.update_id is not None and pending.input_ref is not None):
             self._reload_journal.supersede_update(pending.update_id)
 
     # 持久启停选择里关掉的插件；没有选择行时与调和同一默认：内置身份启用、带 @ 的安装身份不启用。
@@ -2370,20 +2393,26 @@ class PluginManager:
     ) -> dict[str, object]:
         # 1. 只接受已安装或发行版自带的插件，选择与 CLI plugin-enable 同源。
         self.require_installed_plugin(plugin_id)
-        # 包命令收到等待回执后可能发现缺少前置条件。后台续接已经拥有排空责任，
-        # 只给仍选中这次安装的插件写入停用意图，不能在此等待发起方自己。
+        # 兼容旧客户端的条件停用仅对原来那次等待有效。重新选择同一输入也不延续许可。
         pending = self._handoffs.get(plugin_id)
         if if_update is not None:
             update = self._reload_journal.update(if_update)
-            if (update.plugin_id != plugin_id or update.input_ref is None
+            if (pending is None or pending.task.done() or pending.update_id != if_update
+                    or update.plugin_id != plugin_id or update.input_ref is None or update.superseded
+                    or pending.input_ref != update.input_ref or self._explicitly_disabled(plugin_id)
                     or not self._selection_contains(self._selection.read(), update.input_ref)
-                    or (pending is not None and pending.update_id != if_update)):
+                    or (pointers := read_pointers(update.plugin_base, validate_content=False)) is None
+                    or pointers.stable != update.candidate or pointers.latest != update.candidate
+                    or (update.package is not None and update.package.head != await run_file_io(
+                        lambda: installed_head(self.installed_plugins_home, plugin_id)))):
                 raise SelectionConflictError(f"{plugin_id} 的安装选择已变化，不能按原请求停用")
         # 外部前置条件（docker、命令行工具）曾未满足而被关闭的插件，启用前重新检测。
         if enabled:
-            await run_file_io(lambda: check_before_enable(self._workspace, plugin_id, installed_head(self.installed_plugins_home, plugin_id)))
+            if pending is not None:
+                raise OperationBusyError(self._drain_busy_text(plugin_id, plugin_id))
             if images != self._plugin_images(plugin_id) or (images and disabled != self._explicitly_disabled(plugin_id)):
                 raise RuntimeError("镜像声明或启停选择已改变，请重新启用")
+            await run_file_io(lambda: check_before_enable(self._workspace, plugin_id, installed_head(self.installed_plugins_home, plugin_id)))
         self._check_operation_commit()
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=enabled, distribution=self._distribution.root)
         if not enabled:
@@ -2653,7 +2682,8 @@ class PluginManager:
                     for source in self._distribution.sources
                 ),
                 "cache_exists": cache_exists,
-                "disabled_reason": cast(str | None, disabled_reasons.get(plugin_id, {}).get("reason")),
+                "disabled_reason": (cast(str | None, disabled_reasons.get(plugin_id, {}).get("reason"))
+                                    if manifest.get(plugin_id) is False else None),
                 "draining_generations": [generation_status(item) for item in draining],
                 # 已受理、等旧版本调用结束后自动启用新版本的后台续接。
                 "handoff": None if plugin_id not in self._handoffs else self._handoffs[plugin_id].view(
