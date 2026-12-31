@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from agent.plugin_composition.plugin_updates import PackageTarget
 from agent.plugins.package_index import load_index
-from agent.plugins.prerequisites import PackageCheck, artifact_head, forget_plugin, load_declared, load_disabled, unmet
+from agent.plugins.prerequisites import PackageCheck, artifact_head, describe, forget_plugin, load_declared, load_disabled, unmet
 from agent.plugins.dependency_constraints import DependencyBatch, build_constraints
 from agent.plugins.resources import ensure_resources
 from agent.plugins.python_environment import (
@@ -77,6 +77,7 @@ class PluginInstallResult:
     data_path: Path
     source_revision: str
     update_id: str = ""
+    disabled_reason: str = ""
 
 
 @dataclass
@@ -757,6 +758,7 @@ def _activate_plugin_version(
         data_path=data_path,
         source_revision=source_revision,
         update_id=update_id,
+        disabled_reason=describe(package.missing) if package and package.missing else "",
     )
     return _CacheActivation(
         result=result,

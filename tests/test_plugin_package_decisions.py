@@ -45,6 +45,66 @@ def publish_index(repo, need):
     return head, index
 
 
+@pytest.mark.parametrize("need", ["command:sh", ABSENT])
+async def test_offline_install_has_the_same_decision_and_boot_receipt(tmp_path, monkeypatch, need):
+    ws, config, env = prepare(tmp_path, monkeypatch, module("sample"), module("sample").replace("1.0.0", "2"))
+    head, _ = publish_index(tmp_path / "source", need)
+    code, out, err = await _run_cli("pkg", "upgrade", "sample", "--json",
+                                    env=env, workspace=ws, config_path=config)
+    assert code == 0, out + err
+    result, = json.loads(out)
+    assert result["landed"] and result["result"] == "upgraded" and not result["notification"]
+    assert bool(result["disabled_reason"]) == (need == ABSENT)
+    assert load_declared(ws) == ({OWNER: ([need], head)}, None)
+    app = AppRuntime(Config(config, ws), ws)
+    await app.start()
+    try:
+        host = app.core.plugin_manager
+        status = host.read_update(result["update_id"])
+        assert status.disabled_reason == result["disabled_reason"]
+        if need == ABSENT:
+            assert host.generation(OWNER) is None and status.state == "superseded"
+            assert load_disabled(ws)[0][OWNER]["head"] == head
+        else:
+            assert host.generation(OWNER).instance.version == "2" and status.state == "active"
+            assert load_disabled(ws) == ({}, None)
+    finally:
+        await app.shutdown()
+
+
+async def test_failed_declaration_cannot_be_bypassed_by_immediate_enable(tmp_path, monkeypatch):
+    ws, config, env = prepare(tmp_path, monkeypatch, module("sample"), module("sample").replace("1.0.0", "2"))
+    head, _ = publish_index(tmp_path / "source", ABSENT)
+    app = AppRuntime(Config(config, ws), ws)
+    await app.start()
+    host = app.core.plugin_manager
+    try:
+        path = ws / "runtime/declared-needs.json.lock"
+        path.mkdir()
+        code, out, err = await _run_cli("pkg", "upgrade", "sample", "--json",
+                                        env=env, workspace=ws, config_path=config)
+        assert code == 1, out + err
+        result, = json.loads(out)
+        identity = result["update_id"]
+        assert result["result"] == "failed" and host.reload_journal.update(identity).phase == "armed"
+        assert installed_head(tmp_path / "home", OWNER) == head
+        with pytest.raises(IsADirectoryError):
+            await host.set_plugin_enabled(OWNER, True)
+        assert not status_for(host, OWNER)["enabled"]
+        path.rmdir()
+        with pytest.raises(ValueError, match="absent-in-package-tests"):
+            await host.set_plugin_enabled(OWNER, True)
+        assert load_declared(ws) == ({OWNER: ([ABSENT], head)}, None)
+        assert load_disabled(ws)[0][OWNER]["head"] == head
+        status = host.read_update(identity)
+        assert status.landed and status.state == "failed" and status.disabled_reason and status.error
+        assert not status_for(host, OWNER)["enabled"]
+        await host.set_plugin_enabled(OWNER, False)
+        assert host.generation(OWNER) is None
+    finally:
+        await app.shutdown()
+
+
 @pytest.mark.parametrize("client", ["0", "0.05", "5", "disconnect"])
 async def test_host_disables_before_import_even_if_client_leaves(tmp_path, monkeypatch, client):
     marker = tmp_path / "imported"

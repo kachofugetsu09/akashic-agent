@@ -329,15 +329,19 @@ class ReloadJournal:
             for row in conn.execute(query, values).fetchall():
                 update_rollback.rollback(conn, update_rollback.read(conn, row[0]), plugins_home, workspace=self.path.parent.parent, now=_now(), error=error)
 
-    def settle_orphaned_installs(self, plugins_home: Path) -> tuple[tuple[str, str, str], ...]:
+    def settle_orphaned_installs(
+        self, plugins_home: Path, *, plugin_id: str | None = None,
+    ) -> tuple[tuple[str, str, str], ...]:
         """按磁盘指针结算无 runtime 记录的中断安装；调用方已持有发布锁。"""
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             if not update_rollback.check_schema(conn):
                 return ()
-            rows = conn.execute(
-                "SELECT update_id FROM plugin_updates WHERE phase='armed' AND reload_tx_id IS NULL ORDER BY update_id"
-            ).fetchall()
+            query = "SELECT update_id FROM plugin_updates WHERE phase='armed' AND reload_tx_id IS NULL"
+            if plugin_id is None:
+                rows = conn.execute(query + " ORDER BY update_id").fetchall()
+            else:
+                rows = conn.execute(query + " AND plugin_id=?", (plugin_id,)).fetchall()
             updates = tuple(update_rollback.read(conn, str(row[0])) for row in rows)
             return tuple(
                 (update.update_id, update.plugin_id, update_rollback.settle_orphan(

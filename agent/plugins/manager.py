@@ -1538,8 +1538,8 @@ class PluginManager:
         self, plugin_id: str, *, accepted: asyncio.Future[dict[str, object]],
     ) -> dict[str, object]:
         """Disable, CAS-remove, drain the target owners, then finalize its install."""
-        self._check_operation_commit()
         self.require_installed_plugin(plugin_id)
+        await self._settle_before_choice(plugin_id)
         distribution_owned = any(
             f"{source.plugin_name}@{source.marketplace}" == plugin_id for source in self._distribution.sources)
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=False, distribution=self._distribution.root)
@@ -1617,17 +1617,16 @@ class PluginManager:
             if install_cancelled:
                 raise asyncio.CancelledError
             self._check_operation_commit()
-            if package is not None:
-                update = self._reload_journal.update(update_id)
-                if update.package and update.package.missing:
-                    # 不导入、不选择已知缺条件的制品。关闭旧实例也遵守普通换代的许可边界。
-                    handoff = Handoff(None, update_id, None)
-                    if not await self._finish_handoff(update.plugin_id, handoff):
-                        self._defer_handoff(update.plugin_id, handoff)
-                    status = self.read_update(update_id)
-                    if not accepted.done():
-                        accepted.set_result(status)
-                    return status
+            if result.disabled_reason:
+                # 不导入、不选择已知缺条件的制品。关闭旧实例也遵守普通换代的许可边界。
+                plugin_id = f"{result.plugin_name}@{result.marketplace}"
+                handoff = Handoff(None, update_id, None)
+                if not await self._finish_handoff(plugin_id, handoff):
+                    self._defer_handoff(plugin_id, handoff)
+                status = self.read_update(update_id)
+                if not accepted.done():
+                    accepted.set_result(status)
+                return status
             mod = {
                 "name": result.plugin_name,
                 "plugin_root": str(result.installed_path),
@@ -2316,6 +2315,10 @@ class PluginManager:
                 if disabled:
                     affected = self._capture_local_readiness(() if active is None else (active,))
                     if handoff.defer(affected):
+                        # 停用也先提交选择，再等待旧调用。包列表会看到已落地的制品，
+                        # 重复的同版本命令可直接返回原 ID，不再尝试安装。
+                        if selected:
+                            self._remove_selection(plugin_id, selection_ref)
                         return False
                     with reserve_retirement(affected):
                         await self._reconcile_disabled_and_drain(plugin_id)
@@ -2438,6 +2441,8 @@ class PluginManager:
                     or (update.package is not None and update.package.head != await run_file_io(
                         lambda: installed_head(self.installed_plugins_home, plugin_id)))):
                 raise SelectionConflictError(f"{plugin_id} 的安装选择已变化，不能按原请求停用")
+        else:
+            await self._settle_before_choice(plugin_id)
         # 外部前置条件（docker、命令行工具）曾未满足而被关闭的插件，启用前重新检测。
         if enabled:
             if pending is not None:
@@ -2470,6 +2475,16 @@ class PluginManager:
         self._notify_updates()
         return result
 
+    async def _settle_before_choice(self, plugin_id: str) -> None:
+        """上次提交后若附属记录写入失败，先补齐同一决定，避免绕过检查或日后覆盖本次选择。"""
+        self._check_operation_commit()
+        settled = await run_file_io(lambda: self._reload_journal.settle_orphaned_installs(
+            self.installed_plugins_home, plugin_id=plugin_id,
+        ))
+        for identity, _, _ in settled:
+            self._notify_updates(identity)
+        self._check_operation_commit()
+
     # 把重新启用的插件准备为新 generation 并挂入当前 Root。
     async def _select_enabled(self, plugin_id: str, ready: frozenset[str]) -> dict[str, object]:
         mods, _failures = self._discover_modules(record_source_failures=True)
@@ -2500,22 +2515,18 @@ class PluginManager:
                 self._selection.read_input(ref).get("plugin_id") == plugin_id
                 for ref in self._selection_components(selection_ref)
             )
-        if plugin_id in self._active_generations or selected:
+        if selected:
             _ = await self._deactivate_plugin(plugin_id, expected_ref=selection_ref)
+        elif (active := self._active_generations.get(plugin_id)) is not None:
+            # 停用选择已经提交，等待结束后只需退役仍在服务的旧代。
+            self._check_operation_commit()
+            await self._dispose_generation(active, state="retired")
         for generation in tuple(self._draining_generations.get(plugin_id, ())):
             await self._dispose_generation(generation, state="retired")
         if self._draining_generations.get(plugin_id):
             raise RuntimeError(f"插件仍有未关闭的资源 owner，须先 recovery/terminate: {plugin_id}")
 
-    async def _deactivate_plugin(
-        self, plugin_id: str, *, expected_ref: str | None = None,
-        accepted: asyncio.Future[dict[str, object]] | None = None,
-        clear_adoption: bool = False,
-    ) -> dict[str, object]:
-        """Remove one generation from the selection and the same live Root."""
-        active = self._active_generations.get(plugin_id)
-        if expected_ref is None:
-            expected_ref = self._selection.read()
+    def _remove_selection(self, plugin_id: str, expected_ref: str | None, *, clear_adoption: bool = False) -> str:
         components = self._selection_for_plugin(expected_ref, plugin_id, None)
         operation = self._check_operation_commit()
         if clear_adoption:
@@ -2529,6 +2540,18 @@ class PluginManager:
         else:
             selection_ref = self._selection.commit(components, expected_ref=expected_ref)
         operation.committed = selection_ref
+        return selection_ref
+
+    async def _deactivate_plugin(
+        self, plugin_id: str, *, expected_ref: str | None = None,
+        accepted: asyncio.Future[dict[str, object]] | None = None,
+        clear_adoption: bool = False,
+    ) -> dict[str, object]:
+        """Remove one generation from the selection and the same live Root."""
+        active = self._active_generations.get(plugin_id)
+        if expected_ref is None:
+            expected_ref = self._selection.read()
+        selection_ref = self._remove_selection(plugin_id, expected_ref, clear_adoption=clear_adoption)
         if accepted is not None and not accepted.done():
             accepted.set_result({
                 "plugin_id": plugin_id,

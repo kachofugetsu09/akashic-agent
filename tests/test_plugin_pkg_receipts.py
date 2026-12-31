@@ -153,6 +153,13 @@ async def test_pending_upgrade_respects_missing_prerequisite_without_waiting_on_
             assert load_declared(ws)[0][owner] == ([need], head)
             assert load_disabled(ws)[0][owner]["head"] == head
             assert not old.scope.closed and host.read_update(identity).state == "accepted"
+            code, out, err = await _run_cli("pkg", "upgrade", "sample", "--timeout", "0", "--json",
+                                            env=env, workspace=ws, config_path=config)
+            assert code == 0, out + err
+            retry, = json.loads(out)
+            assert retry["result"] == "in-progress" and retry["update_id"] == identity
+            assert retry["landed"] and retry["disabled_reason"] == outcome["disabled_reason"]
+            assert "已安装但未启用" in retry["detail"]
         await asyncio.wait_for(host.wait_idle(), 5)
         assert host.read_update(identity).state == "superseded" and host.generation(owner) is None
         assert old.instance.module.STATE["closes"] == 1

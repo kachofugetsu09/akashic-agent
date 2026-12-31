@@ -381,8 +381,9 @@ def settle_orphan(conn: sqlite3.Connection, update: UpdateRollback, plugins_home
         _ = set_plugin_choice(workspace, update.plugin_id, enabled=intended)
     if update.package is not None:
         update.package.apply(workspace, update.plugin_id)
+    # 修复文件并不能证明此前失败的操作已成功应用。保留失败诊断，实际就绪后再投影恢复。
     _ = conn.execute(
-        "UPDATE plugin_updates SET phase='committed',updated_at=?,error='' WHERE update_id=? AND phase='armed'",
+        "UPDATE plugin_updates SET phase='committed',updated_at=? WHERE update_id=? AND phase='armed'",
         (now, update.update_id),
     )
     return 'committed'
