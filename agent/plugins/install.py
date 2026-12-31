@@ -163,6 +163,7 @@ def install_git_plugin(
     update_id: str | None = None,
     offline_wheels: OfflineWheels | None = None,
     reserved_ids: frozenset[str] = frozenset(),
+    blocked_ids: frozenset[str] = frozenset(),
     takeover: frozenset[str] = frozenset(),
     reject_pending_migrations: bool = False,
     prepare_images: bool = False,
@@ -222,6 +223,8 @@ def install_git_plugin(
         check_plugin_source(clone_root, enforce_drain_safety=True)
         _ = read_initial_config(clone_root)
         plugin_name = _validate_path_segment(static_manifest.name, "插件 name")
+        if f"{plugin_name}@{marketplace}" in blocked_ids:
+            raise RuntimeError(f"{plugin_name}@{marketplace} 正在换代或仍需清理，请查 plugin-status")
         # 已被 Core 吸收的身份不再作为外置插件安装：在写 cache、patch 和安装记录之前拒绝，与 pkg install 的说明一致。
         if (provider := absorbed_plugin_ids().get(f"{plugin_name}@{marketplace}")) is not None:
             raise ValueError(f"{plugin_name}@{marketplace} 已并入 Core 的 {provider} 插件，不再作为扩展包安装")

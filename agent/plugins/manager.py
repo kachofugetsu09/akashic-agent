@@ -61,6 +61,7 @@ from agent.plugins.prerequisites import (
 )
 from agent.plugins.composable import ComposablePlugin
 from agent.plugins.generation import PluginGeneration
+from agent.plugins.handoff import Handoff, reserve_retirement
 from agent.plugins.host import (
     check_host_dependencies as check_host_dependencies,
     provide_host_services as provide_host_services,
@@ -198,8 +199,8 @@ class PluginManager:
         self._image_lock = asyncio.Lock()
         self._pulls: dict[tuple[str, ...], asyncio.Task[None]] = {}
         self._draining_generations: dict[str, list[PluginGeneration]] = {}
-        # 旧代排空超出操作期限时的后台续接：等旧调用结束后关闭旧代并启动已选新代。
-        self._handoffs: dict[str, asyncio.Task[None]] = {}
+        # 后台续接不持操作槽。旧代可在等待时继续服务，真正排空仍由同一个 Fiber 负责。
+        self._handoffs: dict[str, Handoff] = {}
         # The formal local runtime has one Root and one live generation owner map.
         self._live_root: CompositionRoot | None = None
         self._plan_writer: EndpointPlanWriter | None = None
@@ -225,6 +226,9 @@ class PluginManager:
         operation = self._operation
         if operation is not None:
             await asyncio.shield(operation.task)
+        for handoff in tuple(self._handoffs.values()):
+            if self._restart_gate.accepting:
+                await handoff.join_ready()
 
     def _check_operation_commit(self) -> ManagerOperation:
         """耐久提交前同步调用；检查到实际同步提交之间不得 await。
@@ -349,8 +353,11 @@ class PluginManager:
             operation = self._start_operation(
                 work, label=label, background=True, commit_timeout=commit_timeout,
             )
+        return cast(U, await self._observe(operation))
+
+    async def _observe(self, operation: ManagerOperation) -> object:
         try:
-            return cast(U, await observe_operation(operation, deadline=operation.deadline))
+            return await observe_operation(operation, deadline=operation.deadline)
         finally:
             if operation.revoked:
                 self._revoke_operation(operation)
@@ -1052,7 +1059,8 @@ class PluginManager:
         root = self._live_root
         if root is None:
             return ()
-        return root.consumers(fiber for generation in generations for fiber in self._generation_fibers(generation))
+        owners = tuple(fiber for generation in generations for fiber in self._generation_fibers(generation))
+        return (*owners, *root.consumers(owners)) if owners else ()
 
     def _require_local_generation_ready(
         self, generation: PluginGeneration, *, affected: tuple[Fiber, ...] = (),
@@ -1590,6 +1598,7 @@ class PluginManager:
                     update_id=update_id,
                     reserved_ids=frozenset(f"{item.plugin_name}@{item.marketplace}"
                                            for item in self._distribution.sources),
+                    blocked_ids=frozenset(self._drain_blocked_plugins()),
                     reject_pending_migrations=True, prepare_images=True, ready=ready,
                 )
             )
@@ -1972,9 +1981,6 @@ class PluginManager:
         root = self._live_root
         if root is None:
             raise RuntimeError("正式 live Root 尚未建立")
-        affected = self._capture_local_readiness(
-            () if previous is None else (previous,)
-        )
         try:
             if (source := self._drain_blocked_plugins().get(generation.plugin_id)) is not None:
                 raise OperationBusyError(self._drain_busy_text(generation.plugin_id, source))
@@ -2017,11 +2023,18 @@ class PluginManager:
             if config_request_id is not None:
                 self._reload_journal.finish_config_update(config_request_id, "selected")
                 self._publish_config_update(config_request_id)
+            affected = self._capture_local_readiness(() if previous is None else (previous,))
+            handoff = Handoff(replacement_ref, update_id, config_request_id)
+            deferred = previous is not None and handoff.defer(affected)
+            if deferred:
+                await self._dispose_generation(generation, state="discarded")
+                self._check_operation_commit()
+                self._defer_handoff(generation.plugin_id, handoff)
             if update_id is not None and accepted is not None and not accepted.done():
                 accepted.set_result(self.read_update(update_id))
             if not self._operation_can_continue():
                 raise OperationTimeoutError(operation)
-            if previous is not None and not await self._retire_or_hand_off(previous, generation):
+            if previous is not None and (deferred or not await self._retire_or_hand_off(previous, generation, handoff)):
                 return {
                     "plugin_id": generation.plugin_id,
                     "old_generation": previous.generation_id,
@@ -2096,16 +2109,18 @@ class PluginManager:
     # 退役旧代只用本次操作剩余期限的一半等在途调用，另一半留给启动新代；等不完时旧代已停止接纳，
     # 调用与资源原样保留，丢弃本次准备的新代，"旧调用结束→启用已选新代"交给宿主后台续接。
     async def _retire_or_hand_off(
-        self, previous: PluginGeneration, generation: PluginGeneration,
+        self, previous: PluginGeneration, generation: PluginGeneration, handoff: Handoff,
     ) -> bool:
         try:
-            with self._bounded_drain():
+            with reserve_retirement(handoff.branch), self._bounded_drain():
                 await self._dispose_generation(previous, state="retired")
         except BaseException as error:
             if self._stopping or not _drain_timed_out(error):
                 raise
             await self._dispose_generation(generation, state="discarded")
-            self._defer_handoff(previous.plugin_id)
+            handoff.timed_out = True
+            _ = handoff.defer(self._capture_local_readiness((previous,)))
+            self._defer_handoff(previous.plugin_id, handoff)
             return False
         return True
 
@@ -2123,46 +2138,53 @@ class PluginManager:
             drain_deadline.reset(token)
 
     # 登记一次后台续接；停机后不再登记，同一插件只保留一个。
-    def _defer_handoff(self, plugin_id: str) -> None:
+    def _defer_handoff(self, plugin_id: str, handoff: Handoff) -> None:
         if self._stopping or plugin_id in self._handoffs:
-            return
-        task = asyncio.create_task(
-            self._continue_handoff(plugin_id), name=f"plugin-handoff:{plugin_id}", context=TaskContext(),
+            raise RuntimeError(f"无法登记插件换代续接: {plugin_id}")
+        handoff.task = asyncio.create_task(
+            self._continue_handoff(plugin_id, handoff), name=f"plugin-handoff:{plugin_id}", context=TaskContext(),
         )
-        self._handoffs[plugin_id] = task
-        task.add_done_callback(lambda done: self._handoff_finished(plugin_id, done))
+        self._handoffs[plugin_id] = handoff
+        handoff.task.add_done_callback(lambda done: self._handoff_finished(plugin_id, done))
         logger.info("%s", self._handoff_message(plugin_id))
         self._notify_updates()
 
     def _handoff_finished(self, plugin_id: str, task: asyncio.Task[None]) -> None:
-        if self._handoffs.get(plugin_id) is task:
+        handoff = self._handoffs.get(plugin_id)
+        if handoff is not None and handoff.task is task:
+            handoff.reservation.close()
             del self._handoffs[plugin_id]
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.error("插件 %s 的新版本续接失败，需显式 retry: %s", plugin_id, error)
         self._notify_updates()
 
     # 旧代调用全部结束后排队进入普通插件操作完成换代；仍有调用超出期限就回去继续等。
-    async def _continue_handoff(self, plugin_id: str) -> None:
+    async def _continue_handoff(self, plugin_id: str, handoff: Handoff) -> None:
         while not self._stopping:
-            # 1. 不占操作槽，只等已停止接纳的旧 owner 释放在途调用。
-            for fiber in self._handoff_fibers(plugin_id):
-                await fiber.wait_calls_idle()
+            # 1. 等待本批实际许可释放或开始协作监听，不等整个 Task 或整张图。
+            await handoff.wait()
             if self._stopping:
                 return
             # 2. 排队超时说明别的操作还在进行，重启待定就等准入重开；两者都回到第 1 步。
+            label = f"启用 {plugin_id} 的新版本"
             try:
-                if await self._run_operation(
-                    lambda: self._finish_handoff(plugin_id), label=f"启用 {plugin_id} 的新版本",
-                ):
-                    return
+                async with self._admitted(label):
+                    operation = self._start_operation(
+                        lambda: self._finish_handoff(plugin_id, handoff), label=label, background=True,
+                    )
             except OperationBusyError:
                 continue
             except RestartRejectedError:
+                handoff.pause()
                 await self._restart_gate.wait_until_open()
+                continue
+            # 只有排队失败可以重排。插件运行时抛出同名异常也必须结算。
+            if await self._observe(operation):
+                return
 
     # 续接操作：先看当前启停选择，已显式停用就走停用路径只关闭旧 owner 并移出运行选择；
     # 否则选择仍含该插件就关闭旧 owner 并按已选输入启动新代，期间已卸载就只关闭旧代。
-    async def _finish_handoff(self, plugin_id: str) -> bool:
+    async def _finish_handoff(self, plugin_id: str, handoff: Handoff) -> bool:
         disabled = self._explicitly_disabled(plugin_id)
         selection_ref = self._selection.read()
         selected = () if selection_ref is None else tuple(
@@ -2179,36 +2201,34 @@ class PluginManager:
                 if disabled:
                     await self._reconcile_disabled_and_drain(plugin_id)
                 elif selected:
-                    _ = await self._retry_runtime_recovery(plugin_id)
+                    result = await self._retry_runtime_recovery(plugin_id, handoff=handoff)
+                    if result["publication_state"] == "handoff_pending":
+                        return False
+                elif active is not None:
+                    await self._dispose_generation(active, state="retired")
                 for generation in tuple(self._draining_generations.get(plugin_id, ())):
                     await self._dispose_generation(generation, state="retired")
         except BaseException as error:
             if self._stopping or not _drain_timed_out(error):
                 raise
+            handoff.timed_out = True
+            _ = handoff.defer(self._capture_local_readiness(tuple(self._draining_generations.get(plugin_id, ()))))
             return False
         # 配置换代的回执停在 selected：新代就绪后按实际实例结算，免得挡住之后的离线发布。
         self._finish_recovered_config_updates()
         return True
 
-    # 续接要等的 owner：该插件保留的旧代 Fiber 及其消费者里已停止接纳、仍有在途调用的分支。
+    # 只看换代时实际受影响的分支；状态读取不另扫全图。
     def _handoff_fibers(self, plugin_id: str) -> tuple[Fiber, ...]:
-        root = self._live_root
-        owners = tuple(
-            fiber for generation in self._draining_generations.get(plugin_id, ())
-            for fiber in self._generation_fibers(generation)
-        )
-        holders = owners if root is None else (*owners, *root.consumers(owners))
-        return tuple(
-            fiber for fiber in holders
-            if fiber.state is FiberState.UNLOADING and fiber.in_flight_tasks
-        )
+        handoff = self._handoffs.get(plugin_id)
+        if handoff is None:
+            return ()
+        return tuple(dict.fromkeys(fiber for fiber, _, _ in Fiber.handoff_calls(handoff.branch)))
 
     # 还在等的调用数：按持有许可的 Task 去重，同一调用的嵌套许可只算一次。
     def _handoff_calls(self, plugin_id: str) -> int:
-        tasks: set[asyncio.Task[object]] = set()
-        for fiber in self._handoff_fibers(plugin_id):
-            tasks |= fiber.in_flight_tasks
-        return len(tasks)
+        handoff = self._handoffs.get(plugin_id)
+        return 0 if handoff is None else len({task for _, _, task in Fiber.handoff_calls(handoff.branch)})
 
     def _handoff_message(self, plugin_id: str) -> str:
         calls = self._handoff_calls(plugin_id)
@@ -2231,7 +2251,7 @@ class PluginManager:
                 fiber for generation in self._draining_generations.get(plugin_id, ())
                 for fiber in self._generation_fibers(generation)
             )
-            if root is not None:
+            if root is not None and owners:
                 # 固定边找仍持有旧服务的消费者，声明边找等新代服务的消费者，再加它们持有的上游。
                 holders = (*owners, *root.consumers(owners), *root.consumers(owners, declared=True))
                 owners = (*holders, *root.providers(holders))
@@ -2378,8 +2398,11 @@ class PluginManager:
     async def retry_runtime_recovery(self, plugin_id: str) -> dict[str, object]:
         return await self._run_operation(lambda: self._retry_runtime_recovery(plugin_id), label=f"恢复 {plugin_id}")
 
-    async def _retry_runtime_recovery(self, plugin_id: str) -> dict[str, object]:
+    async def _retry_runtime_recovery(self, plugin_id: str, *, handoff: Handoff | None = None) -> dict[str, object]:
         """关闭保留的局部 owner 后重新加载当前已选安装模块。"""
+        if handoff is None and plugin_id in self._handoffs:
+            return {"plugin_id": plugin_id, "publication_state": "handoff_pending",
+                    "message": self._handoff_message(plugin_id)}
         root = self._live_root
         selection_ref = self._selection.read()
         if root is None or selection_ref is None:
@@ -2406,13 +2429,24 @@ class PluginManager:
             if not any(owner is prior for prior in owners[:index])
         )
         affected = self._capture_local_readiness(unique_owners)
-        for owner in unique_owners:
-            await self._dispose_generation(owner, state="retired")
-        self._check_operation_commit()
+        if handoff is not None and handoff.defer(affected):
+            return {"plugin_id": plugin_id, "publication_state": "handoff_pending"}
         fresh = self._selected_generations(
             selected, root, workspace=self._workspace, sources={}, register_live=False,
         )[plugin_id]
         try:
+            if handoff is not None:
+                if (fresh.source_revision != record["source_revision"]
+                        or fresh.config_revision != record["config_revision"]
+                        or self._selection.read() != selection_ref):
+                    raise SelectionConflictError(f"{plugin_id} 换代等待期间输入已变更，请重新加载")
+                # 固定本次要启动的模块，仍不获取正式资源。导入失败时保持旧服务。
+                await self._load_live_generation(fresh)
+            self._check_operation_commit()
+            with reserve_retirement(affected):
+                for owner in unique_owners:
+                    await self._dispose_generation(owner, state="retired")
+            self._check_operation_commit()
             await self._start_local_generation(fresh, affected=affected)
         except BaseException:
             retained_pre_fiber_failure = (
@@ -2969,7 +3003,7 @@ class PluginManager:
             for pull in self._pulls.values():
                 _ = pull.cancel()
             for handoff in self._handoffs.values():
-                _ = handoff.cancel()
+                _ = handoff.task.cancel()
             operation = ManagerOperation(deadline)
             self._operation = operation
             operation.task = asyncio.create_task(
@@ -2989,7 +3023,7 @@ class PluginManager:
         if self._pulls:
             _ = await asyncio.wait(tuple(self._pulls.values()))
         if self._handoffs:
-            _ = await asyncio.wait(tuple(self._handoffs.values()))
+            _ = await asyncio.wait(tuple(handoff.task for handoff in self._handoffs.values()))
         # 各 Fiber 的在途调用排空预留停机收尾窗口，避免 Fiber 排空超时与外层操作截止同刻触发而冲掉 GenerationCleanupPending 交接。
         operation = current_operation.get()
         fiber_deadline: float | None = None

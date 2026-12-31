@@ -813,7 +813,8 @@ class OwnerCall:
     """
 
     __slots__ = ("_fiber", "_activation", "_admission_closed", "_released",
-                 "_releasable", "_pending_scope", "_entered_task", "_root_scope")
+                 "_releasable", "_pending_scope", "_entered_task", "_root_scope",
+                 "_monitors", "_handoff")
 
     def __init__(
         self,
@@ -831,6 +832,19 @@ class OwnerCall:
         self._pending_scope = False
         self._entered_task: asyncio.Task[object] | None = None
         self._root_scope: RuntimeScope | None = None
+        self._monitors = 0
+        self._handoff: asyncio.Future[None] | None = None
+
+    def handoff_waiter(self) -> asyncio.Future[None]:
+        """只在准备换代时订阅这份许可，不要求仍在服务的 Fiber 整体空闲。"""
+        if self._handoff is None:
+            self._handoff = asyncio.get_running_loop().create_future()
+        return self._handoff
+
+    def _wake_handoff(self) -> None:
+        waiter, self._handoff = self._handoff, None
+        if waiter is not None and not waiter.done():
+            waiter.set_result(None)
 
     @property
     def activation(self) -> object:
@@ -974,9 +988,14 @@ class RuntimeScope:
         return task.cancelling() == 0
 
     async def wait_admission_closed(self) -> None:
-        """等待本 activation 停止新接纳；不代表已接纳调用已结束。"""
-
-        await self._call._admission_closed.wait()
+        """此许可协作监听关门；关闭仍须等实际 release，监听不授权取消别的许可。"""
+        call = self._call
+        call._monitors += 1
+        call._wake_handoff()
+        try:
+            await call._admission_closed.wait()
+        finally:
+            call._monitors -= 1
 
     def __enter__(self) -> "RuntimeScope":
         if self._closed or self._entered_task is not None:
@@ -1004,6 +1023,8 @@ class RuntimeScope:
         self._entered_task = task
         self._call._pending_scope = False
         self._call._entered_task = task
+        if self._call._handoff is not None:
+            self._call._wake_handoff()
         if self._call._releasable:
             self._call._root_scope = (
                 parent._call._root_scope
@@ -1132,6 +1153,7 @@ class Fiber:
         # 接纳条件即 state==ACTIVE 且 activation token 匹配，不另设独立事实。
         # 许可对象本身即键——嵌套 scope 可据此取回当前 Task 的真实许可。
         self._in_flight_calls: dict[OwnerCall, asyncio.Task[object]] = {}
+        self._retiring = 0
         self._calls_idle = asyncio.Event()
         self._calls_idle.set()
         # activation-local 事实：就绪闸与 STOPPING 完成标志随每次 _load 重建。
@@ -1213,7 +1235,8 @@ class Fiber:
                 "OWNER_CALL_CONTEXT",
                 f"{self.name} 的调用接纳需要实际 Task 上下文",
             )
-        if self.state != FiberState.ACTIVE or self._activation_token is None:
+        if (self.state != FiberState.ACTIVE or self._activation_token is None
+                or (self._retiring and not releasable)):
             raise CompositionError(
                 "OWNER_UNAVAILABLE",
                 f"{self.name} 当前 activation 不接纳新调用",
@@ -1300,6 +1323,28 @@ class Fiber:
     def in_flight_tasks(self) -> frozenset[asyncio.Task[object]]:
         return frozenset(self._in_flight_calls.values())
 
+    @staticmethod
+    def handoff_calls(branch: tuple[Fiber, ...]) -> Iterator[tuple[Fiber, OwnerCall, asyncio.Task[object]]]:
+        """仅分支内 spawn 任务随卸载停止。关门后仍以每份许可的物理释放为准。"""
+        managed = {task for fiber in branch for task in fiber._tasks}
+        for fiber in branch:
+            for call, task in fiber._in_flight_calls.items():
+                if fiber.state is FiberState.UNLOADING or (
+                    not call._monitors and (call._pending_scope or (not call._releasable and task not in managed))
+                ):
+                    yield fiber, call, task
+
+    @contextmanager
+    def reserve_retirement(self) -> Iterator[None]:
+        """封住最后一次检查至 dispose 之间的新写入；已接纳的 retain 和新 activation 不受影响。"""
+        token = self._activation_token
+        self._retiring += 1
+        try:
+            yield
+        finally:
+            if self._activation_token is token:
+                self._retiring -= 1
+
     # 等已接纳的调用全部释放，不改变任何状态；只用于已停止接纳的 owner。
     async def wait_calls_idle(self) -> None:
         _ = await self._calls_idle.wait()
@@ -1309,6 +1354,8 @@ class Fiber:
             raise CompositionError(
                 "OWNER_CALL_RELEASED", f"{self.name} 的调用句柄不能重复释放"
             )
+        if call._handoff is not None:
+            call._wake_handoff()
         if not self._in_flight_calls:
             self._calls_idle.set()
 
@@ -1384,6 +1431,7 @@ class Fiber:
         # 1. Freeze the dependency values for this activation.
         self.state = FiberState.LOADING
         self._activation_token = object()
+        self._retiring = 0
         self._admission_closed = asyncio.Event()
         self._admission_callbacks = []
         # 就绪闸与停止事实属本次 activation；旧 coroutine 不会等到
@@ -1929,23 +1977,30 @@ class CompositionRoot:
     def consumers(self, owners: Iterable[Fiber], *, declared: bool = False) -> tuple[Fiber, ...]:
         """计算子作用域与依赖闭包；换代前读固定边，换代后读当前声明。"""
         initial = set(owners)
+        if not initial:
+            return ()
+        downstream: dict[Fiber, list[Fiber]] = {}
+        for candidate in self._fibers.values():
+            if candidate in initial or candidate.state == FiberState.DISPOSED:
+                continue
+            if candidate.parent is not None:
+                downstream.setdefault(candidate.parent, []).append(candidate)
+            providers = (
+                (self._providers.get(key) for key in candidate.dependencies)
+                if declared else candidate.dependency_store.values()
+            )
+            for provider in providers:
+                if provider is not None:
+                    downstream.setdefault(provider.owner, []).append(candidate)
         affected = set(initial)
-        changed = True
-        while changed:
-            changed = False
-            for candidate in self._fibers.values():
-                if candidate in affected or candidate.state == FiberState.DISPOSED:
-                    continue
-                providers = (
-                    (self._providers.get(key) for key in candidate.dependencies)
-                    if declared else candidate.dependency_store.values()
-                )
-                if candidate.parent in affected or any(
-                    provider is not None and provider.owner in affected for provider in providers
-                ):
+        pending = list(initial)
+        while pending:
+            for candidate in downstream.get(pending.pop(), ()):
+                if candidate not in affected:
                     affected.add(candidate)
-                    changed = True
-        return tuple(fiber for fiber in self._fibers.values() if fiber in affected - initial)
+                    pending.append(candidate)
+        affected.difference_update(initial)
+        return tuple(fiber for fiber in self._fibers.values() if fiber in affected)
 
     # 上游闭包：owner 固定持有的提供方及其父作用域；它们卸载时要等这些 owner 先关闭。
     def providers(self, owners: Iterable[Fiber]) -> tuple[Fiber, ...]:
