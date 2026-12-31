@@ -853,7 +853,7 @@ class OwnerCall:
             self._handoff = asyncio.get_running_loop().create_future()
         return self._handoff
 
-    def _wake_handoff(self) -> None:
+    def _signal_handoff(self) -> None:
         waiter, self._handoff = self._handoff, None
         if waiter is not None and not waiter.done():
             waiter.set_result(None)
@@ -1003,7 +1003,7 @@ class RuntimeScope:
         """此许可协作监听关门；关闭仍须等实际 release，监听不授权取消别的许可。"""
         call = self._call
         call._monitors += 1
-        call._wake_handoff()
+        call._signal_handoff()
         try:
             await call._admission_closed.wait()
         finally:
@@ -1036,7 +1036,7 @@ class RuntimeScope:
         self._call._pending_scope = False
         self._call._entered_task = task
         if self._call._handoff is not None:
-            self._call._wake_handoff()
+            self._call._signal_handoff()
         if self._call._releasable:
             self._call._root_scope = (
                 parent._call._root_scope
@@ -1370,7 +1370,7 @@ class Fiber:
                 "OWNER_CALL_RELEASED", f"{self.name} 的调用句柄不能重复释放"
             )
         if call._handoff is not None:
-            call._wake_handoff()
+            call._signal_handoff()
         if not self._in_flight_calls:
             self._calls_idle.set()
 

@@ -413,6 +413,13 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
 
 - `PluginSelection` 是持久选择的唯一提交点；accepted 不等于 active。重启使用已提交选择，
   不跟随未提交的安装输入。没有候选 Root 的晋升或 stable/latest 双视图。
+- `PLUGIN_UPDATES` 仍通过 `install/read/status/changes` 提交或观察请求。新增可选的
+  `attest_origin(ctx, context)` 固定实际发起插件及原生调用引用，证明仅在本 Root 有效。
+  `register_origin(ctx, bind)` 由一个接收方随 activation 登记，旧宿主可通过能力检测跳过。
+  本地管理口只为新生成的 ID 校验证明并调用
+  `await bind(update_id, issuer, session_id, call_message_id, call_part_index)`。
+  返回真表示已固定会话。接收方必须核对真实账本和工具归属，不能仅凭环境变量投递。
+  登记结束后释放接收方许可，再执行安装。等待、失败和恢复字段见 [0072](../decisions/0072-single-graph-local-plugin-updates.md)。
 - Generation 记录实际代码、配置和环境来源。局部排空由组合内核拥有，安装与应用恢复由 Manager 拥有；
   `agent.plugins.host` 用明确宿主端口装配消息、客户端投影与安装接口，不接收 Manager 实例。
 - `binding` 固定业务选择及来源证据，恢复调用当前兼容 provider；缺失或不兼容明确失败。

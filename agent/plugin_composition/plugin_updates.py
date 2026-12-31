@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import hmac
+import json
+import secrets
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from agent.plugin_composition.context import Context
-from agent.plugin_composition.model import ServiceKey
+from agent.plugin_composition.model import FiberState, ServiceKey
+
+type OriginHandler = Callable[[str, str, str, str, int], Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +51,55 @@ class PluginUpdates:
 
     def __init__(self, host: PluginInstallPort | None):
         self._host = host
+        self._origin_key = secrets.token_bytes(32)
+        self._origin: tuple[Context, OriginHandler] | None = None
+
+    async def register_origin(self, ctx: Context, bind: OriginHandler) -> None:
+        """沿当前更新端口登记一个可选接收方，随提供方 activation 退出。"""
+        _ = self._check(ctx)
+
+        def setup() -> Callable[[], None]:
+            if self._origin is not None:
+                raise RuntimeError("已有更新来源接收方")
+            self._origin = (ctx, ctx.entrypoint(bind))
+
+            def remove() -> None:
+                self._origin = None
+
+            return remove
+
+        _ = await ctx.effect(setup, label="update-origin")
+
+    def _tag(self, issuer: str, context: str) -> str:
+        return hmac.digest(self._origin_key, f"{issuer}\0{context}".encode(), "sha256").hex()
+
+    def attest_origin(self, ctx: Context, context: str) -> str:
+        """执行进程启动前签发，仅当前 Root 有效。签发者来自调用许可。"""
+        issuer = ctx.require_runtime_identity(PLUGIN_UPDATES, self).plugin_id
+        return f"{issuer}.{self._tag(issuer, context)}"
+
+    async def bind_origin(self, ctx: Context, identity: str, context: str, proof: str, boot_id: str) -> bool:
+        """环境字符串自身没有指向某个会话的权限，旧 boot 或缺失证明均不绑定。"""
+        _ = self._check(ctx)
+        issuer, _, tag = proof.rpartition(".")
+        if not issuer or not tag.isascii() or not hmac.compare_digest(tag, self._tag(issuer, context)):
+            return False
+        try:
+            origin: object = json.loads(context)
+        except json.JSONDecodeError:
+            return False
+        match origin:
+            case {"session_id": str(session), "call_message_id": str(message),
+                  "call_part_index": int(index), "boot_id": str(boot)} if (
+                boot == boot_id and 0 < len(session) <= 256 and 0 < len(message) <= 256
+                and type(index) is int and index >= 0
+            ):
+                registered = self._origin
+                if registered is None or registered[0].fiber.state != FiberState.ACTIVE:
+                    return False
+                return await registered[1](identity, issuer, session, message, index)
+            case _:
+                return False
 
     def _check(self, ctx: Context) -> PluginInstallPort:
         _ = ctx.require_runtime_identity(PLUGIN_UPDATES, self)

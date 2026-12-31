@@ -151,7 +151,11 @@ def login_link(runtime_env: Path) -> str:
 # 包管理转发到运行中的 Core 容器，自动带上这台机器的 config 与 workspace；退出码原样返回。
 def pkg(args: argparse.Namespace) -> dict[str, object]:
     values = read_environment(args.runtime_env)
-    command = ["docker", "exec", *(["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []), values.get("AKASHIC_CONTAINER_NAME", "akashic-core"),
+    # 按名称透传，原生调用引用与证明值不进入 docker 参数或命令日志。
+    names = ("AKASHIC_CALL_CONTEXT", "AKASHIC_CALL_PROOF")
+    origin = [arg for name in names for arg in ("--env", name)] if all(os.environ.get(n) for n in names) else []
+    command = ["docker", "exec", *(["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []),
+               *origin, values.get("AKASHIC_CONTAINER_NAME", "akashic-core"),
                "/opt/venv/bin/python", "/opt/akashic/source/main.py", "pkg", *args.pkg_args,
                "--config", values["AKASHIC_CONFIG"], "--workspace", values["AKASHIC_WORKSPACE"]]
     raise SystemExit(subprocess.run(command, check=False).returncode)

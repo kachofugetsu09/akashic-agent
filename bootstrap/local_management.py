@@ -47,7 +47,7 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
         raise ValueError("管理请求必须是字符串数组")
     match cast(list[str], args):
         case ["plugin-status"]:
-            return updates.status(ctx)
+            return {**updates.status(ctx), "native_install": True}
         case ["plugin-status", identity] if 0 < len(identity) <= 256:
             status = updates.read(ctx, identity)
             if status is None:
@@ -58,6 +58,25 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
         ):
             status = await updates.install(ctx, identity, source=source, marketplace=market,
                                            ref=ref, sparse=tuple(sparse))
+        case ["plugin-install-native", source, market, ref, raw, proof] if (
+            0 < len(source) <= 4096 and 0 < len(market) <= 128 and len(ref) <= 1024
+            and len(raw) <= 4096 and len(proof) <= 512
+        ):
+            # 仅给本次新请求登记来源，禁止拿已有 update_id 改投。登记完即释放业务插件作用域。
+            identity = uuid4().hex
+            bound = bool(raw and proof) and await updates.bind_origin(
+                ctx, identity, raw, proof, ctx.require(RESTART_GATE).boot_id,
+            )
+            try:
+                status = await updates.install(ctx, identity, source=source, marketplace=market, ref=ref)
+            except Exception:
+                # 只有 journal 已记下真实失败时才把异常转换成可查回执。
+                recorded = updates.read(ctx, identity)
+                if recorded is None or recorded.state != "failed":
+                    raise
+                status = recorded
+            return {**asdict(status), "terminal": status.state != "accepted",
+                    "notification": "bound" if bound else "unbound"}
         case ["plugin-uninstall", plugin_id] if 0 < len(plugin_id) <= 256:
             return await updates.uninstall(ctx, plugin_id)
         case ["plugin-prerequisites", *needs] if len(needs) <= 32:
@@ -140,7 +159,9 @@ async def mount(root: CompositionRoot, workspace: Path) -> None:
 def request(workspace: Path, *args: str) -> dict[str, object]:
     with socket.socket(socket.AF_UNIX) as stream:
         # 启用与在线安装可能先在管理操作之外等待 Controller 准备镜像。
-        preparing = args[:1] == ("plugin-install",) or args[:1] == ("plugin-set-enabled",) and args[-1] == "on"
+        preparing = args[:1] in (("plugin-install",), ("plugin-install-native",)) or (
+            args[:1] == ("plugin-set-enabled",) and args[-1] == "on"
+        )
         stream.settimeout(300 + CONTROLLER_TIMEOUT_S if preparing else 300)
         stream.connect(str(_endpoint(workspace)))
         _check_peer(stream)

@@ -40,6 +40,16 @@ akashic-release pkg upgrade calendar           # 只升级一个
 
 在线批量升级按来源索引里的依赖顺序处理本次选中的包。公共合同变化时，提供方及依赖它的新版本会显示 `restart-required`，当前版本继续运行，下次启动才切换。若提示镜像准备失败，修复后重新运行 `pkg upgrade <包名>`。磁盘热加载可手动重扫同一版本。
 
+在线安装或升级返回 `in-progress` 和 `update_id` 时，宿主已接手。让发起更新的命令和当前回复结束，它们可能还在使用旧版本。等待期间旧版本通常继续服务。持续有请求时，宿主会逐步限制阻塞切换的插件接收新写入，等已接收的调用结束再切换。无需反复升级。
+
+加 `--json` 可取得每个包的回执。带更新 ID 的 `in-progress` 本身不会导致退出码为 1。确认生效要看运行时 CLI 的 `plugin-status <update_id>` 返回 `active`。在 Akashic 的 Shell 里可运行
+
+```sh
+"$AKASHIC_RUNTIME_CLI" plugin-status '<update_id>' --config "$AKASHIC_CONFIG" --workspace "$AKASHIC_WORKSPACE"
+```
+
+`notification=bound` 表示已登记原会话，超出排空预算仍在等待时会有一次提醒，随后报告实际结果。`unbound` 表示没有登记会话，请保留更新 ID 自行查询。单独打开的命令行不会把结果发给最近聊天的人。旧版本缺少这些字段时也请主动查询。
+
 ### 私有源
 
 和 [akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins) 同样结构的仓库都可以当插件来源，可以登记多个，类似 pacman 的仓库。
