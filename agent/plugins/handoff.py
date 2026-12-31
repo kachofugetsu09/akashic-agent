@@ -22,8 +22,9 @@ def _identity(value: str | None) -> str:
 def reserve_retirement(branch: tuple[Fiber, ...]) -> Iterator[None]:
     """Close the race between the final check and asynchronous disposal."""
     with ExitStack() as stack:
+        managed = Fiber.managed_tasks(branch)
         for fiber in branch:
-            stack.enter_context(fiber.reserve_retirement())
+            stack.enter_context(fiber.reserve_retirement(managed=managed))
         yield
 
 
@@ -52,17 +53,18 @@ class Handoff:
     def defer(self, branch: tuple[Fiber, ...]) -> bool:
         """Snapshot permits synchronously. Recheck the actual branch on every admission."""
         self.branch = branch
-        waiters: list[asyncio.Future[None]] = []
-        for fiber, call, _ in Fiber.handoff_calls(branch):
-            waiters.append(call.handoff_waiter())
-            # Give two overlapping batches open admission. Then limit fresh writers
-            # on the contended activations only. Retains and reads can still enter.
-            if self.rounds >= 2 and not self.timed_out and fiber.context not in self.limited:
-                self.reservation.enter_context(fiber.reserve_retirement())
-                self.limited.add(fiber.context)
-        self.batch = tuple(waiters)
+        calls = tuple(Fiber.handoff_calls(branch))
+        self.batch = tuple(call.handoff_waiter() for _, call, _ in calls)
         if not self.batch:
             return False
+        # Give two overlapping batches open admission. Preserve continuations of
+        # the admitted calls even when they enter a different contended owner.
+        if self.rounds >= 2 and not self.timed_out:
+            admitted = frozenset(call for _, call, _ in calls)
+            for fiber, _, _ in calls:
+                if fiber.context not in self.limited:
+                    self.reservation.enter_context(fiber.reserve_retirement(admitted))
+                    self.limited.add(fiber.context)
         self.rounds += 1
         self.pause()
         return True

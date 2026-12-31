@@ -154,7 +154,7 @@ v4 组件记录只新增；旧记录和正式数据不改写、不自动迁移�
 | 有界借用 | `with ctx.borrow(KEY) as service` | 按调用选择可选 provider 并保护其寿命；缺席返回 None，不得越过 scope 使用服务 |
 | 执行入口 | `ctx.entrypoint(handler)` | 同步/异步调用均由框架接纳实际 provider；不包装生成器 |
 | Effect | `await ctx.effect(setup, label="client")` | `setup`（可异步）只返回一个 cleanup 或 `None`；不解释 iterable 或生成器。Fiber 逆序关闭，成功才解除 owner；失败保留句柄与依赖供显式重试 |
-| 后台任务 | `await ctx.spawn(run(), name="poll")` | 任务绑定实际 owner；失败进入 Fiber 状态，卸载先取消并等待任务，再排空外部调用 |
+| 后台任务 | `await ctx.spawn(run(), name="poll")` | 任务绑定实际 owner，失败进入 Fiber 状态。卸载先请求任务停止，等待其许可和外部调用实际释放，再完成任务清理 |
 | Health | `health = await ctx.health("upstream")` | `degrade(reason)` / `recover()`；required 项参与 readiness |
 | Incident | `ctx.report_incident("fetch", "timeout")` | 记录历史失败，不隐式改变 Health |
 | 数据根 | `ctx.data_root` | 插件 owner 的正式数据根；换代不回滚或自动减少数据 |
@@ -420,6 +420,13 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
   `await bind(update_id, issuer, session_id, call_message_id, call_part_index)`。
   返回真表示已固定会话。接收方必须核对真实账本和工具归属，不能仅凭环境变量投递。
   登记结束后释放接收方许可，再执行安装。等待、失败和恢复字段见 [0072](../decisions/0072-single-graph-local-plugin-updates.md)。
+  执行方只给本次命令传入 `AKASHIC_CALL_CONTEXT`（原 JSON 字符串，含 `session_id`、
+  `call_message_id`、`call_part_index`、`boot_id`）及 `AKASHIC_CALL_PROOF`。不得写入登录快照、
+  常驻执行进程或更新记录，也不应传给安装器。证明绑定调用引用，可用于同一命令内的多包安装。
+  本地管理口 `plugin-status` 返回 `native_install: true` 时，包命令可调用
+  `plugin-install-native SOURCE MARKET REF CONTEXT PROOF`。缺少来源时后两项传空串。
+  回执的 `notification` 表示来源登记结果，`bound` 只承诺已绑定会话，`unbound` 时按 ID 查询。
+  老宿主继续使用原 `plugin-install` 请求和参数。
 - Generation 记录实际代码、配置和环境来源。局部排空由组合内核拥有，安装与应用恢复由 Manager 拥有；
   `agent.plugins.host` 用明确宿主端口装配消息、客户端投影与安装接口，不接收 Manager 实例。
 - `binding` 固定业务选择及来源证据，恢复调用当前兼容 provider；缺失或不兼容明确失败。

@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from agent.plugin_composition import FiberState, context
+from agent.plugin_composition import CompositionError, FiberState, context
+from agent.plugins.bundles import set_plugin_choice
 from agent.plugins.manager import PluginManager
 from tests.test_plugin_handoff import install, release
-from tests.test_plugin_uninstall_root_drain import installed_host, status_for
+from tests.test_plugin_uninstall_root_drain import installed_host, operation_status, status_for
 
 
 async def test_pending_report_is_bounded_and_tracks_real_scope_owners(tmp_path):
@@ -113,24 +114,42 @@ async def test_failure_survives_unrelated_operation_and_projects_explicit_recove
         await boot.terminate_all()
 
 
-async def test_monitor_late_release_is_a_recoverable_physical_drain_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["capture", "spawn", "read"])
+async def test_late_release_is_a_recoverable_physical_drain_timeout(tmp_path, monkeypatch, kind):
     host, _, _ = installed_host(tmp_path)
     await host.load_all()
     monkeypatch.setattr(context, "_CALL_DRAIN_TIMEOUT", 0.05)
     release(tmp_path / "target", "target")
+    release(tmp_path / "peer", "peer")
     old = host.generation("target@lab")
     ctx = old.fiber.context
     entered, leave = asyncio.Event(), asyncio.Event()
-    async with ctx.runtime_scope():
-        permit = ctx.capture_runtime_scope()
-
     async def connection():
         async with permit:
             entered.set()
             await permit.wait_admission_closed()
             await leave.wait()
 
-    job = asyncio.create_task(connection())
+    async def slow_cleanup():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await leave.wait()
+            raise
+
+    async def read():
+        async with ctx.read_scope():
+            await slow_cleanup()
+
+    if kind == "capture":
+        async with ctx.runtime_scope():
+            permit = ctx.capture_runtime_scope()
+        job = asyncio.create_task(connection())
+    elif kind == "spawn":
+        job = await ctx.spawn(slow_cleanup(), name="private-task")
+    else:
+        job = asyncio.create_task(read())
     try:
         async with asyncio.timeout(10):
             await entered.wait()
@@ -140,11 +159,15 @@ async def test_monitor_late_release_is_a_recoverable_physical_drain_timeout(tmp_
             assert waiting.state == "accepted" and not waiting.error
             assert waiting.handoff["phase"] == "drain_timeout" and waiting.handoff["timed_out"]
             blockers = waiting.handoff["blockers"]
-            assert isinstance(blockers, list) and blockers[0]["kind"] == "capture"
+            assert isinstance(blockers, list) and blockers[0]["kind"] == kind
             assert old.fiber.state == FiberState.UNLOADING and not job.done()
             assert host.reload_journal.pending_recovery()
+            await install(host, tmp_path / "peer", "independent")
+            await host.wait_idle()
+            assert host.read_update("independent").state == "active" and not old.scope.closed
             leave.set()
-            await job
+            await asyncio.gather(job, return_exceptions=True)
+            assert job.cancelled() == (kind != "capture")
             await host.wait_idle()
             final = host.read_update("late")
             assert final.state == "active" and final.handoff["timed_out"]
@@ -152,7 +175,36 @@ async def test_monitor_late_release_is_a_recoverable_physical_drain_timeout(tmp_
             assert old.scope.closed and not host.reload_journal.pending_recovery()
     finally:
         leave.set()
-        await job
+        await asyncio.gather(job, return_exceptions=True)
+        await host.terminate_all()
+
+
+async def test_plugin_cleanup_cannot_trigger_retry_by_reusing_drain_error_code(tmp_path):
+    host, _, _ = installed_host(tmp_path)
+    await host.load_all()
+    release(tmp_path / "target", "target")
+    old = host.generation("target@lab")
+    attempts = []
+
+    async def cleanup():
+        attempts.append("close")
+        if len(attempts) == 1:
+            raise CompositionError("OWNER_CALL_DRAIN_TIMEOUT", "private plugin failure")
+
+    try:
+        async with old.fiber.context.runtime_scope():
+            await old.fiber.context.effect(lambda: cleanup)
+            await install(host, tmp_path / "target", "similar-code")
+            pending = host._handoffs["target@lab"].task
+        result, = await asyncio.wait_for(asyncio.gather(pending, return_exceptions=True), 6)
+        failed = host.read_update("similar-code")
+        assert isinstance(result, Exception) and attempts == ["close"]
+        assert failed.state == "failed" and not failed.handoff["timed_out"]
+        assert "private" not in failed.error and failed.error == host.reload_journal.update("similar-code").error
+        assert operation_status(host)["update_id"] == "similar-code"
+        await host.retry_runtime_recovery("target@lab")
+        assert attempts == ["close", "close"] and host.read_update("similar-code").state == "active"
+    finally:
         await host.terminate_all()
 
 
@@ -209,3 +261,30 @@ async def test_config_selection_reports_background_failure_and_recovery(tmp_path
                 await host.terminate_all()
     finally:
         await host.terminate_all()
+
+
+async def test_disabled_before_config_activation_keeps_superseded_receipt_after_boot(tmp_path):
+    host, _, workspace = installed_host(tmp_path)
+    await host.load_all()
+    owner = "target@lab"
+    old = host.generation(owner)
+    try:
+        async with asyncio.timeout(8), old.fiber.context.runtime_scope():
+            assert old.input_ref is not None
+            await host.apply_config_input(owner, "later", old.input_ref, {"mode": "later"})
+            await host.wait_idle()
+            assert host.read_config_update(owner, "later")["state"] == "selected"
+            set_plugin_choice(workspace, owner, enabled=False)
+        await asyncio.wait_for(host.wait_idle(), 4)
+        assert host.generation(owner) is None
+        assert host.read_config_update(owner, "later")["state"] == "superseded"
+    finally:
+        await host.terminate_all()
+    boot = PluginManager([], workspace=workspace, installed_cache_root=tmp_path / "home/cache")
+    try:
+        await boot.load_all()
+        row = boot.read_config_update(owner, "later")
+        assert row["state"] == "superseded" and not row["error"] and not row["selected"]
+        assert boot.generation(owner) is None
+    finally:
+        await boot.terminate_all()

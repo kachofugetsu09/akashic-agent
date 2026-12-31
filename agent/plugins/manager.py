@@ -26,13 +26,12 @@ from agent.plugins.execution import (
     ExecutionAccess,
 )
 from agent.plugin_composition import (
-    CompositionError,
     CompositionRoot,
     FiberState,
     PluginRuntime,
 )
 from agent.plugin_composition.config_input import CONFIG_INPUT, load_config, save_config, config_bytes, config_refs, _credential_path
-from agent.plugin_composition.context import Fiber, drain_deadline
+from agent.plugin_composition.context import Fiber, OwnerCallDrainTimeout, drain_deadline
 from agent.plugin_composition.endpoints import GUARD_PROTOCOL, EndpointPlanWriter
 from agent.plugin_composition.credentials import CredentialClients
 from agent.plugin_composition.model import (
@@ -1401,8 +1400,10 @@ class PluginManager:
         )
         if settled and selected and generation is not None and generation.state == "active" and generation.input_ref == row["input_ref"] and self._generation_is_locally_ready(generation):
             row["state"] = "active"
+        elif row["state"] in ("selected", "active") and not selected:
+            row["state"] = "superseded"
         elif row["state"] == "active":
-            row["state"] = "superseded" if not selected else "failed"
+            row["state"] = "failed"
         row["selected"] = selected
         row.pop("pending_config")
         return row
@@ -1461,6 +1462,9 @@ class PluginManager:
             if input_ref in components:
                 self._publish_config_update(request_id)
                 self._reload_journal.finish_config_update(request_id, "selected")
+            elif row["state"] == "selected" and row["pending_config"] is None:
+                # 已正式采用并发布，后续选择将它取代。保留事实供原请求投影 superseded。
+                continue
             else:
                 self._reload_journal.clear_pending_config(request_id)
                 if row["state"] != "failed":
@@ -2222,6 +2226,7 @@ class PluginManager:
                 async with self._admitted(label):
                     operation = self._start_operation(
                         lambda: self._finish_handoff(plugin_id, handoff), label=label, background=True,
+                        update_id=handoff.update_id,
                     )
             except OperationBusyError:
                 continue
@@ -2480,9 +2485,20 @@ class PluginManager:
             if not any(owner is prior for prior in owners[:index])
         )
         affected = self._capture_local_readiness(unique_owners)
-        if handoff is not None and handoff.defer(affected):
-            return {"plugin_id": plugin_id, "publication_state": "handoff_pending"}
-        if handoff is not None:
+
+        async def close_owners() -> None:
+            self._check_operation_commit()
+            for owner in unique_owners:
+                await self._dispose_generation(owner, state="retired")
+            self._check_operation_commit()
+
+        if handoff is None:
+            # 显式恢复沿用清理优先的顺序，损坏的新输入不能阻止清理旧 owner。
+            with reserve_retirement(affected):
+                await close_owners()
+        else:
+            if handoff.defer(affected):
+                return {"plugin_id": plugin_id, "publication_state": "handoff_pending"}
             handoff.stage = "核对和导入已选输入"
         fresh = self._selected_generations(
             selected, root, workspace=self._workspace, sources={}, register_live=False,
@@ -2493,15 +2509,11 @@ class PluginManager:
                         or fresh.config_revision != record["config_revision"]
                         or self._selection.read() != selection_ref):
                     raise SelectionConflictError(f"{plugin_id} 换代等待期间输入已变更，请重新加载")
-                # 固定本次要启动的模块，仍不获取正式资源。导入失败时保持旧服务。
-                await self._load_live_generation(fresh)
-                handoff.stage = "关闭旧版本"
-            self._check_operation_commit()
-            with reserve_retirement(affected):
-                for owner in unique_owners:
-                    await self._dispose_generation(owner, state="retired")
-            self._check_operation_commit()
-            if handoff is not None:
+                # 最后一次检查后的导入也在保留范围内，不获取正式资源。失败时保持旧服务。
+                with reserve_retirement(affected):
+                    await self._load_live_generation(fresh)
+                    handoff.stage = "关闭旧版本"
+                    await close_owners()
                 handoff.stage = "启动新版本"
             await self._start_local_generation(fresh, affected=affected)
         except BaseException:
@@ -3160,7 +3172,7 @@ def _drain_timed_out(error: BaseException) -> bool:
     if isinstance(error, BaseExceptionGroup):
         group = cast("BaseExceptionGroup[BaseException]", error)
         return all(_drain_timed_out(item) for item in group.exceptions)
-    return isinstance(error, CompositionError) and error.code == "OWNER_CALL_DRAIN_TIMEOUT"
+    return isinstance(error, OwnerCallDrainTimeout)
 
 
 def _plugins_home(installed_cache_root: Path | None) -> Path:
