@@ -158,6 +158,51 @@ async def test_failure_survives_unrelated_operation_and_projects_explicit_recove
         await boot.terminate_all()
 
 
+@pytest.mark.parametrize("recovery", ["none", "retry", "boot"])
+async def test_reselection_cannot_recover_a_past_failure_or_erase_its_recovery(tmp_path, recovery):
+    host, _, workspace = installed_host(tmp_path)
+    owner, repo = "target@lab", tmp_path / "target"
+    release(repo, "target", reject=True)
+
+    async def reopen() -> PluginManager:
+        await host.terminate_all()
+        boot = PluginManager([], workspace=workspace, installed_cache_root=tmp_path / "home/cache")
+        await boot.load_all()
+        return boot
+
+    await host.load_all()
+    try:
+        reject = workspace / "reject-formal"
+        reject.touch()
+        async with host.generation(owner).fiber.context.runtime_scope():
+            await install(host, repo, "before-disable")
+            handoff = host._handoffs[owner].task
+        failure, = await asyncio.gather(handoff, return_exceptions=True)
+        assert isinstance(failure, Exception)
+        original = host.read_update("before-disable")
+        assert original.state == "failed" and original.error
+        reject.unlink()
+        if recovery == "retry":
+            await host.retry_runtime_recovery(owner)
+        elif recovery == "boot":
+            host = await reopen()
+        if recovery != "none":
+            assert host.read_update(original.update_id).state == "active"
+        await host.set_plugin_enabled(owner, False)
+        removed = host.read_update(original.update_id)
+        await host.set_plugin_enabled(owner, True)
+        assert host.generation(owner).input_ref == original.input_ref
+        again = host.read_update(original.update_id)
+        host = await reopen()
+        for row in (removed, again, host.read_update(original.update_id)):
+            if recovery == "none":
+                assert row.state == "failed" and row.error == original.error
+            else:
+                assert row.state == "superseded" and row.previous_error == original.error
+    finally:
+        await host.terminate_all()
+
+
 @pytest.mark.parametrize("kind", ["capture", "spawn", "read"])
 async def test_late_release_is_a_recoverable_physical_drain_timeout(tmp_path, monkeypatch, kind):
     host, _, _ = installed_host(tmp_path)

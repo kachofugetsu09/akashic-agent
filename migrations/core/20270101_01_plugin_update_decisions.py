@@ -1,4 +1,4 @@
-"""只追加按安装 ID 保存的包检查与换代取代事实，旧安装不猜测结果。"""
+"""按安装 ID 登记包检查与恢复、取代事实，旧安装不猜测结果。"""
 from __future__ import annotations
 
 import sqlite3

@@ -17,7 +17,7 @@ fresh-install no-op，由 `ReloadJournal` 创建当前 schema。判断实际升�
 不会偷偷迁移或重写整库。
 
 `20270101_01_plugin_update_decisions.py` 在合同重启表之后增加按原安装 ID
-关联的 `plugin_package_checks` 与 `plugin_update_supersessions`，以及已提交输入的
+关联的 `plugin_package_checks` 与 `plugin_update_observations`，以及已提交输入的
 部分索引 `plugin_update_input`。已有 journal
 先作 SQLite 原生备份 `plugin-reloads.sqlite3.before-update-decisions.<uuid>.bak`。
 只接受这三项都不存在或都满足当前定义的库，不回填历史检查结果。迁移检查旧表、

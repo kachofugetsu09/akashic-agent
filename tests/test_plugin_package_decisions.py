@@ -247,6 +247,10 @@ async def test_list_uses_only_prerequisites_for_the_current_artifact(tmp_path, m
         assert code == 0, out + err
         row, = json.loads(out)
         assert row["version"] == "3" and row["selected"] and not row["disabled_reason"]
+        await host.set_plugin_enabled(OWNER, False)
+        manual = status_for(host, OWNER)
+        assert manual["enabled"] is False and not manual["disabled_reason"]
+        assert host.read_update(identity).disabled_reason == result["disabled_reason"]
     finally:
         await app.shutdown()
 

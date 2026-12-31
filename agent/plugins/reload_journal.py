@@ -298,28 +298,39 @@ class ReloadJournal:
         """已选输入的换代被撤回。重选相同输入也不能复活旧回执。"""
         with self._connect() as conn:
             changed = conn.execute(
-                "INSERT INTO plugin_update_supersessions(update_id) SELECT update_id FROM plugin_updates "
+                "INSERT INTO plugin_update_observations(update_id,fact) SELECT update_id,'superseded' FROM plugin_updates "
                 "WHERE update_id=? AND phase='committed' AND input_ref IS NOT NULL "
-                "ON CONFLICT(update_id) DO NOTHING", (update_id,),
+                "ON CONFLICT(update_id,fact) DO NOTHING", (update_id,),
             )
             if not changed.rowcount and not update_rollback.read(conn, update_id).superseded:
                 raise RuntimeError("取代记录需要已提交的安装与固定输入")
 
     def supersede_inputs(self, removed: set[str]) -> tuple[str, ...]:
-        """仅在选择 CAS 确实移除了输入后结算对应的成功请求。失败仍保留原诊断。"""
+        """选择实际移出的输入不再参与后续恢复。结果与已有失败诊断分别保存。"""
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             ids = tuple(
                 str(row[0]) for ref in removed for row in conn.execute(
-                    "SELECT u.update_id FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error='' "
-                    "AND NOT EXISTS (SELECT 1 FROM plugin_update_supersessions s WHERE s.update_id=u.update_id)",
+                    "SELECT u.update_id FROM plugin_updates u WHERE phase='committed' AND input_ref=? "
+                    "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s "
+                    "WHERE s.update_id=u.update_id AND s.fact='superseded')",
                     (ref,),
                 )
             )
             if ids:
-                _ = conn.executemany("INSERT INTO plugin_update_supersessions(update_id) VALUES(?)",
+                _ = conn.executemany("INSERT INTO plugin_update_observations(update_id,fact) VALUES(?,'superseded')",
                                      ((identity,) for identity in ids))
             return ids
+
+    def record_recovery(self, input_ref: str) -> None:
+        """只为未被取代的同一输入记录真实恢复，原错误原样保留。"""
+        with self._connect() as conn:
+            _ = conn.execute(
+                "INSERT INTO plugin_update_observations(update_id,fact) SELECT update_id,'recovered' "
+                "FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error<>'' "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s WHERE s.update_id=u.update_id)",
+                (input_ref,),
+            )
 
     def commit_update(self, update_id: str) -> None:
         """离线安装没有 runtime reload；安装 owner 核验完成后提交恢复点。"""
@@ -365,8 +376,8 @@ class ReloadJournal:
                 for update in updates
             )
 
-    def bind_boot_input(self, plugin_id: str, input_ref: str, code: Path) -> None:
-        """把尚未绑定的已提交安装接到本次启动实际选中的输入；只认代码确为候选制品的输入，可重复调用。"""
+    def bind_boot_input(self, plugin_id: str, input_ref: str, code: Path) -> bool:
+        """按实际制品绑定启动输入，同时返回该输入是否仍有失败待确认恢复。"""
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
@@ -382,6 +393,11 @@ class ReloadJournal:
                     continue
                 if (update.plugin_base / update.candidate.path).resolve() == code.resolve():
                     update_rollback.set_input_ref(conn, update_id=update.update_id, input_ref=input_ref)
+            return conn.execute(
+                "SELECT 1 FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error<>'' "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s WHERE s.update_id=u.update_id) LIMIT 1",
+                (input_ref,),
+            ).fetchone() is not None
 
     def create_config_update(self, request_id: str, plugin_id: str, previous_input: str, input_ref: str,
                              config_revision: str, pending_config: str) -> None:

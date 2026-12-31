@@ -73,8 +73,10 @@ DECISION_SCHEMA = {
         needs_json TEXT NOT NULL,
         missing_json TEXT NOT NULL
     )""",
-    "plugin_update_supersessions": """CREATE TABLE plugin_update_supersessions (
-        update_id TEXT PRIMARY KEY REFERENCES plugin_updates(update_id)
+    "plugin_update_observations": """CREATE TABLE plugin_update_observations (
+        update_id TEXT NOT NULL REFERENCES plugin_updates(update_id),
+        fact TEXT NOT NULL CHECK (fact IN ('recovered', 'superseded')),
+        PRIMARY KEY(update_id, fact)
     )""",
     "plugin_update_input": """CREATE INDEX plugin_update_input ON plugin_updates(input_ref)
         WHERE phase='committed'""",
@@ -110,6 +112,7 @@ class UpdateRollback:
     restart_required: bool
     package: PackageCheck | None
     superseded: bool
+    recovered: bool
 
 
 def plugin_update_schema_state(conn: sqlite3.Connection) -> Literal["missing", "old", "new"]:
@@ -162,11 +165,13 @@ def read_many(conn: sqlite3.Connection, identities: tuple[str, ...]) -> tuple[Up
     rows = cursor.execute(
         "SELECT input_ref,plugin_id,plugin_base,previous_pointers_json,candidate_pointer,previous_enabled,"
         "phase,reload_tx_id,error,r.update_id IS NOT NULL AS restart_required,p.head,p.needs_json,p.missing_json,"
-        "s.update_id IS NOT NULL AS superseded,"
+        "s.update_id IS NOT NULL AS superseded,a.update_id IS NOT NULL AS recovered,"
         "plugin_updates.update_id "
         "FROM plugin_updates LEFT JOIN plugin_contract_restarts r USING (update_id) "
         "LEFT JOIN plugin_package_checks p USING (update_id) "
-        "LEFT JOIN plugin_update_supersessions s USING (update_id) WHERE plugin_updates.update_id IN ("
+        "LEFT JOIN plugin_update_observations s ON s.update_id=plugin_updates.update_id AND s.fact='superseded' "
+        "LEFT JOIN plugin_update_observations a ON a.update_id=plugin_updates.update_id AND a.fact='recovered' "
+        "WHERE plugin_updates.update_id IN ("
         + ",".join("?" for _ in identities) + ")", identities,
     )
     return tuple(_decode(row) for row in rows)
@@ -196,7 +201,8 @@ def _decode(row: sqlite3.Row) -> UpdateRollback:
         update_id, row["input_ref"], row["plugin_id"], Path(row["plugin_base"]),
         previous, ArtifactPointer(row["candidate_pointer"]),
         None if row["previous_enabled"] is None else bool(row["previous_enabled"]),
-        row["phase"], row["reload_tx_id"], row["error"], bool(row["restart_required"]), package, bool(row["superseded"]),
+        row["phase"], row["reload_tx_id"], row["error"], bool(row["restart_required"]),
+        package, bool(row["superseded"]), bool(row["recovered"]),
     )
 
 

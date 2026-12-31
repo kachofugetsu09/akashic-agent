@@ -206,6 +206,8 @@ class PluginManager:
         self._handoffs: dict[str, Handoff] = {}
         # 近期诊断不保留 Fiber、Task 或异常对象。安装失败的耐久事实归原 update_id。
         self._last_handoffs: dict[str, HandoffResult] = {}
+        # 只索引当前选择中尚待核对恢复的输入。结果始终读 journal。
+        self._failed_inputs: set[str] = set()
         # The formal local runtime has one Root and one live generation owner map.
         self._live_root: CompositionRoot | None = None
         self._plan_writer: EndpointPlanWriter | None = None
@@ -772,8 +774,10 @@ class PluginManager:
         for ref in self._selection_components(selection_ref):
             record = self._selection.read_input(ref)
             if record["source_type"] == "installed":
-                self._reload_journal.bind_boot_input(
-                    cast(str, record["plugin_id"]), ref, Path(cast(str, record["code"])))
+                if self._reload_journal.bind_boot_input(
+                    cast(str, record["plugin_id"]), ref, Path(cast(str, record["code"]))
+                ):
+                    self._failed_inputs.add(ref)
 
     # 准备一个外置插件的启动输入；源码内容错误按首次启动规则只留诊断并跳过。
     async def _boot_input(self, mod: dict[str, str], *, initial: bool) -> str | None:
@@ -798,6 +802,7 @@ class PluginManager:
 
     def _record_removed_inputs(self, removed: set[str]) -> None:
         if removed:
+            self._failed_inputs.difference_update(removed)
             for identity in self._reload_journal.supersede_inputs(removed):
                 self._notify_updates(identity)
 
@@ -919,6 +924,8 @@ class PluginManager:
             for generation in runnable:
                 if generation.state != "failed":
                     generation.state = "active"
+            for generation in runnable:
+                self._observe_recovery(generation)
             self._finish_recovered_config_updates()
             self._building_roots.pop(root, None)
         except BaseException:
@@ -1100,12 +1107,26 @@ class PluginManager:
             raise RuntimeError(
                 f"插件 {generation.plugin_id} 已就绪，但依赖消费者尚未就绪: {error}"
             ) from error
-        if notify and self._update_watchers:
+        if notify and (self._update_watchers or self._failed_inputs):
             # 提供方恢复也能使已选消费者恢复。复用本次就绪检查的闭包，不在查询时发事件。
             for owner in {fiber.runtime.plugin_id for fiber in (*fibers, *consumers) if fiber.runtime}:
                 current = self._active_generations.get(owner)
                 if current is not None and current.input_ref is not None:
+                    self._observe_recovery(current, confirmed=current is generation)
                     self._notify_updates(ready_input=current.input_ref)
+
+    def _observe_recovery(self, generation: PluginGeneration, *, confirmed: bool = False) -> None:
+        ref = generation.input_ref
+        if (ref is not None and ref in self._failed_inputs
+                and (confirmed or self._generation_is_locally_ready(generation))
+                and self._selection_contains(self._selection.read(), ref)):
+            self._reload_journal.record_recovery(ref)
+            self._failed_inputs.discard(ref)
+
+    def _record_update_failure(self, update_id: str, input_ref: str | None, reason: str) -> None:
+        self._reload_journal.record_update_error(update_id, reason)
+        if input_ref is not None and self._selection_contains(self._selection.read(), input_ref):
+            self._failed_inputs.add(input_ref)
 
     async def _start_local_generation(
         self,
@@ -1698,8 +1719,8 @@ class PluginManager:
                 except KeyError:
                     current = None
                 if current is not None and not current.error:
-                    self._reload_journal.record_update_error(
-                        update_id, str(error) or type(error).__name__,
+                    self._record_update_failure(
+                        update_id, current.input_ref, str(error) or type(error).__name__,
                     )
             if not accepted.done():
                 accepted.set_exception(error if isinstance(error, Exception) else RuntimeError(str(error)))
@@ -1757,7 +1778,7 @@ class PluginManager:
             state = "accepted"
         elif update.superseded or missing:
             # 同样的输入以后可以重新启用。它不能替原来已被取代的请求报告成功。
-            state = "failed" if failure else "superseded"
+            state = "failed" if failure and not update.recovered else "superseded"
         elif exact_generation and generation is not None and generation.load_error is not None:
             readiness_error = (
                 str(generation.load_error)
@@ -1799,7 +1820,7 @@ class PluginManager:
             fiber_state=fiber_state,
             state=state,
             error=(failure or readiness_error or "") if state == "failed" else "",
-            previous_error=failure if state == "active" else "",
+            previous_error=failure if state in {"active", "superseded"} else "",
             landed=landed,
             disabled_reason=describe(missing) if missing else "",
             handoff=(pending.view(update.plugin_id, disabled=self._explicitly_disabled(update.plugin_id))
@@ -2259,7 +2280,7 @@ class PluginManager:
             self._remember_handoff(plugin_id, handoff, reason)
             try:
                 if handoff.update_id is not None:
-                    self._reload_journal.record_update_error(handoff.update_id, reason)
+                    self._record_update_failure(handoff.update_id, handoff.input_ref, reason)
                 if handoff.config_request_id is not None:
                     self._reload_journal.finish_config_update(handoff.config_request_id, "failed", reason)
             except Exception as journal_error:
@@ -2713,13 +2734,25 @@ class PluginManager:
         for plugin_id in sorted(plugin_ids):
             active = self._active_generations.get(plugin_id)
             draining = tuple(self._draining_generations.get(plugin_id, ()))
+            disabled_reason = None
             if "@" not in plugin_id:
                 cache_exists = False
             else:
                 plugin_name, marketplace = _split_installed_plugin_id(plugin_id)
-                cache_exists = (
-                    self.installed_plugins_home / "cache" / marketplace / plugin_name
-                ).exists()
+                base = self.installed_plugins_home / "cache" / marketplace / plugin_name
+                cache_exists = base.exists()
+                reason = disabled_reasons.get(plugin_id)
+                if cache_exists and manifest.get(plugin_id) is False and reason and reason.get("head"):
+                    # 包按固定提交 detached checkout。状态查询不启动 git，也不把旧制品的原因
+                    # 显示在后来手动停用的另一版上。
+                    try:
+                        pointers = read_pointers(base, validate_content=False)
+                        if pointers is not None and pointers.stable.path is not None:
+                            head = base / pointers.stable.path / ".git" / "HEAD"
+                            if head.read_text(encoding="ascii").strip() == reason["head"]:
+                                disabled_reason = reason["reason"]
+                    except (OSError, ValueError):
+                        disabled_problem = disabled_problem or f"无法核对 {plugin_id} 停用原因对应的制品"
             plugins.append({
                 "plugin_id": plugin_id,
                 "installed": plugin_id in installed,
@@ -2734,8 +2767,7 @@ class PluginManager:
                     for source in self._distribution.sources
                 ),
                 "cache_exists": cache_exists,
-                "disabled_reason": (cast(str | None, disabled_reasons.get(plugin_id, {}).get("reason"))
-                                    if manifest.get(plugin_id) is False else None),
+                "disabled_reason": disabled_reason,
                 "draining_generations": [generation_status(item) for item in draining],
                 # 已受理、等旧版本调用结束后自动启用新版本的后台续接。
                 "handoff": None if plugin_id not in self._handoffs else self._handoffs[plugin_id].view(
