@@ -1,4 +1,4 @@
-"""更新只保存旧指针与启用状态；进程死亡后回退，不续跑候选。"""
+"""持久化安装恢复点及其启停决定。进程中断后按指针结算，不重跑安装。"""
 from __future__ import annotations
 
 import json
@@ -161,7 +161,8 @@ def read_many(conn: sqlite3.Connection, identities: tuple[str, ...]) -> tuple[Up
     cursor.row_factory = sqlite3.Row
     rows = cursor.execute(
         "SELECT input_ref,plugin_id,plugin_base,previous_pointers_json,candidate_pointer,previous_enabled,"
-        "phase,reload_tx_id,error,r.update_id IS NOT NULL,p.head,p.needs_json,p.missing_json,s.update_id IS NOT NULL,"
+        "phase,reload_tx_id,error,r.update_id IS NOT NULL AS restart_required,p.head,p.needs_json,p.missing_json,"
+        "s.update_id IS NOT NULL AS superseded,"
         "plugin_updates.update_id "
         "FROM plugin_updates LEFT JOIN plugin_contract_restarts r USING (update_id) "
         "LEFT JOIN plugin_package_checks p USING (update_id) "
@@ -172,8 +173,8 @@ def read_many(conn: sqlite3.Connection, identities: tuple[str, ...]) -> tuple[Up
 
 
 def _decode(row: sqlite3.Row) -> UpdateRollback:
-    update_id = str(row[14])
-    raw = None if row[3] is None else json.loads(row[3])
+    update_id = str(row["update_id"])
+    raw = None if row["previous_pointers_json"] is None else json.loads(row["previous_pointers_json"])
     previous = None
     if raw is not None:
         if not isinstance(raw, dict):
@@ -185,16 +186,17 @@ def _decode(row: sqlite3.Row) -> UpdateRollback:
             raise ValueError("旧插件指针记录损坏")
         previous = ArtifactPointers(ArtifactPointer(cast(str | None, raw['stable'])), ArtifactPointer(cast(str | None, raw['latest'])))
     package = None
-    if row[10] is not None:
-        needs = tuple(parse_needs(json.loads(row[11]), update_id))
-        missing = tuple(parse_needs(json.loads(row[12]), update_id))
-        if not re.fullmatch("[0-9a-f]{40}", row[10]) or not set(missing).issubset(needs):
+    if row["head"] is not None:
+        needs = tuple(parse_needs(json.loads(row["needs_json"]), update_id))
+        missing = tuple(parse_needs(json.loads(row["missing_json"]), update_id))
+        if not re.fullmatch("[0-9a-f]{40}", row["head"]) or not set(missing).issubset(needs):
             raise ValueError("插件安装前置条件记录损坏")
-        package = PackageCheck(row[10], needs, missing)
+        package = PackageCheck(row["head"], needs, missing)
     return UpdateRollback(
-        update_id, row[0], row[1], Path(row[2]), previous, ArtifactPointer(row[4]),
-        None if row[5] is None else bool(row[5]), row[6], row[7], row[8], bool(row[9]),
-        package, bool(row[13]),
+        update_id, row["input_ref"], row["plugin_id"], Path(row["plugin_base"]),
+        previous, ArtifactPointer(row["candidate_pointer"]),
+        None if row["previous_enabled"] is None else bool(row["previous_enabled"]),
+        row["phase"], row["reload_tx_id"], row["error"], bool(row["restart_required"]), package, bool(row["superseded"]),
     )
 
 

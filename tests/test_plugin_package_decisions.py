@@ -111,6 +111,11 @@ async def test_host_disables_before_import_even_if_client_leaves(tmp_path, monke
     candidate = module("sample").replace("1.0.0", "2")
     candidate += f"\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n"
     ws, config, env = prepare(tmp_path, monkeypatch, module("sample"), candidate)
+    # CLI 能找到，宿主找不到。不得把发起进程的 PATH 当成运行环境。
+    binary = tmp_path / ABSENT.removeprefix("command:")
+    binary.touch()
+    binary.chmod(0o700)
+    env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
     repo = tmp_path / "source"
     head, index = publish_index(repo, ABSENT)
     app = AppRuntime(Config(config, ws), ws)
@@ -159,6 +164,35 @@ async def test_host_disables_before_import_even_if_client_leaves(tmp_path, monke
         assert current.read_update(identity).state == "superseded"
     finally:
         await boot.shutdown()
+
+
+async def test_list_uses_only_prerequisites_for_the_current_artifact(tmp_path, monkeypatch):
+    ws, config, env = prepare(tmp_path, monkeypatch, module("sample"), module("sample").replace("1.0.0", "2"))
+    repo = tmp_path / "source"
+    head, index = publish_index(repo, ABSENT)
+    app = AppRuntime(Config(config, ws), ws)
+    await app.start()
+    host = app.core.plugin_manager
+    try:
+        result = await asyncio.to_thread(request, ws, "plugin-install-native", str(repo), "release",
+                                         head, "", "", "sample", index)
+        await host.wait_idle()
+        assert result["disabled_reason"] and host.generation(OWNER) is None
+        (repo / "plugin.py").write_text(module("sample").replace("1.0.0", "3"))
+        _commit(repo)
+        await host.install(source=str(repo), marketplace="release", ref_name="", sparse_paths=[], update_id="plain")
+        await host.wait_idle()
+        assert host.read_update("plain").state == "active"
+        identity = result["update_id"]
+        assert isinstance(identity, str)
+        assert host.read_update(identity).disabled_reason == result["disabled_reason"]
+        assert not status_for(host, OWNER)["disabled_reason"]
+        code, out, err = await _run_cli("pkg", "list", "--json", env=env, workspace=ws, config_path=config)
+        assert code == 0, out + err
+        row, = json.loads(out)
+        assert row["version"] == "3" and row["selected"] and not row["disabled_reason"]
+    finally:
+        await app.shutdown()
 
 
 @pytest.mark.parametrize("case", ["active", "failed", "waiting", "reenable"])

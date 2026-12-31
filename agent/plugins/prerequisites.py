@@ -12,10 +12,12 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+
+from agent.plugins.files import sync_directory
 
 DOCKER_SOCKET = Path("/var/run/docker.sock")
 _RECORD = "runtime/disabled-reasons.json"
@@ -129,14 +131,17 @@ def read_disabled(workspace: Path) -> dict[str, dict[str, object]]:
     return load_disabled(workspace)[0]
 
 
-def _write(workspace: Path, rows: dict[str, dict[str, object]]) -> None:
-    path = workspace / _RECORD
+def _write(path: Path, rows: Mapping[str, object]) -> None:
+    """journal 确认安装前，让声明和停用原因的内容及替换操作都耐久。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             _ = stream.write(json.dumps(rows, ensure_ascii=False, indent=1, sort_keys=True))
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(name, path)
+        sync_directory(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -151,7 +156,7 @@ def _update(workspace: Path, change: Callable[[dict[str, dict[str, object]]], bo
         if problem is not None:
             raise ValueError(f"前置条件原因记录损坏，未改动：{problem}；修复或删除该文件后重试")
         if change(rows):
-            _write(workspace, rows)
+            _write(path, rows)
 
 
 # 记录某插件因前置条件未满足而保持关闭；同样绑定写入时的 artifact 提交（head），与已装提交不一致就当没有这条记录。
@@ -206,14 +211,7 @@ def _update_declared(workspace: Path, change: Callable[[dict[str, tuple[list[str
         if problem is not None:
             raise ValueError(f"前置条件声明记录损坏，未改动：{problem}；修复或删除该文件后重试")
         _ = change(declared)
-        descriptor, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                _ = stream.write(json.dumps({key: {"needs": value[0], "head": value[1]} for key, value in declared.items()},
-                                            ensure_ascii=False, indent=1, sort_keys=True))
-            os.replace(name, path)
-        finally:
-            Path(name).unlink(missing_ok=True)
+        _write(path, {key: {"needs": needs, "head": head} for key, (needs, head) in declared.items()})
 
 
 # 卸载时清掉该插件在两份记录里的条目（损坏的记录文件不动，留给人处理）。

@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from agent.plugins.artifacts import ArtifactPointer, write_pointers
-from agent.plugins.distribution_sources import DistributionSources, adoption_without, distribution_sources
+from agent.plugins.distribution_sources import adoption_without, distribution_sources
 from agent.plugins.files import encode_tree, tree_entries
 from agent.plugins.install import finalize_uninstall_plugin
 from agent.plugins.manager import PluginManager
@@ -20,7 +18,6 @@ from agent.plugins.package_ops import Context, remove_many, remove_one
 from agent.plugins.packages import InstalledPackage
 from agent.plugins.python_environment import ENVIRONMENT_FILE
 from agent.plugins.selection import PluginSelection
-from agent.plugins.source_resolver import ResolvedPluginSource
 from agent.plugins.static_manifest import load_static_plugin_manifest
 
 
@@ -196,7 +193,7 @@ async def test_online_uninstall_public_clears_retired_and_preserves_distribution
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """直接经 _uninstall_public 覆盖退役（清归属+删 cache）与内置（保归属+保 cache）两条分支。"""
+    """经公开卸载入口覆盖退役（清归属+删 cache）与内置（保归属+保 cache）两条分支。"""
     workspace = tmp_path / "workspace"
     plugins_home = tmp_path / "plugin-home"
     workspace.mkdir()
@@ -209,48 +206,37 @@ async def test_online_uninstall_public_clears_retired_and_preserves_distribution
     entry_owned = _seed_adopted_plugin(workspace, plugins_home, name="keep_me")
     selection = _init_selection_with_adoption(workspace, [entry_retired, entry_owned])
 
-    manager = PluginManager.__new__(PluginManager)
-    manager._workspace = workspace
-    manager._selection = selection
-    manager._active_generations = {}
-    manager._draining_generations = {}
-    manager._installed_cache_root = plugins_home / "cache"
-    manager._distribution = DistributionSources(
-        sources=(
-            ResolvedPluginSource(
-                plugin_name="keep_me",
-                marketplace="release",
-                plugin_root=dist / "sources" / "keep_me",
-                source_type="builtin",
-                distribution_source="e" * 40,
-            ),
-        ),
-        root=dist,
-    )
-    op = MagicMock()
-    op.committed = None
-    manager._check_operation_commit = lambda: op  # type: ignore[method-assign]
-    manager.require_installed_plugin = lambda plugin_id: None  # type: ignore[method-assign]
-    manager._selection_for_plugin = lambda expected_ref, plugin_id, new_ref: ()  # type: ignore[method-assign]
-    manager._notify_updates = lambda: None  # type: ignore[method-assign]
+    manager = PluginManager([], workspace=workspace, installed_cache_root=plugins_home / "cache",
+                            distribution=distribution_sources(workspace, plugins_home))
 
-    # 1. 仍属发行版的插件：只停用，保留 adoption 与 cache
-    acc_owned: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
-    res_owned = await manager._uninstall_public("keep_me@release", accepted=acc_owned)
-    assert res_owned["state"] == "disabled"
-    assert (plugins_home / "cache" / "release" / "keep_me").exists()
-    assert selection.adoption() is not None
-    assert len(selection.adoption()["entries"]) == 2  # type: ignore[arg-type,index]
+    async def uninstall(plugin_id: str) -> dict[str, object]:
+        accepted = await manager.uninstall(plugin_id)
+        assert accepted["state"] == "accepted" and accepted["plugin_id"] == plugin_id
+        operation = manager._operation
+        assert operation is not None
+        result = await operation.task
+        assert isinstance(result, dict)
+        return result
 
-    # 2. 已退役的历史归属插件：清掉对应 adoption 条目并删 cache
-    acc_retired: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
-    res_retired = await manager._uninstall_public("qq_channel@release", accepted=acc_retired)
-    assert res_retired["state"] == "removed"
-    assert not (plugins_home / "cache" / "release" / "qq_channel").exists()
-    assert selection.adoption() is not None
-    assert [row["plugin_id"] for row in selection.adoption()["entries"]] == ["keep_me@release"]  # type: ignore[index]
-    after = distribution_sources(workspace, plugins_home)
-    assert after.legacy_ids == frozenset({"keep_me@release"})
+    try:
+        await manager.load_all()
+        # 1. 仍属发行版的插件：只停用，保留 adoption 与 cache
+        res_owned = await uninstall("keep_me@release")
+        assert res_owned["state"] == "disabled"
+        assert (plugins_home / "cache" / "release" / "keep_me").exists()
+        assert selection.adoption() is not None
+        assert len(selection.adoption()["entries"]) == 2  # type: ignore[arg-type,index]
+
+        # 2. 已退役的历史归属插件：清掉对应 adoption 条目并删 cache
+        res_retired = await uninstall("qq_channel@release")
+        assert res_retired["state"] == "removed"
+        assert not (plugins_home / "cache" / "release" / "qq_channel").exists()
+        assert selection.adoption() is not None
+        assert [row["plugin_id"] for row in selection.adoption()["entries"]] == ["keep_me@release"]  # type: ignore[index]
+        after = distribution_sources(workspace, plugins_home)
+        assert after.legacy_ids == frozenset({"keep_me@release"})
+    finally:
+        await manager.terminate_all()
 
 
 def test_distribution_sources_skips_orphaned_missing_cache_when_not_selected(

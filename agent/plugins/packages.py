@@ -236,9 +236,10 @@ def list_rows(packages: list[InstalledPackage], repo: str, remote: bool, workspa
             # 提交已是最新但依赖环境需要重建的包也是 upgradable：pkg upgrade 会重建。
             status = ("removed-upstream" if not remote_head
                       else "upgradable" if remote_head != item.head or item.repair or item.resource_repair else "current")
+        reason = disabled.get(item.plugin_id, {})
         rows.append(ListRow(item.plugin_id, item.version, item.source, item.head, item.selected,
                             item.retired, status, remote_head, item.repair, item.resource_repair,
-                            str(disabled.get(item.plugin_id, {}).get("reason", "")), problem or ""))
+                            str(reason["reason"]) if item.head and reason.get("head") == item.head else "", problem or ""))
     return rows
 
 
