@@ -1085,7 +1085,7 @@ class PluginManager:
         return (*owners, *root.consumers(owners)) if owners else ()
 
     def _require_local_generation_ready(
-        self, generation: PluginGeneration, *, affected: tuple[Fiber, ...] = (),
+        self, generation: PluginGeneration, *, affected: tuple[Fiber, ...] = (), notify: bool = False,
     ) -> None:
         """只检查本次 generation 和实际受影响范围。"""
         root = self._live_root
@@ -1093,12 +1093,19 @@ class PluginManager:
         if root is None or not fibers:
             raise RuntimeError(f"目标 generation 未建立 Fiber: {generation.plugin_id}")
         root.require_ready(fibers)
+        consumers = root.consumers(fibers, declared=True)
         try:
-            root.require_ready((*affected, *root.consumers(fibers, declared=True)))
+            root.require_ready((*affected, *consumers))
         except RuntimeError as error:
             raise RuntimeError(
                 f"插件 {generation.plugin_id} 已就绪，但依赖消费者尚未就绪: {error}"
             ) from error
+        if notify and self._update_watchers:
+            # 提供方恢复也能使已选消费者恢复。复用本次就绪检查的闭包，不在查询时发事件。
+            for owner in {fiber.runtime.plugin_id for fiber in (*fibers, *consumers) if fiber.runtime}:
+                current = self._active_generations.get(owner)
+                if current is not None and current.input_ref is not None:
+                    self._notify_updates(ready_input=current.input_ref)
 
     async def _start_local_generation(
         self,
@@ -1124,9 +1131,8 @@ class PluginManager:
         await self._mount_generation_composition(root, generation)
         self._check_operation_commit()
         if check_readiness:
-            self._require_local_generation_ready(generation, affected=affected)
+            self._require_local_generation_ready(generation, affected=affected, notify=True)
         generation.state = "active"
-        self._notify_updates(ready_input=generation.input_ref)
 
     async def _attach_generation_hosts(self, generation: PluginGeneration) -> None:
         """Add this exact generation to stable host facades already provided by the Root."""
@@ -2026,7 +2032,7 @@ class PluginManager:
         # 2. 现有依赖图完成激活后，按本次实际恢复范围报告最终就绪。
         # 等排空中提供方的消费者由后台续接启用新代后再就绪，不计入本次。
         for plugin_id in sorted(readiness_ids - self._drain_blocked_plugins().keys()):
-            self._require_local_generation_ready(self._active_generations[plugin_id])
+            self._require_local_generation_ready(self._active_generations[plugin_id], notify=True)
         return results
 
     async def _defer_candidate(

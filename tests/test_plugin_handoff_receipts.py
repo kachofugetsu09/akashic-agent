@@ -40,12 +40,17 @@ async def test_update_subscription_reads_only_requested_journal_rows_and_signals
                 assert rows["held"].state == "accepted" and rows["independent"].state == "active"
             await host.wait_idle()
             assert host.read_update("held").state == "failed"
+            consumer = host.generation("consumer@lab")
+            assert consumer.fiber.state == FiberState.PENDING
             reject.unlink()
             await host.retry_runtime_recovery("target@lab")
             async for batch in stream:
                 assert batch is not None
                 if first.input_ref in batch.ready_inputs:
+                    assert consumer.input_ref in batch.ready_inputs
+                    assert host.generation("peer@lab").input_ref not in batch.ready_inputs
                     break
+            assert consumer.fiber.state == FiberState.ACTIVE
             assert await host.read_updates(("held", "missing")) == {"held": host.read_update("held")}
             assert host.read_update("held").previous_error
     finally:
