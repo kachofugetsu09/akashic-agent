@@ -176,10 +176,12 @@ class Context:
         """在派发时保留准确 owner；生命周期与 Root 由其外层寿命保护。"""
         self._require_current()
         binding = _lifecycle_binding.get()
-        if self._fiber._is_root or binding == (self, asyncio.current_task()):
+        if self._fiber._is_root or (binding is not None and binding == (self, asyncio.current_task())):
             return None
         current_scope = _current_runtime_scope()
-        owned = self._fiber._call_owned_by_current_task(active_only=True)
+        owned = (
+            self._fiber._call_owned_by_current_task(active_only=True) if self._fiber._in_flight_calls else None
+        )
         outer_write = _has_entered_write_scope(current_scope) or (owned is not None and not owned._releasable)
         inherited_read = current_scope is not None and current_scope._call._releasable
         effective_releasable = False if outer_write else (releasable or inherited_read)
