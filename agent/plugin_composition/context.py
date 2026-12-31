@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import json
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
@@ -185,6 +186,12 @@ class Context:
                 self._fiber._activation_token,
                 releasable=effective_releasable,
             )
+        call.kind = "read" if effective_releasable else "runtime_scope"
+        if current_scope is not None:
+            parent = current_scope._call
+            runtime = parent._fiber.runtime
+            call.caller = None if runtime is None else runtime.plugin_id
+            call.origin = parent.origin or call.caller
         return RuntimeScope(call)
 
     def on_admission_closed(self, callback: Callable[[], None]) -> Callable[[], None]:
@@ -814,7 +821,7 @@ class OwnerCall:
 
     __slots__ = ("_fiber", "_activation", "_admission_closed", "_released",
                  "_releasable", "_pending_scope", "_entered_task", "_root_scope",
-                 "_monitors", "_handoff")
+                 "_monitors", "_handoff", "started", "kind", "caller", "origin")
 
     def __init__(
         self,
@@ -834,6 +841,11 @@ class OwnerCall:
         self._root_scope: RuntimeScope | None = None
         self._monitors = 0
         self._handoff: asyncio.Future[None] | None = None
+        # 只记同一 Task 真实进入的作用域来源。不读栈、任务名、参数或会话标识。
+        self.started = time.monotonic()
+        self.kind = "owner_call"
+        self.caller: str | None = None
+        self.origin: str | None = None
 
     def handoff_waiter(self) -> asyncio.Future[None]:
         """只在准备换代时订阅这份许可，不要求仍在服务的 Fiber 整体空闲。"""
@@ -1296,6 +1308,9 @@ class Fiber:
             source._admission_closed,
             releasable=releasable,
         )
+        call.kind = "capture"
+        call.caller = source.caller
+        call.origin = source.origin
         self._in_flight_calls[call] = current
         self._calls_idle.clear()
         return call

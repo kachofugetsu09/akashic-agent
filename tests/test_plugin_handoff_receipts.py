@@ -1,0 +1,211 @@
+"""真实安装、持久 journal 和局部恢复之间的回执。"""
+import asyncio
+import json
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+import pytest
+
+from agent.plugin_composition import FiberState, context
+from agent.plugins.manager import PluginManager
+from tests.test_plugin_handoff import install, release
+from tests.test_plugin_uninstall_root_drain import installed_host, status_for
+
+
+async def test_pending_report_is_bounded_and_tracks_real_scope_owners(tmp_path):
+    host, _, _ = installed_host(tmp_path)
+    release(tmp_path / "target", "target")
+    await host.load_all()
+    old = host.generation("target@lab").fiber
+    caller = host.generation("peer@lab").fiber
+    consumer = host.generation("consumer@lab").fiber
+    entered, leave = asyncio.Event(), asyncio.Event()
+    children = []
+
+    async def child(ctx):
+        children.append(ctx)
+
+    async def nested():
+        async with caller.context.runtime_scope(), consumer.context.runtime_scope(), AsyncExitStack() as stack:
+            for ctx in children:
+                await stack.enter_async_context(ctx.runtime_scope())
+            entered.set()
+            await leave.wait()
+
+    for index in range(10):
+        await old.context.mount(child, name=f"private/payload-{index}")
+    job = asyncio.create_task(nested(), name="private-task-session-secret")
+    host.POST_PUBLISH_TIMEOUT_SECONDS = 6
+    try:
+        async with asyncio.timeout(12):
+            await entered.wait()
+            receipt = await install(host, tmp_path / "target", "bounded")
+            assert receipt.handoff["phase"] == "waiting_calls"
+            async for _ in host.watch_updates():
+                status = host.read_update("bounded")
+                if status.handoff["overdue"]:
+                    break
+            view = status_for(host, "target@lab")["handoff"]
+            assert status.state == "accepted" and not status.error
+            assert view["in_flight_calls"] == 1 and view["update_id"] == "bounded"
+            assert len(view["blockers"]) == 8 and view["truncated"]
+            first = view["blockers"][0]
+            assert first["origin"] == "peer@lab" and first["caller"] == "consumer@lab"
+            assert first["kind"] == "runtime_scope" and first["fiber_id"] == children[0].fiber.fiber_id
+            assert first["held_ms"] >= view["elapsed_ms"] >= 2900
+            assert "private" not in json.dumps(view) and not job.done()
+            leave.set()
+            await job
+            await host.wait_idle()
+            assert host.read_update("bounded").state == "active"
+    finally:
+        leave.set()
+        await job
+        await host.terminate_all()
+
+
+@pytest.mark.parametrize("cause", ["close", "apply", "drift"])
+async def test_failure_survives_unrelated_operation_and_projects_explicit_recovery(tmp_path, cause):
+    host, _, workspace = installed_host(tmp_path, fail_close=cause == "close")
+    release(tmp_path / "target", "target", reject=cause == "apply")
+    release(tmp_path / "peer", "peer")
+    await host.load_all()
+    old = host.generation("target@lab")
+    reject = workspace / "reject-formal"
+    reject.touch()
+    try:
+        async with old.fiber.context.runtime_scope():
+            receipt = await install(host, tmp_path / "target", cause)
+            assert receipt.state == "accepted" and not receipt.error
+            applied = host._handoffs["target@lab"].task
+            assert receipt.input_ref is not None
+            entry = Path(str(host._selection.read_input(receipt.input_ref)["code"])) / "plugin.py"
+            content = entry.read_bytes()
+            if cause == "drift":
+                entry.write_bytes(content + b"\nvalue = 'not the chosen revision'\n")
+        outcome, = await asyncio.wait_for(asyncio.gather(applied, return_exceptions=True), 5)
+        assert isinstance(outcome, Exception)
+        if cause == "drift":
+            assert old.fiber.state == FiberState.ACTIVE and not old.scope.closed
+            entry.write_bytes(content)
+        reject.unlink()
+        await install(host, tmp_path / "peer", "next")
+        await host.wait_idle()
+        failed = host.read_update(cause)
+        assert failed.state == "failed" and failed.selection == "selected"
+        assert failed.error == host.reload_journal.update(cause).error
+        assert "后台换代失败" in failed.error
+        last = status_for(host, "target@lab")["last_handoff"]
+        assert last["phase"] == "failed" and last["update_id"] == cause
+        assert (await host.retry_runtime_recovery("target@lab"))["publication_state"] == "recovered"
+        recovered = host.read_update(cause)
+        assert recovered.state == "active" and recovered.previous_error == failed.error and not recovered.error
+        assert recovered.handoff["phase"] == "recovered"
+        assert recovered.active_input_ref == receipt.input_ref and not host.reload_journal.pending_recovery()
+    finally:
+        await host.terminate_all()
+    boot = PluginManager([], workspace=workspace, installed_cache_root=tmp_path / "home/cache")
+    try:
+        await boot.load_all()
+        assert boot.read_update(cause).state == "active"
+        assert boot.read_update(cause).previous_error == failed.error
+    finally:
+        await boot.terminate_all()
+
+
+async def test_monitor_late_release_is_a_recoverable_physical_drain_timeout(tmp_path, monkeypatch):
+    host, _, _ = installed_host(tmp_path)
+    await host.load_all()
+    monkeypatch.setattr(context, "_CALL_DRAIN_TIMEOUT", 0.05)
+    release(tmp_path / "target", "target")
+    old = host.generation("target@lab")
+    ctx = old.fiber.context
+    entered, leave = asyncio.Event(), asyncio.Event()
+    async with ctx.runtime_scope():
+        permit = ctx.capture_runtime_scope()
+
+    async def connection():
+        async with permit:
+            entered.set()
+            await permit.wait_admission_closed()
+            await leave.wait()
+
+    job = asyncio.create_task(connection())
+    try:
+        async with asyncio.timeout(10):
+            await entered.wait()
+            await install(host, tmp_path / "target", "late")
+            await host.wait_idle()
+            waiting = host.read_update("late")
+            assert waiting.state == "accepted" and not waiting.error
+            assert waiting.handoff["phase"] == "drain_timeout" and waiting.handoff["timed_out"]
+            blockers = waiting.handoff["blockers"]
+            assert isinstance(blockers, list) and blockers[0]["kind"] == "capture"
+            assert old.fiber.state == FiberState.UNLOADING and not job.done()
+            assert host.reload_journal.pending_recovery()
+            leave.set()
+            await job
+            await host.wait_idle()
+            final = host.read_update("late")
+            assert final.state == "active" and final.handoff["timed_out"]
+            assert not final.error and not final.previous_error
+            assert old.scope.closed and not host.reload_journal.pending_recovery()
+    finally:
+        leave.set()
+        await job
+        await host.terminate_all()
+
+
+async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_path):
+    host, _, _ = installed_host(tmp_path)
+    await host.load_all()
+    release(tmp_path / "target", "target")
+    old = host.generation("target@lab")
+    try:
+        async with old.fiber.context.runtime_scope():
+            receipt = await install(host, tmp_path / "target", "reselect")
+            selection = host._selection.read()
+            assert selection is not None
+            refs = host._selection_components(selection)
+            original = old.input_ref
+            assert original is not None
+            host._selection.commit(tuple(original if ref == receipt.input_ref else ref for ref in refs),
+                                   expected_ref=selection)
+        await host.wait_idle()
+        assert host.generation("target@lab") is old and not old.instance.module.STATE["closes"]
+        assert host.read_update("reselect").state == "superseded"
+    finally:
+        await host.terminate_all()
+
+
+@pytest.mark.parametrize("fail_close", [True, False])
+async def test_config_selection_reports_background_failure_and_recovery(tmp_path, fail_close):
+    host, _, _ = installed_host(tmp_path, fail_close=fail_close)
+    await host.load_all()
+    owner = "target@lab"
+    old = host.generation(owner)
+    try:
+        async with asyncio.timeout(8), old.fiber.context.runtime_scope():
+            assert old.input_ref is not None
+            await host.apply_config_input(owner, "edit", old.input_ref, {"mode": "edited"})
+            await host.wait_idle()
+            assert host.read_config_update(owner, "edit")["state"] == "selected"
+            assert old.fiber.context.config.get("mode") is None
+            applied = host._handoffs[owner].task
+        outcome, = await asyncio.wait_for(asyncio.gather(applied, return_exceptions=True), 5)
+        if fail_close:
+            assert isinstance(outcome, Exception)
+            row = host.read_config_update(owner, "edit")
+            assert row["state"] == "failed" and "后台换代失败" in str(row["error"])
+            await host.retry_runtime_recovery(owner)
+        else:
+            assert outcome is None
+        assert host.read_config_update(owner, "edit")["state"] == "active"
+        assert host.generation(owner).fiber.context.config.get("mode") == "edited"
+        assert not host.reload_journal.pending_config_updates()
+        if fail_close:
+            # 配置换代沿用同一份代码，新实例的首次关闭也会触发夹具的故障。
+            with pytest.raises(OSError, match="connection still open"):
+                await host.terminate_all()
+    finally:
+        await host.terminate_all()

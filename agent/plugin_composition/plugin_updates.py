@@ -19,8 +19,10 @@ class UpdateStatus:
     generation_id: str | None
     active_input_ref: str | None
     fiber_state: str | None
-    state: Literal["accepted", "active", "failed", "unknown", "restart_required"]
+    state: Literal["accepted", "active", "failed", "unknown", "restart_required", "superseded"]
     error: str
+    handoff: dict[str, object] | None = None
+    previous_error: str = ""
 
 
 from agent.plugin_composition.plugin_config import ConfigHost
