@@ -17,7 +17,10 @@ from uuid import uuid4
 
 from agent.plugin_composition.plugin_updates import PackageTarget
 from agent.plugins.package_index import load_index
-from agent.plugins.prerequisites import PackageCheck, artifact_head, describe, forget_plugin, load_declared, load_disabled, unmet
+from agent.plugins.prerequisites import (
+    PackageCheck, artifact_head, check_before_enable, describe, forget_plugin, installed_head,
+    load_declared, load_disabled, unmet,
+)
 from agent.plugins.dependency_constraints import DependencyBatch, build_constraints
 from agent.plugins.resources import ensure_resources
 from agent.plugins.python_environment import (
@@ -111,6 +114,7 @@ def set_installed_plugin_enabled(
     workspace: Path,
     plugins_home: Path | None = None,
 ) -> Path:
+    """离线调用方持有维护锁与发布锁。先结算中断安装，再检查当前制品。"""
     home = plugins_home or plugins_root()
     _ = _split_installed_plugin_id(plugin_id)
     installed = set(installed_plugin_ids(home))
@@ -120,6 +124,9 @@ def set_installed_plugin_enabled(
                          for source in distribution_plugin_sources(Path(distribution)))
     if plugin_id not in installed:
         raise ValueError(f"插件未安装: {plugin_id}")
+    _ = ReloadJournal(workspace).settle_orphaned_installs(home, plugin_id=plugin_id)
+    if enabled:
+        check_before_enable(workspace, plugin_id, installed_head(home, plugin_id))
     return set_plugin_choice(workspace, plugin_id, enabled=enabled)
 
 

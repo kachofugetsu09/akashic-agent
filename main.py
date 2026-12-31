@@ -718,21 +718,22 @@ if __name__ == "__main__":
             sys.exit(online)
         from agent.plugins.install import set_installed_plugin_enabled
         from agent.plugins.manifest import plugins_root
-        from agent.plugins.prerequisites import check_before_enable, installed_head
+        from bootstrap.workspace_lock import PluginPublicationLock, WorkspaceMaintenanceLock
 
-        # 离线回落（没有运行中的实例）启用时同样检测外部前置条件，与在线路径一致；停用不检查。
-        if enabled:
-            try:
-                check_before_enable(workspace, plugin_id, installed_head(plugins_root(), plugin_id))
-            except ValueError as exc:
-                print(str(exc))
-                sys.exit(1)
-
+        # 管理口尚未就绪不能证明离线。和 pkg 使用同一锁序，保护检查、原因记录和选择。
+        home = plugins_root().resolve(strict=False)
+        maintenance = WorkspaceMaintenanceLock(workspace)
+        publication = PluginPublicationLock(home)
         try:
-            manifest = set_installed_plugin_enabled(plugin_id, enabled=enabled, workspace=workspace)
-        except ValueError as exc:
+            maintenance.acquire()
+            publication.acquire()
+            manifest = set_installed_plugin_enabled(plugin_id, enabled=enabled, workspace=workspace, plugins_home=home)
+        except (ValueError, RuntimeError, OSError) as exc:
             print(str(exc))
             sys.exit(1)
+        finally:
+            publication.release()
+            maintenance.release()
         print(f"插件已{'启用' if enabled else '禁用'}: {plugin_id}")
         print(f"组合 patch: {manifest}")
         sys.exit(0)

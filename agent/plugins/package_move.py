@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
-from agent.plugins.manifest import workspace_plugin_data_dir
-from agent.plugins.package_ops import Context, Outcome, remove_one, install_one
-from agent.plugins.packages import InstalledPackage, list_release_heads, read_state
+from agent.plugins.artifacts import pointer_state_path
+from agent.plugins.manifest import plugins_root, workspace_plugin_data_dir
+from agent.plugins.package_ops import Context, Outcome, check_package_target, remove_one, install_one
+from agent.plugins.packages import InstalledPackage, read_state
 
 
 # 换来源标记：写在新数据目录里，内容是旧插件 ID；ledger 读到后把旧 ID 的 owner 记录改归新 ID，再删掉标记。
@@ -20,11 +23,11 @@ MOVED_FROM = ".moved-from"
 
 # 逐个换来源；ctx 是目标来源。names 写完整的旧 ID（phone-use@local）。
 def move_many(ctx: Context, plugin_ids: list[str]) -> list[Outcome]:
-    heads = list_release_heads(ctx.repo)
+    heads = ctx.heads[0]
     return [_move_one(ctx, plugin_id, heads) for plugin_id in plugin_ids]
 
 
-# 1. 校验；2. 卸旧（停下来，数据保留）；3. 复制数据目录并留下迁移标记；4. 装新，装不上就撤掉复制出的目录。
+# 1. 校验；2. 卸旧（停下来，数据保留）；3. 复制数据目录并留下迁移标记；4. 装新。
 def _move_one(ctx: Context, old_id: str, heads: dict[str, str]) -> Outcome:
     name, _, old_marketplace = old_id.partition("@")
     new_id = ctx.identity(name)
@@ -34,10 +37,14 @@ def _move_one(ctx: Context, old_id: str, heads: dict[str, str]) -> Outcome:
     problem = _precheck(ctx, old_id, new_id, installed, heads)
     if problem:
         return Outcome(name, "failed", problem)
+    try:
+        _ = check_package_target(ctx, name, heads[name])
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        return Outcome(name, "failed", f"未卸载 {old_id}：{error}")
     # 2. 同名插件不能两个来源同时在选择里，所以先卸旧的；在线时会等它停下来。
     removed = remove_one(ctx, installed[old_id])
     if removed.result != "removed":
-        return Outcome(name, "failed", f"卸载 {old_id} 未完成：{removed.detail}")
+        return replace(removed, detail=f"卸载 {old_id} 未完成，尚未安装目标来源。{removed.detail}")
     if new_id == old_id:
         return _reinstall(ctx, old_id, heads[name])
     # 3. 旧包已停，数据目录没有写入者了。插件存在 ledger 里的状态由 ledger 在新插件第一次打开时按标记改归新 ID。
@@ -47,21 +54,19 @@ def _move_one(ctx: Context, old_id: str, heads: dict[str, str]) -> Outcome:
         _ = shutil.copytree(old_dir, new_dir, ignore=_special_files)
     new_dir.mkdir(parents=True, exist_ok=True)
     _ = (new_dir / MOVED_FROM).write_text(old_id, encoding="utf-8")
-    # 4. 新包装不上：撤掉复制出的目录（含标记），旧数据和状态都没动过，可从原来源重新安装。
+    # 4. 宿主可能已接纳甚至正在使用新目录。只有确定没有落地，才能撤回副本。
     outcome = install_one(ctx, read_state(ctx.workspace, ctx.repo), new_id, heads[name])
-    if outcome.result not in {"installed", "restart-required"}:
+    if (outcome.result == "failed" and (not ctx.online or outcome.landed is False)
+            and not pointer_state_path(plugins_root() / "cache" / ctx.marketplace / name).exists()):
         shutil.rmtree(new_dir, ignore_errors=True)
-        return Outcome(name, "failed", f"{new_id} 未装上（{outcome.detail}）；{old_id} 已卸载，数据都在，可从原来源重新安装")
-    return Outcome(name, outcome.result, f"{old_id} → {new_id}")
+        return replace(outcome, detail=f"{new_id} 未装上（{outcome.detail}），{old_id} 已卸载，旧数据仍保留")
+    return replace(outcome, detail=f"{old_id} → {new_id}。{outcome.detail}")
 
 
 # ID 不变（只是安装来源记错了，或换到同名来源）：数据目录与 ledger 状态都按 ID 原样有效，卸了重装即可。
 def _reinstall(ctx: Context, plugin_id: str, sha: str) -> Outcome:
-    name = plugin_id.partition("@")[0]
     outcome = install_one(ctx, read_state(ctx.workspace, ctx.repo), plugin_id, sha)
-    if outcome.result not in {"installed", "restart-required"}:
-        return Outcome(name, "failed", f"{plugin_id} 未从 {ctx.marketplace} 装上（{outcome.detail}）；数据都在，可从原来源重新安装")
-    return Outcome(name, outcome.result, f"{plugin_id} 改为从 {ctx.marketplace} 安装")
+    return replace(outcome, detail=f"{plugin_id} 从 {ctx.marketplace} 安装。{outcome.detail}")
 
 
 def _precheck(ctx: Context, old_id: str, new_id: str, installed: dict[str, InstalledPackage], heads: dict[str, str]) -> str:

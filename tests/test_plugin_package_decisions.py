@@ -11,9 +11,12 @@ import pytest
 
 from agent.config_models import Config
 from agent.plugins import package_ops as ops
+from agent.plugins.manifest import workspace_plugin_data_dir
+from agent.plugins.package_move import move_many
 from agent.plugins.prerequisites import installed_head, load_declared, load_disabled
 from bootstrap.app import AppRuntime
 from bootstrap.local_management import _endpoint, request
+from bootstrap.workspace_lock import PluginPublicationLock, WorkspaceMaintenanceLock
 from tests.test_local_management import _run_cli
 from tests.test_plugin_fresh_root import module
 from tests.test_plugin_install import _commit
@@ -68,6 +71,59 @@ async def test_offline_install_has_the_same_decision_and_boot_receipt(tmp_path, 
         else:
             assert host.generation(OWNER).instance.version == "2" and status.state == "active"
             assert load_disabled(ws) == ({}, None)
+    finally:
+        await app.shutdown()
+    if need != ABSENT:
+        code, out, err = await _run_cli("pkg", "remove", "sample", "--json",
+                                        env=env, workspace=ws, config_path=config)
+        assert code == 0, out + err
+        boot = AppRuntime(Config(config, ws), ws)
+        await boot.start()
+        try:
+            assert boot.core.plugin_manager.read_update(result["update_id"]).state == "superseded"
+        finally:
+            await boot.shutdown()
+
+
+@pytest.mark.parametrize("owner", ["workspace", "publication"])
+async def test_missing_socket_is_not_permission_to_change_offline_choice(tmp_path, monkeypatch, owner):
+    ws, config, env = prepare(tmp_path, monkeypatch, module("sample"), module("sample") + "\nNEW=True\n")
+    lock = WorkspaceMaintenanceLock(ws) if owner == "workspace" else PluginPublicationLock(tmp_path / "home")
+    before = (ws / "bundle.patch.toml").read_bytes()
+    lock.acquire()
+    try:
+        code, out, err = await _run_cli("plugin-disable", OWNER, env=env, workspace=ws, config_path=config)
+        assert code == 1 and "owner" in out + err
+        assert (ws / "bundle.patch.toml").read_bytes() == before
+    finally:
+        lock.release()
+
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_switch_source_preserves_landed_data_and_host_decision(tmp_path, monkeypatch, fail):
+    source = module("sample").replace("1.0.0", "2")
+    if fail:
+        source += '\nraise RuntimeError("cannot import")\n'
+    ws, config, _ = prepare(tmp_path, monkeypatch, module("sample"), source)
+    repo = tmp_path / "source"
+    publish_index(repo, "command:sh" if fail else ABSENT)
+    old = workspace_plugin_data_dir(ws, "sample", "release")
+    new = workspace_plugin_data_dir(ws, "sample", "other")
+    (old / "data").write_text("keep")
+    app = AppRuntime(Config(config, ws), ws)
+    await app.start()
+    try:
+        ctx = ops.Context(ws, config, str(repo), True, 10, "other", False)
+        result, = await asyncio.to_thread(move_many, ctx, [OWNER])
+        assert result.landed and result.update_id
+        status = app.core.plugin_manager.read_update(result.update_id)
+        assert status.plugin_id == "sample@other"
+        assert (new / "data").read_text() == (old / "data").read_text() == "keep"
+        if fail:
+            assert result.result == status.state == "failed" and "cannot import" in status.error
+        else:
+            assert result.result == "installed" and result.disabled_reason == status.disabled_reason
+            assert "未启用" in result.detail and status.state == "superseded"
     finally:
         await app.shutdown()
 

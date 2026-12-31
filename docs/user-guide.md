@@ -79,6 +79,8 @@ akashic-release pkg source remove fleet         # 已装的包保留，只是不
 - 同名包按来源顺序查找：官方源永远排第一，私有源按登记顺序。
 - 已装的插件想换到另一个来源（比如私有源里的插件进了官方源）：`akashic-release pkg move calendar@fleet --source release`。插件 ID 会变成 `calendar@release`，数据目录和插件自己存的状态一起迁过去；新来源装不上时旧数据不动，可以从原来源重装。来源名与原 ID 后缀相同时（例如 `pkg move calendar@github --source github`）ID 不变，只是改从这个来源重装，适合修正 `pkg list` 里来源显示成 `git:...` 的包。
 
+换来源时也请保留新安装的更新 ID。旧来源卸载后，新来源可能仍在应用、已安装但未启用，或已经落地但激活失败。安装结果未确认时会保留复制到新目录的数据。请先查原 ID 和当前选择，再决定如何处理目录。
+
 ## 换端口
 
 默认端口是 2236。被其他程序占用，或想换一个时，在安装命令的 `sh` 前加 `AKASHIC_PORT=2237` 重新运行一次即可，之后的更新会沿用新端口。

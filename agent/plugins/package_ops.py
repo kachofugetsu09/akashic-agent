@@ -28,6 +28,7 @@ from agent.plugins.install import (
 from agent.plugins.manifest import plugins_root
 from agent.plugins.package_index import PackageIndex, closure, expand, load_index
 from agent.plugins.prerequisites import read_disabled
+from agent.plugins.reload_journal import ReloadJournal
 from agent.plugins.packages import InstalledPackage, PackageState, read_state, sync_rows
 from agent.plugins.resources import ResourceError, ensure_resources, repair_resources
 from agent.plugins.selection import PluginSelection
@@ -120,14 +121,9 @@ def _pending(name: str, info: dict[str, object], *, notification: str = "", disa
                    landed=landed, disabled_reason=disabled_reason)
 
 
-# 在线：只要宿主已接管排空就返回，调用方可能正持有阻塞换代的许可。
-def _install_online(ctx: Context, plugin_id: str, sha: str) -> Outcome:
-    name, _, market = plugin_id.partition("@")
-    snapshot = request(ctx.workspace, "plugin-status")
-    before = _plugin_view(snapshot, plugin_id)
-    prior = None if before is None else before.get("generation_id")
-    native = snapshot.get("native_install") is True
-    managed = native and snapshot.get("package_install") is True
+def check_package_target(ctx: Context, name: str, sha: str) -> dict[str, object]:
+    """确认本批安装输入与宿主能力。换来源时在卸旧之前也要校验。"""
+    snapshot = request(ctx.workspace, "plugin-status") if ctx.online else {}
     heads, index_ref = ctx.heads
     if heads.get(name) != sha:
         raise RuntimeError("包提交与本次 release 列表不一致，请重新检查")
@@ -136,13 +132,24 @@ def _install_online(ctx: Context, plugin_id: str, sha: str) -> Outcome:
         if index.note or index.sha != index_ref:
             raise RuntimeError("无法确认本次包索引的前置条件，未提交安装")
         entry = index.packages.get(name)
-        if not managed and entry is not None and entry.needs:
+        managed = snapshot.get("native_install") is True and snapshot.get("package_install") is True
+        if ctx.online and not managed and entry is not None and entry.needs:
             raise RuntimeError("当前实例不能接管包前置条件，未提交安装。请先升级实例或使用离线安装")
+    return snapshot
+
+
+# 在线：只要宿主已接管排空就返回，调用方可能正持有阻塞换代的许可。
+def _install_online(ctx: Context, plugin_id: str, sha: str) -> Outcome:
+    name, _, market = plugin_id.partition("@")
+    snapshot = check_package_target(ctx, name, sha)
+    before = _plugin_view(snapshot, plugin_id)
+    prior = None if before is None else before.get("generation_id")
+    native = snapshot.get("native_install") is True
     if native:
         raw, proof = ctx.origin
         if not (0 < len(raw) <= 4096 and 0 < len(proof) <= 512):
             raw = proof = ""
-        target = (name, index_ref) if managed else ()
+        target = (name, ctx.heads[1]) if snapshot.get("package_install") is True else ()
         view = request(ctx.workspace, "plugin-install-native", ctx.repo, market, sha, raw, proof, *target)
         update_id = str(view["update_id"])
     else:
@@ -519,6 +526,8 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
     if ctx.online:
         _ = request(ctx.workspace, "plugin-uninstall", package.plugin_id)
         return _await_removed(ctx, package.plugin_id)
+    journal = ReloadJournal(ctx.workspace)
+    _ = journal.settle_orphaned_installs(plugins_root(), plugin_id=package.plugin_id)
     dist = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True)
     distribution_owned = any(
         f"{source.plugin_name}@{source.marketplace}" == package.plugin_id
@@ -544,6 +553,8 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
                     distribution_adoption=updated_adoption,
                     replace_adoption=True,
                 )
+        if len(kept) != len(current_components):
+            _ = journal.supersede_inputs(set(current_components).difference(kept))
     if distribution_owned:
         return Outcome(package.name, "removed", "发行版内置插件已停用，数据目录已保留")
     _ = finalize_uninstall_plugin(package.plugin_id, workspace=ctx.workspace, plugins_home=plugins_root())
