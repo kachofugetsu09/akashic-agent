@@ -16,6 +16,7 @@ from typing import Literal, cast
 
 from agent.plugins import update_rollback, config_updates
 from agent.plugins.artifacts import ArtifactPointer, ArtifactPointers, read_pointers
+from agent.plugins.prerequisites import PackageCheck
 from agent.plugins.selection import PluginSelection
 
 ReloadPhase = Literal[
@@ -251,12 +252,12 @@ class ReloadJournal:
     def arm_update(
         self, *, update_id: str, plugin_id: str, plugin_base: Path,
         previous: ArtifactPointers | None, candidate: ArtifactPointer,
-        previous_enabled: bool | None,
+        previous_enabled: bool | None, package: PackageCheck | None = None,
     ) -> None:
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             update_rollback.arm(conn, update_id=update_id, plugin_id=plugin_id, plugin_base=plugin_base,
-                previous=previous, candidate=candidate, previous_enabled=previous_enabled, now=_now())
+                previous=previous, candidate=candidate, previous_enabled=previous_enabled, now=_now(), package=package)
 
     def update(self, update_id: str) -> update_rollback.UpdateRollback:
         with self._connect() as conn:
@@ -288,6 +289,17 @@ class ReloadJournal:
             )
             if changed.rowcount != 1:
                 raise RuntimeError("合同重启要求需要已提交的安装与固定输入")
+
+    def supersede_update(self, update_id: str) -> None:
+        """已选输入的换代被撤回。重选相同输入也不能复活旧回执。"""
+        with self._connect() as conn:
+            changed = conn.execute(
+                "INSERT INTO plugin_update_supersessions(update_id) SELECT update_id FROM plugin_updates "
+                "WHERE update_id=? AND phase='committed' AND input_ref IS NOT NULL "
+                "ON CONFLICT(update_id) DO NOTHING", (update_id,),
+            )
+            if not changed.rowcount and not update_rollback.read(conn, update_id).superseded:
+                raise RuntimeError("取代记录需要已提交的安装与固定输入")
 
     def commit_update(self, update_id: str) -> None:
         """离线安装没有 runtime reload；安装 owner 核验完成后提交恢复点。"""
@@ -339,6 +351,8 @@ class ReloadJournal:
             ).fetchall()
             for row in rows:
                 update = update_rollback.read(conn, str(row[0]))
+                if update.superseded or (update.package and update.package.missing):
+                    continue
                 pointers = read_pointers(update.plugin_base, validate_content=False)
                 if update.candidate.path is None or pointers is None or pointers.stable != update.candidate:
                     continue
@@ -1016,6 +1030,8 @@ class ReloadJournal:
             for statement in update_rollback.SCHEMA.values():
                 _ = conn.execute(statement)
             conn.execute(update_rollback.CONTRACT_RESTART_SCHEMA)
+            for statement in update_rollback.DECISION_SCHEMA.values():
+                conn.execute(statement)
 
     def _check_existing_schema(self) -> None:
         """Read an existing journal without creating or altering any object."""
@@ -1044,6 +1060,7 @@ class ReloadJournal:
                 "不会由普通启动补造历史表"
             )
         update_rollback.check_contract_restart_schema(conn)
+        update_rollback.check_decision_schema(conn)
         config_updates.check_current_schema(conn)
         required = {
             "reload_transactions": {

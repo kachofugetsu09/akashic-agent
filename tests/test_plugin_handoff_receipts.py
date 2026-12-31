@@ -237,6 +237,40 @@ async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_p
         await host.terminate_all()
 
 
+async def test_superseded_install_survives_same_input_reenable_next_handoff_and_boot(tmp_path):
+    host, _, workspace = installed_host(tmp_path)
+    owner = "target@lab"
+    await host.load_all()
+    try:
+        release(tmp_path / "target", "target")
+        async with host.generation(owner).fiber.context.runtime_scope():
+            first = await install(host, tmp_path / "target", "cancelled-install")
+            off = await host.set_plugin_enabled(owner, False, if_update=first.update_id)
+            assert off["publication_state"] == "handoff_pending"
+        await asyncio.wait_for(host.wait_idle(), 8)
+        assert host.generation(owner) is None
+        assert host.read_update(first.update_id).state == "superseded"
+        await host.set_plugin_enabled(owner, True)
+        assert host.generation(owner).input_ref == first.input_ref
+        assert host.read_update(first.update_id).state == "superseded"
+        release(tmp_path / "target", "target", "3")
+        async with host.generation(owner).fiber.context.runtime_scope():
+            latest = await install(host, tmp_path / "target", "latest-install")
+        await asyncio.wait_for(host.wait_idle(), 8)
+        assert status_for(host, owner)["last_handoff"]["update_id"] == latest.update_id
+        assert host.read_update(first.update_id).state == "superseded"
+    finally:
+        await host.terminate_all()
+    boot = PluginManager([], workspace=workspace, installed_cache_root=tmp_path / "home/cache")
+    try:
+        await boot.load_all()
+        assert boot.read_update(first.update_id).state == "superseded"
+        assert boot.read_update(latest.update_id).state == "active"
+        assert boot.generation(owner).instance.version == "3"
+    finally:
+        await boot.terminate_all()
+
+
 @pytest.mark.parametrize("fail_close", [True, False])
 async def test_config_selection_reports_background_failure_and_recovery(tmp_path, fail_close):
     host, _, _ = installed_host(tmp_path, fail_close=fail_close)

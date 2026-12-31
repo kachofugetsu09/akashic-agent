@@ -13,6 +13,7 @@ import socket
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -81,6 +82,22 @@ def parse_needs(value: object, where: str) -> list[str]:
     if not isinstance(value, list) or not all(_valid_need(item) for item in cast(list[object], value)):
         raise ValueError(f"{where} 的前置条件声明无效（必须是 docker 或 command:<命令> 组成的列表）: {value!r}")
     return cast(list[str], value)
+
+
+@dataclass(frozen=True)
+class PackageCheck:
+    """同一制品在安装宿主的检查结果。中断恢复只补写这个决定。"""
+
+    head: str
+    needs: tuple[str, ...]
+    missing: tuple[str, ...]
+
+    def apply(self, workspace: Path, plugin_id: str) -> None:
+        record_declared(workspace, plugin_id, list(self.needs), self.head)
+        if self.missing:
+            record_disabled(workspace, plugin_id, list(self.missing), self.head)
+        elif self.needs:
+            clear_disabled(workspace, plugin_id)
 
 
 # 读原因记录：返回 (有效条目, 问题说明)。文件不存在是正常（没有问题）；坏 JSON、顶层不是对象、条目不是

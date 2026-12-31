@@ -717,6 +717,7 @@ SQLITE_OWNERS = {
     "migrations/core/20261006_01_config_update_receipts.py": {"upgrade"},
     "migrations/core/20261011_01_plugin_contract_restart.py": {"upgrade"},
     "migrations/core/20261011_02_bundle_choices.py": {"upgrade"},
+    "migrations/core/20270101_01_plugin_update_decisions.py": {"upgrade"},
 }
 DOMAIN_WORDS = re.compile(
     r"(?i)(?<![a-z0-9])(?:passive|wake|drift|eventmail|akasha|scheduler|subagent|"

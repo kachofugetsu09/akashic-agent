@@ -1538,6 +1538,7 @@ class PluginManager:
         distribution_owned = any(
             f"{source.plugin_name}@{source.marketplace}" == plugin_id for source in self._distribution.sources)
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=False, distribution=self._distribution.root)
+        self._supersede_pending(plugin_id)
         expected_ref = self._selection.read()
         result = await self._deactivate_plugin(
             plugin_id,
@@ -1695,6 +1696,9 @@ class PluginManager:
         )
         if selected and pending is not None:
             state = "accepted"
+        elif update.superseded:
+            # 同样的输入以后可以重新启用。它不能替原来已被取代的请求报告成功。
+            state = "failed" if failure else "superseded"
         elif exact_generation and generation is not None and generation.load_error is not None:
             readiness_error = (
                 str(generation.load_error)
@@ -1727,8 +1731,6 @@ class PluginManager:
                 state = "accepted"
             elif readiness_error is not None or failure:
                 state = "failed"
-            elif last is not None and last["phase"] == "superseded":
-                state = "superseded"
         selection = (
             "unknown" if input_ref is None or selection_ref is None
             else "selected" if selected else "not_selected"
@@ -2251,6 +2253,8 @@ class PluginManager:
             if self._selection.read_input(ref).get("plugin_id") == plugin_id
         )
         handoff.outcome = "superseded" if disabled or handoff.input_ref not in selected else "active"
+        if handoff.outcome == "superseded" and handoff.update_id is not None:
+            self._reload_journal.supersede_update(handoff.update_id)
         active = self._active_generations.get(plugin_id)
         if (not disabled and not self._draining_generations.get(plugin_id) and active is not None
                 and active.input_ref in selected and self._generation_is_locally_ready(active)):
@@ -2294,6 +2298,11 @@ class PluginManager:
 
     def _handoff_message(self, plugin_id: str) -> str:
         return str(self._handoffs[plugin_id].view(plugin_id, disabled=self._explicitly_disabled(plugin_id))["message"])
+
+    def _supersede_pending(self, plugin_id: str) -> None:
+        pending = self._handoffs.get(plugin_id)
+        if pending is not None and not pending.task.done() and pending.update_id is not None:
+            self._reload_journal.supersede_update(pending.update_id)
 
     # 持久启停选择里关掉的插件；没有选择行时与调和同一默认：内置身份启用、带 @ 的安装身份不启用。
     def _explicitly_disabled(self, plugin_id: str) -> bool:
@@ -2377,6 +2386,8 @@ class PluginManager:
                 raise RuntimeError("镜像声明或启停选择已改变，请重新启用")
         self._check_operation_commit()
         _ = set_plugin_choice(self._workspace, plugin_id, enabled=enabled, distribution=self._distribution.root)
+        if not enabled:
+            self._supersede_pending(plugin_id)
         # 只在确实还等一批许可时委托续接。操作可能已经完成，结束回调尚未来得及摘除记录。
         if if_update is not None and pending is not None and pending.batch and not pending.task.done():
             self._notify_updates()

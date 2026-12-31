@@ -64,6 +64,7 @@ def test_core_only_cli_restarts_after_creating_runtime_data(
         "20261019_05_working_directory_rename",
         "20261019_06_web_provider_split",
         "20261111_01_patch_follows_preset",
+        "20270101_01_plugin_update_decisions",
     }
     assert not (workspace / "sessions.db").exists()
 
