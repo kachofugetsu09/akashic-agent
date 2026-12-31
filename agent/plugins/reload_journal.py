@@ -143,14 +143,6 @@ class JournalPreflight:
         """Read one exact row from the checked, read-only journal snapshot."""
         return update_rollback.read(self._copy, update_id)
 
-    # Only the most recent committed installation can explain the current stable pointer.
-    def owns_installed_artifact(self, plugin_id: str, base: Path, code: Path) -> bool:
-        row = self._copy.execute(
-            "SELECT plugin_base,candidate_pointer FROM plugin_updates "
-            "WHERE plugin_id=? AND phase='committed' ORDER BY rowid DESC LIMIT 1", (plugin_id,),
-        ).fetchone()
-        return row is not None and Path(row[0]) == base and base / row[1] == code
-
     def has_pending_config_updates(self, components: tuple[str, ...]) -> bool:
         """A selected config must be recovered before an offline code publication."""
         # 已选中且配置文件已写好（pending_config 为空）的 selected 回执只差运行实例确认，文件就是当前配置；
@@ -209,6 +201,29 @@ class ReloadJournal:
     @classmethod
     @contextmanager
     def inspect_existing(cls, workspace: Path) -> Iterator[JournalPreflight]:
+        with cls._snapshot(workspace) as conn:
+            pending = cls._pending_recovery(conn)
+            armed = tuple(
+                update_rollback.read(conn, str(row[0]))
+                for row in conn.execute(
+                    "SELECT update_id FROM plugin_updates WHERE phase='armed' ORDER BY update_id"
+                )
+            )
+            yield JournalPreflight(pending, armed, conn)
+
+    @classmethod
+    def owns_installed_artifact(cls, workspace: Path, plugin_id: str, base: Path, code: Path) -> bool:
+        """发布先核对指针归属，后运行迁移。只读最后一次已提交安装，不解析待恢复事务。"""
+        with cls._snapshot(workspace, before_decisions=True) as conn:
+            row = conn.execute(
+                "SELECT plugin_base,candidate_pointer FROM plugin_updates "
+                "WHERE plugin_id=? AND phase='committed' ORDER BY rowid DESC LIMIT 1", (plugin_id,),
+            ).fetchone()
+            return row is not None and Path(row[0]) == base and base / row[1] == code
+
+    @classmethod
+    @contextmanager
+    def _snapshot(cls, workspace: Path, *, before_decisions: bool = False) -> Iterator[sqlite3.Connection]:
         """Read one existing DB/WAL/SHM snapshot without SQLite opening the source."""
         if workspace.is_symlink() or not workspace.is_dir():
             raise ValueError(f"journal workspace 目录无效: {workspace}")
@@ -234,17 +249,10 @@ class ReloadJournal:
             conn = sqlite3.connect(copy)
             try:
                 conn.execute("PRAGMA query_only=ON")
-                cls._check_schema(conn)
+                cls._check_schema(conn, before_decisions=before_decisions)
                 if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise RuntimeError("reload journal 内容损坏")
-                pending = cls._pending_recovery(conn)
-                armed = tuple(
-                    update_rollback.read(conn, str(row[0]))
-                    for row in conn.execute(
-                        "SELECT update_id FROM plugin_updates WHERE phase='armed' ORDER BY update_id"
-                    )
-                )
-                yield JournalPreflight(pending, armed, conn)
+                yield conn
             finally:
                 conn.close()
                 _check_journal_source(sources, original)
@@ -1083,7 +1091,7 @@ class ReloadJournal:
             conn.close()
 
     @staticmethod
-    def _check_schema(conn: sqlite3.Connection) -> None:
+    def _check_schema(conn: sqlite3.Connection, *, before_decisions: bool = False) -> None:
         """Check the current schema on a caller-owned connection."""
         try:
             shape = update_rollback.plugin_update_schema_state(conn)
@@ -1100,7 +1108,11 @@ class ReloadJournal:
                 "不会由普通启动补造历史表"
             )
         update_rollback.check_contract_restart_schema(conn)
-        update_rollback.check_decision_schema(conn)
+        # 仅归属证明兼容上一代的完整结构。只要已有任一新对象，就必须完整匹配。
+        if not before_decisions or update_rollback.DECISION_SCHEMA.keys() & {
+            str(row[0]).lower() for row in conn.execute("SELECT name FROM sqlite_master")
+        }:
+            update_rollback.check_decision_schema(conn)
         config_updates.check_current_schema(conn)
         required = {
             "reload_transactions": {
