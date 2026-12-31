@@ -14,6 +14,14 @@ type OriginHandler = Callable[[str, str, str, str, int], Awaitable[bool]]
 
 
 @dataclass(frozen=True, slots=True)
+class UpdateChanges:
+    """合并的重新读取提示。结果仍取自原安装记录和本地实例。"""
+
+    update_ids: tuple[str, ...]
+    ready_inputs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PackageTarget:
     """pkg 选定的分支名与同一次远端枚举中的 index 提交。空提交表示没有 index。"""
 
@@ -48,7 +56,9 @@ class PluginInstallPort(ConfigHost, Protocol):
     async def install(self, *, source: str, marketplace: str, ref_name: str, sparse_paths: list[str],
                       update_id: str, package: PackageTarget | None = None) -> UpdateStatus: ...
     def read_update(self, update_id: str) -> UpdateStatus: ...
+    async def read_updates(self, identities: tuple[str, ...]) -> dict[str, UpdateStatus]: ...
     def watch_updates(self) -> AsyncGenerator[None]: ...
+    def watch_update_changes(self) -> AsyncGenerator[UpdateChanges | None]: ...
     def plugin_status(self) -> dict[str, object]: ...
     async def uninstall(self, plugin_id: str) -> dict[str, object]: ...
     async def reconcile_disabled_and_drain(self, plugin_id: str) -> None: ...
@@ -131,6 +141,15 @@ class PluginUpdates:
         except KeyError:
             return None
 
+    async def read_many(self, ctx: Context, identities: tuple[str, ...]) -> dict[str, UpdateStatus]:
+        """只读有界的原 ID 集合。未进入 journal 的来源没有回执。"""
+        host = self._check(ctx)
+        if not 1 <= len(identities) <= 64:
+            raise ValueError("每批读取 1 到 64 个更新 ID")
+        if any(not isinstance(key, str) or not key or key.strip() != key for key in identities):
+            raise ValueError("无效的更新 ID")
+        return await host.read_updates(identities)
+
     async def install(
         self, ctx: Context, update_id: str, *, source: str, marketplace: str,
         ref: str = "", sparse: tuple[str, ...] = (), package: PackageTarget | None = None,
@@ -179,6 +198,13 @@ class PluginUpdates:
             host = self._check(ctx)
         async for _ in host.watch_updates():
             yield None
+
+    async def change_batches(self, ctx: Context) -> AsyncGenerator[UpdateChanges | None]:
+        """订阅之后首次或溢出时给出 None，提醒按持久请求补读。"""
+        async with ctx.runtime_scope():
+            host = self._check(ctx)
+        async for batch in host.watch_update_changes():
+            yield batch
 
 
 PLUGIN_UPDATES = ServiceKey[PluginUpdates]("core.plugin_updates")

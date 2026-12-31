@@ -440,6 +440,13 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
   新客户端不会在在线回包后修改声明、停用原因或开关。老宿主继续使用原生短格式或
   `plugin-install`，若本次包有需要宿主接管的条件则在提交前报错。老客户端自身仍可能
   写旧文件，普通三参数启停仍属于用户操作。需要两端一起升级才能排除旧客户端的迟到写入。
+- 更新观察者可以按能力选择 `change_batches(ctx)` 和 `await read_many(ctx, ids)`。
+  先订阅再补查。首项为 `None`，之后合并返回 `UpdateChanges(update_ids, ready_inputs)`。
+  发生显式恢复时，原 ID 可能没有新写入，观察者按就绪输入补读原来的失败回执。
+  每个订阅至多积压 256 个不同的 ID 和输入，溢出合并为一次 `None`，提醒按持久来源分页补查。
+  通知只提示重新读取，顺序和次数不代表更新结果。每批读 1 至 64 个 ID，
+  返回已进入 journal 的 ID 到 `UpdateStatus` 的映射。没有记录的来源不推断为已受理或失败。
+  旧的 `changes(ctx)` 仍只发出无载荷提示，`read(ctx, id)` 的返回约定不变。
 - Generation 记录实际代码、配置和环境来源。局部排空由组合内核拥有，安装与应用恢复由 Manager 拥有；
   `agent.plugins.host` 用明确宿主端口装配消息、客户端投影与安装接口，不接收 Manager 实例。
 - `binding` 固定业务选择及来源证据，恢复调用当前兼容 provider；缺失或不兼容明确失败。

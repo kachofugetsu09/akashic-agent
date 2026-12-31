@@ -40,6 +40,7 @@ from agent.plugin_composition.model import (
 )
 from agent.plugin_composition.plugin_updates import (
     PackageTarget,
+    UpdateChanges,
     UpdateStatus,
 )
 from agent.plugin_composition.tasks import PluginTasks
@@ -98,6 +99,7 @@ from agent.plugins.bundles import plugin_choices, preset_plugin_ids, set_plugin_
 from agent.plugins.distribution_sources import DistributionSources, adoption_without
 from agent.plugins.dependency_paths import DependencyEnvironmentError, dependency_paths, root_environment, site_packages
 from agent.plugins.python_environment import PythonEnvironments
+from agent.plugins.update_rollback import UpdateRollback
 from agent.plugins.reload_journal import (
     GenerationCleanupPending,
     RecoveryActionName,
@@ -179,7 +181,7 @@ class PluginManager:
         self._workspace = workspace
         self._selection = PluginSelection(workspace)
         self._python_environments = PythonEnvironments(workspace)
-        self._update_watchers: set[asyncio.Event] = set()
+        self._update_watchers: dict[asyncio.Event, tuple[set[str], set[str]] | None] = {}
         self._plugin_tasks = PluginTasks()
         self._installed_cache_root = installed_cache_root
         self._source_failures: dict[str, PluginSourceFailure] = {
@@ -261,24 +263,24 @@ class PluginManager:
             and asyncio.get_running_loop().time() < operation.deadline
         )
 
-    def _operation_finished(self, task: asyncio.Task[object]) -> None:
+    def _operation_finished(self, operation: ManagerOperation) -> None:
         """观察迟到错误但保留实际 task，供显式 retry/terminate 查询。"""
-        operation = self._operation if self._operation is not None and self._operation.task is task else None
+        task = operation.task
         if not task.cancelled():
             error = task.exception()
             if error is not None:
                 logger.error("插件操作结束但失败: %s", error)
-                if operation is not None and operation.accepted is not None and not operation.accepted.done():
+                if operation.accepted is not None and not operation.accepted.done():
                     operation.accepted.set_exception(error)
-            elif operation is not None and operation.accepted is not None and not operation.accepted.done():
+            elif operation.accepted is not None and not operation.accepted.done():
                 operation.accepted.set_exception(RuntimeError("插件更新操作结束但未到达 accepted"))
-        elif operation is not None and operation.accepted is not None and not operation.accepted.done():
+        elif operation.accepted is not None and not operation.accepted.done():
             operation.accepted.set_exception(RuntimeError("插件更新操作被取消，未到达 accepted"))
-        if operation is not None and operation.accepted is not None and operation.accepted.done():
+        if operation.accepted is not None and operation.accepted.done():
             # Background owner futures must be consumed even when the caller disconnected.
             if not operation.accepted.cancelled():
                 _ = operation.accepted.exception()
-        self._notify_updates()
+        self._notify_updates(operation.update_id)
 
     def _revoke_operation(self, operation: ManagerOperation) -> None:
         """截止时结束 accepted 等待，再撤销迟到提交许可。"""
@@ -342,7 +344,7 @@ class PluginManager:
             run_operation(operation, work), name="plugin-manager-operation",
             context=TaskContext() if background else None,
         )
-        operation.task.add_done_callback(self._operation_finished)
+        operation.task.add_done_callback(lambda _: self._operation_finished(operation))
         timer = loop.call_at(operation.deadline, self._revoke_operation, operation)
         operation.task.add_done_callback(lambda _: timer.cancel())
         return operation
@@ -1107,6 +1109,7 @@ class PluginManager:
         if check_readiness:
             self._require_local_generation_ready(generation, affected=affected)
         generation.state = "active"
+        self._notify_updates(ready_input=generation.input_ref)
 
     async def _attach_generation_hosts(self, generation: PluginGeneration) -> None:
         """Add this exact generation to stable host facades already provided by the Root."""
@@ -1684,9 +1687,23 @@ class PluginManager:
     def read_update(self, update_id: str) -> UpdateStatus:
         """Project durable input, exact selection, and the live generation state."""
         update = self._reload_journal.update(update_id)
-        input_ref = update.input_ref
         selection_ref = self._selection.read()
         components = () if selection_ref is None else self._selection_components(selection_ref)
+        return self._project_update(update, selection_ref, components)
+
+    async def read_updates(self, identities: tuple[str, ...]) -> dict[str, UpdateStatus]:
+        """文件线程批量读持久事实，事件循环内只读一次运行选择。"""
+        records = await run_file_io(lambda: self._reload_journal.updates(identities))
+        if not records:
+            return {}
+        root = self._selection.read()
+        components = frozenset() if root is None else frozenset(self._selection_components(root))
+        return {update.update_id: self._project_update(update, root, components) for update in records}
+
+    def _project_update(
+        self, update: UpdateRollback, selection_ref: str | None, components: tuple[str, ...] | frozenset[str],
+    ) -> UpdateStatus:
+        update_id, input_ref = update.update_id, update.input_ref
         selected = input_ref is not None and input_ref in components
         generation = self._active_generations.get(update.plugin_id)
         fiber_state = None if generation is None or generation.fiber is None else generation.fiber.state.value
@@ -1769,22 +1786,37 @@ class PluginManager:
         )
 
 
-    def _notify_updates(self) -> None:
-        for event in self._update_watchers:
+    def _notify_updates(self, update_id: str | None = None, *, ready_input: str | None = None) -> None:
+        for event, batch in self._update_watchers.items():
+            if batch is not None:
+                identities, inputs = batch
+                if update_id is not None:
+                    identities.add(update_id)
+                if ready_input is not None:
+                    inputs.add(ready_input)
+                if len(identities) + len(inputs) > 256:
+                    self._update_watchers[event] = None
             event.set()
 
     async def watch_updates(self) -> AsyncGenerator[None]:
         """订阅先登记再读；通知只唤醒，读取仍以现有 journal 为准。"""
+        async for _ in self.watch_update_changes():
+            yield None
+
+    async def watch_update_changes(self) -> AsyncGenerator[UpdateChanges | None]:
+        """每个订阅合并变更，消费慢时退回一次持久补读，内存不随历史增长。"""
         event = asyncio.Event()
-        self._update_watchers.add(event)
-        event.set()
+        self._update_watchers[event] = (set(), set())
         try:
+            yield None
             while True:
                 _ = await event.wait()
                 event.clear()
-                yield None
+                batch = self._update_watchers[event]
+                self._update_watchers[event] = (set(), set())
+                yield None if batch is None else UpdateChanges(tuple(batch[0]), tuple(batch[1]))
         finally:
-            self._update_watchers.remove(event)
+            del self._update_watchers[event]
 
 
     def require_installed_plugin(self, plugin_id: str) -> None:
@@ -2186,7 +2218,7 @@ class PluginManager:
         self._handoffs[plugin_id] = handoff
         handoff.task.add_done_callback(lambda done: self._handoff_finished(plugin_id, done))
         logger.info("%s", self._handoff_message(plugin_id))
-        self._notify_updates()
+        self._notify_updates(handoff.update_id)
 
     def _handoff_finished(self, plugin_id: str, task: asyncio.Task[None]) -> None:
         handoff = self._handoffs.get(plugin_id)
@@ -2195,12 +2227,12 @@ class PluginManager:
             del self._handoffs[plugin_id]
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.error("插件 %s 的新版本续接失败，需显式 retry: %s", plugin_id, error)
-        self._notify_updates()
+        self._notify_updates(None if handoff is None else handoff.update_id)
 
     async def _continue_handoff(self, plugin_id: str, handoff: Handoff) -> None:
         def overdue() -> None:
             handoff.overdue = True
-            self._notify_updates()
+            self._notify_updates(handoff.update_id)
 
         # 同原排空预算，单次唤醒观察者，不延长操作期限，也不强退调用。
         alarm = asyncio.get_running_loop().call_later(self.POST_PUBLISH_TIMEOUT_SECONDS / 2, overdue)
@@ -2304,7 +2336,7 @@ class PluginManager:
                 raise
             handoff.timed_out = True
             _ = handoff.defer(self._capture_local_readiness(tuple(self._draining_generations.get(plugin_id, ()))))
-            self._notify_updates()
+            self._notify_updates(handoff.update_id)
             return False
         # 配置换代的回执停在 selected：新代就绪后按实际实例结算，免得挡住之后的离线发布。
         handoff.stage = "结算配置"
@@ -3147,7 +3179,7 @@ class PluginManager:
                 run_operation(operation, lambda: self._finish_termination(previous)),
                 name="plugin-manager-terminate",
             )
-            operation.task.add_done_callback(self._operation_finished)
+            operation.task.add_done_callback(lambda _: self._operation_finished(operation))
         else:
             operation = previous
         return operation

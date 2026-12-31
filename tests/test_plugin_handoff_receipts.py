@@ -1,7 +1,7 @@
 """真实安装、持久 journal 和局部恢复之间的回执。"""
 import asyncio
 import json
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,42 @@ from agent.plugins.bundles import set_plugin_choice
 from agent.plugins.manager import PluginManager
 from tests.test_plugin_handoff import install, release
 from tests.test_plugin_uninstall_root_drain import installed_host, operation_status, status_for
+
+
+async def test_update_subscription_reads_only_requested_journal_rows_and_signals_recovery(tmp_path):
+    host, _, workspace = installed_host(tmp_path)
+    release(tmp_path / "target", "target", reject=True)
+    release(tmp_path / "peer", "peer")
+    await host.load_all()
+    reject = workspace / "reject-formal"
+    reject.touch()
+    try:
+        async with aclosing(host.watch_update_changes()) as stream, asyncio.timeout(12):
+            assert await anext(stream) is None
+            async with host.generation("target@lab").fiber.context.runtime_scope():
+                first = await install(host, tmp_path / "target", "held")
+                second = await install(host, tmp_path / "peer", "independent")
+                seen = set()
+                while len(seen) < 2:
+                    batch = await anext(stream)
+                    assert batch is not None
+                    seen.update(batch.update_ids)
+                assert seen == {first.update_id, second.update_id}
+                rows = await host.read_updates(("held", "missing", "independent", "held"))
+                assert set(rows) == seen
+                assert rows["held"].state == "accepted" and rows["independent"].state == "active"
+            await host.wait_idle()
+            assert host.read_update("held").state == "failed"
+            reject.unlink()
+            await host.retry_runtime_recovery("target@lab")
+            async for batch in stream:
+                assert batch is not None
+                if first.input_ref in batch.ready_inputs:
+                    break
+            assert await host.read_updates(("held", "missing")) == {"held": host.read_update("held")}
+            assert host.read_update("held").previous_error
+    finally:
+        await host.terminate_all()
 
 
 async def test_pending_report_is_bounded_and_tracks_real_scope_owners(tmp_path):

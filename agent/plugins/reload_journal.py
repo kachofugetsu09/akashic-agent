@@ -263,6 +263,10 @@ class ReloadJournal:
         with self._connect() as conn:
             return update_rollback.read(conn, update_id)
 
+    def updates(self, identities: tuple[str, ...]) -> tuple[update_rollback.UpdateRollback, ...]:
+        with self._connect() as conn:
+            return update_rollback.read_many(conn, identities)
+
     def set_input_ref(self, update_id: str, input_ref: str) -> None:
         """选择提交前保存本次安装的输入身份。"""
         with self._connect() as conn:

@@ -147,15 +147,30 @@ def pointer_value(pointers: ArtifactPointers | None) -> dict[str, str | None] | 
 
 
 def read(conn: sqlite3.Connection, update_id: str) -> UpdateRollback:
-    row = conn.execute(
+    records = read_many(conn, (update_id,))
+    if not records:
+        raise KeyError(f"插件更新不存在: {update_id}")
+    return records[0]
+
+
+def read_many(conn: sqlite3.Connection, identities: tuple[str, ...]) -> tuple[UpdateRollback, ...]:
+    """一批回执共用同一个 SQLite 快照，尚未登记的 ID 没有匹配行。"""
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
         "SELECT input_ref,plugin_id,plugin_base,previous_pointers_json,candidate_pointer,previous_enabled,"
-        "phase,reload_tx_id,error,r.update_id IS NOT NULL,p.head,p.needs_json,p.missing_json,s.update_id IS NOT NULL "
+        "phase,reload_tx_id,error,r.update_id IS NOT NULL,p.head,p.needs_json,p.missing_json,s.update_id IS NOT NULL,"
+        "plugin_updates.update_id "
         "FROM plugin_updates LEFT JOIN plugin_contract_restarts r USING (update_id) "
         "LEFT JOIN plugin_package_checks p USING (update_id) "
-        "LEFT JOIN plugin_update_supersessions s USING (update_id) WHERE plugin_updates.update_id=?", (update_id,),
-    ).fetchone()
-    if row is None:
-        raise KeyError(f"插件更新不存在: {update_id}")
+        "LEFT JOIN plugin_update_supersessions s USING (update_id) WHERE plugin_updates.update_id IN ("
+        + ",".join("?" for _ in identities) + ")", identities,
+    )
+    return tuple(_decode(row) for row in rows)
+
+
+def _decode(row: sqlite3.Row) -> UpdateRollback:
+    update_id = str(row[14])
     raw = None if row[3] is None else json.loads(row[3])
     previous = None
     if raw is not None:
