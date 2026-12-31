@@ -27,13 +27,16 @@ async def test_update_subscription_reads_only_requested_journal_rows_and_signals
                 first = await install(host, tmp_path / "target", "held")
                 second = await install(host, tmp_path / "peer", "independent")
                 seen = set()
-                while len(seen) < 2:
+                current = {first.update_id, second.update_id}
+                while not current.issubset(seen):
                     batch = await anext(stream)
                     assert batch is not None
                     seen.update(batch.update_ids)
-                assert seen == {first.update_id, second.update_id}
+                replaced = await host.read_updates(tuple(seen - current))
+                assert {row.plugin_id for row in replaced.values()} == {"target@lab", "peer@lab"}
+                assert len(replaced) == 2 and all(row.state == "superseded" for row in replaced.values())
                 rows = await host.read_updates(("held", "missing", "independent", "held"))
-                assert set(rows) == seen
+                assert set(rows) == current
                 assert rows["held"].state == "accepted" and rows["independent"].state == "active"
             await host.wait_idle()
             assert host.read_update("held").state == "failed"
@@ -271,6 +274,34 @@ async def test_newer_selection_of_original_input_supersedes_waiting_update(tmp_p
         assert "private" not in json.dumps(status.handoff)
     finally:
         await host.terminate_all()
+
+
+@pytest.mark.parametrize("action", ["disable", "uninstall"])
+async def test_active_install_keeps_its_supersession_after_removal_and_boot(tmp_path, action):
+    host, _, workspace = installed_host(tmp_path)
+    owner = "target@lab"
+    await host.load_all()
+    try:
+        release(tmp_path / "target", "target")
+        prior = await install(host, tmp_path / "target", "before-removal")
+        await host.wait_idle()
+        assert host.read_update(prior.update_id).state == "active"
+        if action == "disable":
+            await host.set_plugin_enabled(owner, False)
+        else:
+            await host.uninstall(owner)
+        await host.wait_idle()
+        assert host.read_update(prior.update_id).state == "superseded"
+    finally:
+        await host.terminate_all()
+    boot = PluginManager([], workspace=workspace, installed_cache_root=tmp_path / "home/cache")
+    try:
+        await boot.load_all()
+        result = boot.read_update(prior.update_id)
+        assert result.state == "superseded" and result.landed and result.input_ref == prior.input_ref
+        assert result.selection == "not_selected" and not result.disabled_reason
+    finally:
+        await boot.terminate_all()
 
 
 async def test_superseded_install_survives_same_input_reenable_next_handoff_and_boot(tmp_path):

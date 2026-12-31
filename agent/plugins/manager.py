@@ -754,13 +754,15 @@ class PluginManager:
                 replacement = await self._boot_input(installed[step.plugin_id], initial=step.action == "add")
                 if replacement is not None:
                     components.append(replacement)
-        if tuple(components) == self._selection_components(selection_ref):
+        previous_components = self._selection_components(selection_ref)
+        if tuple(components) == previous_components:
             self._bind_installed_inputs(selection_ref)
             return selection_ref
         # 2. 一次 CAS 提交按磁盘换代后的完整选择；绑定在提交后补做，崩溃后下次启动仍会补。
         operation = self._check_operation_commit()
         committed = self._selection.commit(tuple(components), expected_ref=selection_ref)
         operation.committed = committed
+        self._record_removed_inputs(set(previous_components).difference(components))
         self._bind_installed_inputs(committed)
         logger.warning("启动按磁盘指针与启停选择换代外置插件 selection")
         return committed
@@ -794,27 +796,42 @@ class PluginManager:
     def _selection_components(self, ref: str) -> tuple[str, ...]:
         return self._selection.components(ref)
 
-    def _selection_for_plugin(
+    def _record_removed_inputs(self, removed: set[str]) -> None:
+        if removed:
+            for identity in self._reload_journal.supersede_inputs(removed):
+                self._notify_updates(identity)
+
+    def _commit_plugin_selection(
         self,
         expected_ref: str | None,
         plugin_id: str,
         replacement: str | None,
-    ) -> tuple[str, ...]:
-        """Replace one persisted input while preserving every other input ref."""
+        *,
+        clear_adoption: bool = False,
+    ) -> str:
+        """提交单一插件的选择，再按确实移出的输入结算请求，不从当前版本反猜历史。"""
         components = () if expected_ref is None else self._selection_components(expected_ref)
         result: list[str] = []
-        replaced = False
+        previous = None
         for ref in components:
-            record = self._selection.read_input(ref)
-            current = record.get("plugin_id")
-            if current != plugin_id:
+            if self._selection.read_input(ref).get("plugin_id") != plugin_id:
                 result.append(ref)
-            elif replacement is not None and not replaced:
-                result.append(replacement)
-                replaced = True
-        if replacement is not None and not replaced:
+            else:
+                previous = ref
+                if replacement is not None:
+                    result.append(replacement)
+        if replacement is not None and previous is None:
             result.append(replacement)
-        return tuple(result)
+        operation = self._check_operation_commit()
+        selection_ref = self._selection.commit(
+            tuple(result), expected_ref=expected_ref,
+            distribution_adoption=adoption_without(self._selection.adoption(), plugin_id) if clear_adoption else None,
+            replace_adoption=clear_adoption,
+        )
+        operation.committed = selection_ref
+        if previous is not None and previous != replacement:
+            self._record_removed_inputs({previous})
+        return selection_ref
 
     async def _load_live_initial(
         self,
@@ -1650,10 +1667,9 @@ class PluginManager:
             ))
             if changed:
                 # 提交下次启动的输入；当前 Root 保留旧类型与所有 live owner。
-                operation = self._check_operation_commit()
-                components = self._selection_for_plugin(expected_ref, generation.plugin_id, generation.input_ref)
+                self._check_operation_commit()
                 self._reload_journal.require_contract_restart(result.update_id)
-                operation.committed = self._selection.commit(components, expected_ref=expected_ref)
+                _ = self._commit_plugin_selection(expected_ref, generation.plugin_id, generation.input_ref)
                 await self._dispose_generation(generation, state="discarded")
                 status = self.read_update(result.update_id)
                 if not accepted.done():
@@ -1718,6 +1734,11 @@ class PluginManager:
         failure = update.error or ("" if last is None else str(last.get("error", "")))
         landed = update.phase == "committed"
         missing = update.package.missing if landed and update.package else ()
+        operation = self._operation
+        applying = (
+            operation is not None and operation.update_id == update_id
+            and not operation.task.done() and not operation.revoked
+        )
         readiness_error: str | None = None
         exact_generation = (
             input_ref is not None
@@ -1725,7 +1746,8 @@ class PluginManager:
             and generation is not None
             and generation.input_ref == input_ref
         )
-        if pending is not None and (selected or missing):
+        # 声明已落盘时，旧代清理仍可能失败。不能让同时启动的观察者抢报结算。
+        if (pending is not None and (selected or missing or update.superseded)) or (missing and applying):
             state = "accepted"
         elif update.superseded or missing:
             # 同样的输入以后可以重新启用。它不能替原来已被取代的请求报告成功。
@@ -1752,13 +1774,7 @@ class PluginManager:
         if state == "unknown" and update.restart_required and selected:
             state = "restart_required"
         if state == "unknown":
-            operation = self._operation
-            if selected and (
-                operation is not None
-                and operation.update_id == update_id
-                and not operation.task.done()
-                and not operation.revoked
-            ):
+            if selected and applying:
                 state = "accepted"
             elif readiness_error is not None or failure:
                 state = "failed"
@@ -2026,10 +2042,7 @@ class PluginManager:
                 return None
             replacement = self._generation_input_ref(generation)
             if not self._selection_contains(selection_ref, replacement):
-                operation = self._check_operation_commit()
-                components = self._selection_for_plugin(selection_ref, plugin_id, replacement)
-                selection_ref = self._selection.commit(components, expected_ref=selection_ref)
-                operation.committed = selection_ref
+                selection_ref = self._commit_plugin_selection(selection_ref, plugin_id, replacement)
             result: dict[str, object] = {"publication_state": "restart_required"}
         else:
             result = {"publication_state": "images_pending", "images": images}
@@ -2055,9 +2068,6 @@ class PluginManager:
             if (source := self._drain_blocked_plugins().get(generation.plugin_id)) is not None:
                 raise OperationBusyError(self._drain_busy_text(generation.plugin_id, source))
             replacement_ref = self._generation_input_ref(generation)
-            components = self._selection_for_plugin(
-                expected_ref, generation.plugin_id, replacement_ref,
-            )
             if (
                 previous is not None
                 and previous.input_ref == replacement_ref
@@ -2084,12 +2094,9 @@ class PluginManager:
                 if self._selection.read() != expected_ref:
                     raise SelectionConflictError("stable 基线已变化")
                 selection_ref = cast(str, expected_ref)
+                operation.committed = selection_ref
             else:
-                selection_ref = self._selection.commit(
-                    components,
-                    expected_ref=expected_ref,
-                )
-            operation.committed = selection_ref
+                selection_ref = self._commit_plugin_selection(expected_ref, generation.plugin_id, replacement_ref)
             if config_request_id is not None:
                 self._reload_journal.finish_config_update(config_request_id, "selected")
                 self._publish_config_update(config_request_id)
@@ -2318,7 +2325,7 @@ class PluginManager:
                         # 停用也先提交选择，再等待旧调用。包列表会看到已落地的制品，
                         # 重复的同版本命令可直接返回原 ID，不再尝试安装。
                         if selected:
-                            self._remove_selection(plugin_id, selection_ref)
+                            _ = self._commit_plugin_selection(selection_ref, plugin_id, None)
                         return False
                     with reserve_retirement(affected):
                         await self._reconcile_disabled_and_drain(plugin_id)
@@ -2526,22 +2533,6 @@ class PluginManager:
         if self._draining_generations.get(plugin_id):
             raise RuntimeError(f"插件仍有未关闭的资源 owner，须先 recovery/terminate: {plugin_id}")
 
-    def _remove_selection(self, plugin_id: str, expected_ref: str | None, *, clear_adoption: bool = False) -> str:
-        components = self._selection_for_plugin(expected_ref, plugin_id, None)
-        operation = self._check_operation_commit()
-        if clear_adoption:
-            updated_adoption = adoption_without(self._selection.adoption(), plugin_id)
-            selection_ref = self._selection.commit(
-                components,
-                expected_ref=expected_ref,
-                distribution_adoption=updated_adoption,
-                replace_adoption=True,
-            )
-        else:
-            selection_ref = self._selection.commit(components, expected_ref=expected_ref)
-        operation.committed = selection_ref
-        return selection_ref
-
     async def _deactivate_plugin(
         self, plugin_id: str, *, expected_ref: str | None = None,
         accepted: asyncio.Future[dict[str, object]] | None = None,
@@ -2551,7 +2542,7 @@ class PluginManager:
         active = self._active_generations.get(plugin_id)
         if expected_ref is None:
             expected_ref = self._selection.read()
-        selection_ref = self._remove_selection(plugin_id, expected_ref, clear_adoption=clear_adoption)
+        selection_ref = self._commit_plugin_selection(expected_ref, plugin_id, None, clear_adoption=clear_adoption)
         if accepted is not None and not accepted.done():
             accepted.set_result({
                 "plugin_id": plugin_id,

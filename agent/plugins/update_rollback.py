@@ -76,12 +76,14 @@ DECISION_SCHEMA = {
     "plugin_update_supersessions": """CREATE TABLE plugin_update_supersessions (
         update_id TEXT PRIMARY KEY REFERENCES plugin_updates(update_id)
     )""",
+    "plugin_update_input": """CREATE INDEX plugin_update_input ON plugin_updates(input_ref)
+        WHERE phase='committed'""",
 }
 
 
 def check_decision_schema(conn: sqlite3.Connection) -> None:
     for name, statement in DECISION_SCHEMA.items():
-        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
         if row is None or " ".join(str(row[0]).split()) != " ".join(statement.split()):
             raise RuntimeError(f"{name} 缺失或未知；请先执行 Core migration")
 

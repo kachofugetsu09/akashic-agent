@@ -305,6 +305,22 @@ class ReloadJournal:
             if not changed.rowcount and not update_rollback.read(conn, update_id).superseded:
                 raise RuntimeError("取代记录需要已提交的安装与固定输入")
 
+    def supersede_inputs(self, removed: set[str]) -> tuple[str, ...]:
+        """仅在选择 CAS 确实移除了输入后结算对应的成功请求。失败仍保留原诊断。"""
+        with self._connect() as conn:
+            _ = conn.execute("BEGIN IMMEDIATE")
+            ids = tuple(
+                str(row[0]) for ref in removed for row in conn.execute(
+                    "SELECT u.update_id FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error='' "
+                    "AND NOT EXISTS (SELECT 1 FROM plugin_update_supersessions s WHERE s.update_id=u.update_id)",
+                    (ref,),
+                )
+            )
+            if ids:
+                _ = conn.executemany("INSERT INTO plugin_update_supersessions(update_id) VALUES(?)",
+                                     ((identity,) for identity in ids))
+            return ids
+
     def commit_update(self, update_id: str) -> None:
         """离线安装没有 runtime reload；安装 owner 核验完成后提交恢复点。"""
         with self._connect() as conn:

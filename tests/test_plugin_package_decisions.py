@@ -229,9 +229,9 @@ async def test_late_package_receipt_cannot_change_current_choice_or_prerequisite
         }[case]
         if case == "failed":
             assert "import failed after landing" in host.read_update(original.update_id).error
-        elif case in {"waiting", "reenable"}:
+        else:
             assert host.read_update(original.update_id).state == "superseded"
-            assert original.disabled_reason
+            assert bool(original.disabled_reason) == (case in {"waiting", "reenable"})
         with pytest.raises(RuntimeError, match="选择已变化"):
             await asyncio.to_thread(request, ws, "plugin-set-enabled", OWNER, "off", original.update_id)
         assert [p.read_bytes() if p.exists() else None for p in files] == before

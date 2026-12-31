@@ -434,7 +434,9 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
   `package=PackageTarget(name, index_ref)` 可省略，普通 Git 安装和 `plugin_install` 保持原语义。
   `landed` 表示安装已提交。缺条件时 `disabled_reason` 给出原因，等待旧调用期间回执仍为
   `accepted`，结束时沿用 `superseded` 表示启用意图已被停用决定取代，清理失败则为 `failed`。
-  用户后来重新启用不改变当时的安装结论。
+  用户后来重新启用不改变当时的安装结论。宿主确认原输入被换版、停用或卸载移出时，
+  已成功的旧请求也会显示 `superseded`。这不撤回原激活事实，接收方不应向已收到成功
+  报告的会话再发一次终态。无法确定结果的历史请求保留 `unknown`，不猜测过去的选择。
 - 第一版原生请求省略末两项。对固定提交，宿主先确认唯一匹配的 release。旧的条件停用
   `plugin-set-enabled PLUGIN_ID off UPDATE_ID` 只接受仍在等待的原选择和制品。
   新客户端不会在在线回包后修改声明、停用原因或开关。老宿主继续使用原生短格式或
