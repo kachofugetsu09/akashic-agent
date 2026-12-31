@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 import heapq
+import math
 import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
+from agent.plugin_composition.plugin_updates import PackageTarget
 from agent.plugins.artifacts import read_pointers, resolve_pointer
 from agent.plugins.bundles import absorbed_plugin_ids, composition_rows, set_plugin_choice
-from agent.plugins.extra_repo import Source, all_sources, git_env, is_official_repo
+from agent.plugins.extra_repo import all_sources, git_env, is_official_repo, list_heads
 from agent.plugins.distribution_sources import adoption_without, distribution_sources
 from agent.plugins.install import (
     PluginInstallResult,
@@ -24,8 +27,9 @@ from agent.plugins.install import (
 )
 from agent.plugins.manifest import plugins_root
 from agent.plugins.package_index import PackageIndex, closure, expand, load_index
-from agent.plugins.prerequisites import clear_disabled, describe, read_disabled, record_declared, record_disabled, unmet
-from agent.plugins.packages import InstalledPackage, PackageState, list_release_heads, read_state, sync_rows
+from agent.plugins.prerequisites import read_disabled
+from agent.plugins.reload_journal import ReloadJournal
+from agent.plugins.packages import InstalledPackage, PackageState, read_state, sync_rows
 from agent.plugins.resources import ResourceError, ensure_resources, repair_resources
 from agent.plugins.selection import PluginSelection
 from agent.plugins.static_manifest import load_static_plugin_manifest
@@ -34,7 +38,7 @@ from bootstrap.workspace_lock import PluginPublicationLock, WorkspaceMaintenance
 
 Result = Literal["installed", "upgraded", "current", "restart-required", "removed", "failed",
                  "in-progress", "needs-switch", "inactive", "retired", "optional", "retire"]
-BAD_RESULTS = frozenset({"failed", "in-progress", "needs-switch", "inactive"})
+BAD_RESULTS = frozenset({"failed", "needs-switch", "inactive"})
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,11 @@ class Outcome:
     detail: str = ""
     # 私有源的包写来源名称，官方源为空。
     source: str = ""
+    update_id: str = ""
+    handoff: dict[str, object] | None = None
+    notification: str = ""
+    landed: bool | None = None
+    disabled_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,18 @@ class Context:
     # 这一来源装出的插件 ID 后缀：官方源取发行版声明的那个，私有源就是来源名称。
     marketplace: str = ""
     official: bool = True
+    origin: tuple[str, str] = field(default=("", ""), repr=False)
+    index_sha: str | None = None
+
+    @cached_property
+    def heads(self) -> tuple[dict[str, str], str]:
+        """同一批只枚举一次 release 和 index，避免从不同批次拼出安装输入。"""
+        return list_heads(self.repo)
+
+    @cached_property
+    def index(self) -> PackageIndex:
+        """同一批包的依赖顺序和前置条件共用一次读取。"""
+        return load_index(self.repo, plugins_root(), known_sha=self.heads[1] if self.index_sha is None else self.index_sha)
 
     def identity(self, name: str) -> str:
         if not self.marketplace:
@@ -88,32 +109,87 @@ def _check_remote_source(repo: str, sha: str, name: str, *, workspace: Path | No
             _ = ensure_resources(target, workspace)
 
 
-# 在线：plugin-install 只回执"已受理"，用 update_id 轮询 plugin-status 到终态或超时。
-def _install_online(ctx: Context, plugin_id: str, sha: str) -> tuple[Result, str]:
-    update_id = uuid4().hex
-    before = _live_view(ctx, plugin_id)
+def _pending(name: str, info: dict[str, object], *, notification: str = "", disabled_reason: str = "",
+             landed: bool | None = None) -> Outcome:
+    identity = str(info.get("update_id") or "")
+    detail = str(info.get("message") or "等待旧版本释放调用")
+    if disabled_reason:
+        detail = f"已安装但未启用：{disabled_reason}。{detail}"
+        info = {**info, "message": detail}
+    query = f"，用 plugin-status {identity} 查询" if identity else ""
+    return Outcome(name, "in-progress", detail + query, update_id=identity, handoff=info, notification=notification,
+                   landed=landed, disabled_reason=disabled_reason)
+
+
+def check_package_target(ctx: Context, name: str, sha: str) -> dict[str, object]:
+    """确认本批安装输入与宿主能力。换来源时在卸旧之前也要校验。"""
+    snapshot = request(ctx.workspace, "plugin-status") if ctx.online else {}
+    heads, index_ref = ctx.heads
+    if heads.get(name) != sha:
+        raise RuntimeError("包提交与本次 release 列表不一致，请重新检查")
+    if index_ref:
+        index = ctx.index
+        if index.note or index.sha != index_ref:
+            raise RuntimeError("无法确认本次包索引的前置条件，未提交安装")
+        entry = index.packages.get(name)
+        managed = snapshot.get("native_install") is True and snapshot.get("package_install") is True
+        if ctx.online and not managed and entry is not None and entry.needs:
+            raise RuntimeError("当前实例不能接管包前置条件，未提交安装。请先升级实例或使用离线安装")
+    return snapshot
+
+
+# 在线：只要宿主已接管排空就返回，调用方可能正持有阻塞换代的许可。
+def _install_online(ctx: Context, plugin_id: str, sha: str) -> Outcome:
+    name, _, market = plugin_id.partition("@")
+    snapshot = check_package_target(ctx, name, sha)
+    before = _plugin_view(snapshot, plugin_id)
     prior = None if before is None else before.get("generation_id")
-    _ = request(ctx.workspace, "plugin-install", ctx.repo, plugin_id.partition("@")[2], sha, update_id)
+    native = snapshot.get("native_install") is True
+    if native:
+        raw, proof = ctx.origin
+        if not (0 < len(raw) <= 4096 and 0 < len(proof) <= 512):
+            raw = proof = ""
+        target = (name, ctx.heads[1]) if snapshot.get("package_install") is True else ()
+        view = request(ctx.workspace, "plugin-install-native", ctx.repo, market, sha, raw, proof, *target)
+        update_id = str(view["update_id"])
+    else:
+        update_id = uuid4().hex
+        view = request(ctx.workspace, "plugin-install", ctx.repo, market, sha, update_id)
+    receipt = Outcome(name, "in-progress", update_id=update_id, notification=str(view.get("notification", "unbound")))
     deadline = time.monotonic() + ctx.timeout
+    first_read = True
     last_error = ""
     while True:
+        state = str(view.get("state", ""))
+        if "landed" in view:
+            receipt = replace(receipt, landed=view["landed"] is True, disabled_reason=str(view.get("disabled_reason") or ""))
+        held = f"已安装但未启用：{receipt.disabled_reason}" if receipt.disabled_reason else ""
+        if state == "accepted" and isinstance(info := view.get("handoff"), dict):
+            return _pending(name, cast(dict[str, object], info), notification=receipt.notification,
+                            landed=receipt.landed, disabled_reason=receipt.disabled_reason)
+        if state == "active" or (not native and _settled_elsewhere(ctx, view, prior, plugin_id, sha)):
+            return replace(receipt, result="installed")
+        if state == "restart_required":
+            return replace(receipt, result="restart-required", detail="公共合同变化，需要重启实例后生效")
+        if state == "failed":
+            return replace(receipt, result="failed", detail=str(view.get("error", "")) or "激活失败")
+        if state == "superseded":
+            if held:
+                return replace(receipt, result="installed", detail=held)
+            return replace(receipt, result="inactive", detail="本次选择已被取代")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            reason = f"，最近错误: {last_error}" if last_error else ""
+            return replace(receipt, detail=f"{ctx.timeout:g} 秒内未到终态（state={state or 'unknown'}{reason}），用 plugin-status {update_id} 查询")
+        if not first_read:
+            time.sleep(min(0.25, remaining))
+        first_read = False
         try:
             view = request(ctx.workspace, "plugin-status", update_id)
             last_error = ""
         except (OSError, RuntimeError, ValueError) as error:
             view = {}
             last_error = _last_line(error)
-        state = str(view.get("state", ""))
-        if state == "active" or _settled_elsewhere(ctx, view, prior, plugin_id, sha):
-            return "installed", ""
-        if state == "restart_required":
-            return "restart-required", "公共合同变化，需要重启实例后生效"
-        if state == "failed":
-            return "failed", str(view.get("error", "")) or "激活失败"
-        if time.monotonic() >= deadline:
-            reason = f"，最近错误: {last_error}" if last_error else ""
-            return "in-progress", f"{ctx.timeout:.0f} 秒内未到终态（state={state or 'unknown'}{reason}）；plugin-status {update_id} 查询"
-        time.sleep(0.25)
 
 
 # 更新已到终态却报 unknown：新建了 Python 环境的包，选择里落的输入与更新记下的不是同一个，plugin-status 对不上号。
@@ -127,8 +203,10 @@ def _settled_elsewhere(ctx: Context, view: dict[str, object], prior: object, plu
 
 # 离线：直接调用安装器，下次启动生效；身份必须是普通外置身份，不传 takeover。
 def _install_offline(ctx: Context, plugin_id: str, sha: str) -> PluginInstallResult:
-    return install_git_plugin(workspace=ctx.workspace, source=ctx.repo, marketplace=plugin_id.partition("@")[2],
-                              ref_name=sha, plugins_home=plugins_root().resolve(strict=False))
+    name, _, market = plugin_id.partition("@")
+    return install_git_plugin(workspace=ctx.workspace, source=ctx.repo, marketplace=market,
+                              ref_name=sha, plugins_home=plugins_root().resolve(strict=False),
+                              package=PackageTarget(name, ctx.heads[1]))
 
 
 # 实例在线时取 plugin-status 里该身份的投影；离线或取不到返回 None。
@@ -139,6 +217,10 @@ def _live_view(ctx: Context, plugin_id: str) -> dict[str, object] | None:
         payload = request(ctx.workspace, "plugin-status")
     except (OSError, RuntimeError, ValueError):
         return None
+    return _plugin_view(payload, plugin_id)
+
+
+def _plugin_view(payload: dict[str, object], plugin_id: str) -> dict[str, object] | None:
     for item in cast(list[dict[str, object]], payload.get("plugins", [])):
         if item.get("plugin_id") == plugin_id:
             return item
@@ -146,7 +228,7 @@ def _live_view(ctx: Context, plugin_id: str) -> dict[str, object] | None:
 
 
 # 包是否已被选择、启用并处于正常状态；在线时还核对 generation 无加载错误。
-def _healthy(ctx: Context, package: InstalledPackage) -> str:
+def _health_problem(ctx: Context, package: InstalledPackage, view: dict[str, object] | None) -> str:
     if not package.selected:
         return "已安装但未进选择"
     enabled = {row.plugin: not row.disabled for row in composition_rows(ctx.workspace)}
@@ -156,10 +238,22 @@ def _healthy(ctx: Context, package: InstalledPackage) -> str:
     # 只认 head 一致的记录：旧版本留下的记录在启用新版本时会被忽略但不一定清除。
     if read_disabled(ctx.workspace).get(package.plugin_id, {}).get("head") == package.head:
         return "前置条件收尾未完成"
-    view = _live_view(ctx, package.plugin_id)
-    if ctx.online and (view is None or view.get("state") is None or view.get("load_error")):
+    if ctx.online and (view is None or view.get("state") != "active" or view.get("fiber_state") != "active" or view.get("load_error")):
         return f"加载异常: {None if view is None else view.get('load_error')}"
+    if view is not None and view.get("input_ref") != view.get("selected_ref"):
+        return "当前运行的版本与已选输入不同"
     return ""
+
+
+def _current(ctx: Context, package: InstalledPackage) -> Outcome:
+    view = _live_view(ctx, package.plugin_id)
+    if view and isinstance(info := view.get("handoff"), dict):
+        reason = str(view.get("disabled_reason") or "")
+        return _pending(package.name, cast(dict[str, object], info), disabled_reason=reason,
+                        landed=True if info.get("update_id") else None)
+    if problem := _health_problem(ctx, package, view):
+        return Outcome(package.name, "inactive", f"版本已是最新，但{problem}。用 pkg install {package.name} 重试")
+    return Outcome(package.name, "current", package.head[:12])
 
 
 # 安装一个包到指定提交；需要换来源的身份不在这里处理。
@@ -174,23 +268,17 @@ def install_one(ctx: Context, state: PackageState, plugin_id: str, sha: str, upg
     try:
         # 2. 取代码前先校验 name 和 api_version，并在在线安装进入 Manager 锁前预取外部资源；失败时什么都没写。
         _check_remote_source(ctx.repo, sha, name, workspace=ctx.workspace if ctx.online else None)
-        # 3. 在线等到终态，离线只写 cache 与选择 patch。
+        # 3. 在线等到可查询回执或终态，离线只写 cache 与选择 patch。
         if ctx.online:
-            result, detail = _install_online(ctx, plugin_id, sha)
-            # 只转换一种失败：目标已确认落地（新 artifact 已发布、指针指向它），且本机前置条件确实不满足导致激活失败
-            # （如缺 Workload Controller）。其余失败（下载、校验、依赖、旧 artifact 未换成目标）保持真实失败，不动正在用的旧包。
-            if result == "installed" or (result == "failed" and _landed(ctx, name, plugin_id, sha)):
-                held = _hold_closed(ctx, name, plugin_id, sha)
-                if held:
-                    result, detail = "installed", held
-            elif result == "restart-required":
-                _ = _declare(ctx, name, plugin_id, sha)
-            return Outcome(name, "upgraded" if upgrade and result == "installed" else result,
-                           detail or sha[:12])
-        _ = _install_offline(ctx, plugin_id, sha)
-    except (RuntimeError, ValueError, OSError, ResourceError, subprocess.CalledProcessError) as error:
+            outcome = _install_online(ctx, plugin_id, sha)
+            return replace(outcome, result="upgraded" if upgrade and outcome.result == "installed" else outcome.result,
+                           detail=outcome.detail or sha[:12])
+        installed = _install_offline(ctx, plugin_id, sha)
+    except (RuntimeError, ValueError, OSError, ResourceError, subprocess.SubprocessError) as error:
         return Outcome(name, "failed", _last_line(error))
-    return Outcome(name, "upgraded" if upgrade else "installed", _hold_closed(ctx, name, plugin_id, sha) or sha[:12])
+    detail = f"已安装但未启用：{installed.disabled_reason}" if installed.disabled_reason else sha[:12]
+    return Outcome(name, "upgraded" if upgrade else "installed", detail, update_id=installed.update_id,
+                   landed=True, disabled_reason=installed.disabled_reason)
 
 
 # 目标提交已落地：stable 指针指向的 artifact 就是 sha（失败安装会回滚指针，回滚后不算落地）。
@@ -205,53 +293,6 @@ def _landed(ctx: Context, name: str, plugin_id: str, sha: str) -> bool:
         return False
     head = subprocess.run(["git", "-C", str(artifact), "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
     return head == sha
-
-
-# 所有安装与升级的成功路径（installed、restart-required、失败但目标已落地）都经这一个入口写"包声明的 needs"，
-# 绑定目标提交；index 取不到时不写（旧声明因提交不一致自然失效）。返回声明的 needs，没有 index 返回 None。
-def _declare(ctx: Context, name: str, plugin_id: str, sha: str) -> list[str] | None:
-    try:
-        needs = list(load_index(ctx.repo, plugins_root()).packages[name].needs)
-    except (RuntimeError, KeyError):
-        return None
-    record_declared(ctx.workspace, plugin_id, needs, sha)
-    return needs
-
-
-# 前置条件以将来运行插件的 Core 为准：在线时问 Core（pkg 可能跑在 PATH 不同的宿主 Shell 里），
-# 在线时无法确认就保持关闭，不拿调用者的环境顶替。离线才在本进程检测。
-# 返回 (不满足或未确认的项, 未确认的原因)。RPC 每次最多 32 项，按批询问同一个 Core。
-def _unmet_in_core(ctx: Context, needs: list[str]) -> tuple[list[str], str]:
-    if not needs or not ctx.online:
-        return unmet(needs), ""
-    missing: list[str] = []
-    for start in range(0, len(needs), 32):
-        try:
-            response = request(ctx.workspace, "plugin-prerequisites", *needs[start:start + 32])
-        except (OSError, ValueError, RuntimeError) as error:
-            return list(needs), _last_line(error)
-        missing.extend(str(item) for item in cast(list[object], response["unmet"]))
-    return missing, ""
-
-
-# 装完后：包声明了外部前置条件而本机不满足，包照装但保持关闭并记录原因（返回说明）。
-# 在线时经本地管理口热停用（plugin-set-enabled off），离线直接写 patch。
-def _hold_closed(ctx: Context, name: str, plugin_id: str, sha: str) -> str:
-    needs = _declare(ctx, name, plugin_id, sha)
-    if needs is None:
-        return ""
-    missing, unconfirmed = _unmet_in_core(ctx, needs)
-    if not missing:
-        clear_disabled(ctx.workspace, plugin_id)
-        return ""
-    note = f"没能在运行中的实例里确认前置条件（{unconfirmed}），启用时会再检测" if unconfirmed else ""
-    record_disabled(ctx.workspace, plugin_id, missing, sha, note)
-    if ctx.online:
-        _ = request(ctx.workspace, "plugin-set-enabled", plugin_id, "off")
-    else:
-        root = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True).root
-        _ = set_plugin_choice(ctx.workspace, plugin_id, enabled=False, distribution=root)
-    return f"已安装但未启用：{note or describe(missing)}"
 
 
 # 按名字安装：官方源只认官方仓库地址；私有源的地址来自来源清单。
@@ -272,7 +313,7 @@ def install_named(ctx: Context, names: list[str]) -> list[Outcome]:
 def _expand_groups(ctx: Context, names: list[str]) -> tuple[list[str], dict[str, str] | None]:
     if not any(name.startswith("@") for name in names):
         return names, None
-    index = load_index(ctx.repo, plugins_root())
+    index = ctx.index
     if index.note:
         print(index.note, file=sys.stderr)
     full, added = expand(index, names)
@@ -280,7 +321,7 @@ def _expand_groups(ctx: Context, names: list[str]) -> tuple[list[str], dict[str,
         print(f"自动带上依赖: {', '.join(added)}", file=sys.stderr)
     # index 可能过期（缓存回落，或 extra 发布时 release 先于 index 前进）：展开的每个包都要在远端真实存在，
     # 否则整体失败、不安装任何包。不带 @ 的多包安装不走这里，保持逐个处理的既有语义。
-    heads = list_release_heads(ctx.repo)
+    heads = ctx.heads[0]
     missing = [name for name in full if name not in heads]
     if missing:
         raise RuntimeError("这些包在远端已不存在（index 可能已过期），未安装任何包: " + ", ".join(missing))
@@ -321,7 +362,7 @@ def _order_light_first(ordered: list[str], index: PackageIndex, needs: dict[str,
 # index 只用来找依赖：取不到、或名字不在 index 里时，那些名字照旧原样安装（逐个处理的既有语义）。
 def _dependency_plan(ctx: Context, names: list[str]) -> tuple[list[str], dict[str, set[str]]]:
     try:
-        index = load_index(ctx.repo, plugins_root())
+        index = ctx.index
     except (OSError, RuntimeError, ValueError) as error:
         print(f"读不到包组信息，不检查依赖: {error}", file=sys.stderr)
         return names, {}
@@ -344,7 +385,7 @@ def _dependency_plan(ctx: Context, names: list[str]) -> tuple[list[str], dict[st
 # 按计划逐个安装：依赖没装好（失败、装上但因前置条件保持关闭，或要重启才生效）时，依赖它的包不装，
 # 免得装上却加载失败。要重启的依赖：当前进程仍是旧合同，提示重启后再装。
 def _install_planned(ctx: Context, names: list[str], needs: dict[str, set[str]]) -> list[Outcome]:
-    heads = list_release_heads(ctx.repo)
+    heads = ctx.heads[0]
     # 批量安装前一次性预取全部目标提交，避免每个包校验+安装各连一次 GitHub。
     target_shas = [heads[bare] for name in names if (bare := name.partition("@")[0]) in heads]
     if target_shas:
@@ -365,7 +406,7 @@ def _install_planned(ctx: Context, names: list[str], needs: dict[str, set[str]])
         outcome = install_many(ctx, [ctx.identity(name)], heads)[0]
         outcomes.append(outcome)
         seen.append((bare, outcome.result))
-        if outcome.result in BAD_RESULTS or outcome.result == "restart-required" or outcome.detail.startswith("已安装但未启用"):
+        if outcome.result in BAD_RESULTS or outcome.result in ("restart-required", "in-progress") or outcome.disabled_reason:
             not_ready.add(bare)
     return outcomes
 
@@ -373,7 +414,7 @@ def _install_planned(ctx: Context, names: list[str], needs: dict[str, set[str]])
 # 逐个安装；只有已被选择、启用且正常的同版本才跳过，其余走安装路径（可复用已有 artifact）。
 def install_many(ctx: Context, plugin_ids: list[str], heads: dict[str, str] | None = None) -> list[Outcome]:
     # 组安装把预检用的那份 heads 快照传进来：核对的全集与安装用的是同一份，两次读取之间分支消失不会部分安装。
-    heads = list_release_heads(ctx.repo) if heads is None else heads
+    heads = ctx.heads[0] if heads is None else heads
     if len(plugin_ids) > 1:
         target_shas = [heads[name] for plugin_id in plugin_ids if (name := plugin_id.partition("@")[0]) in heads]
         if target_shas:
@@ -389,8 +430,9 @@ def install_many(ctx: Context, plugin_ids: list[str], heads: dict[str, str] | No
             outcomes.append(Outcome(name, "failed", f"{plugin_id} 已并入 Core 的 {provider} 插件，不再作为扩展包安装"))
         elif sha is None:
             outcomes.append(Outcome(name, "failed", f"远端没有 release/{name}"))
-        elif package is not None and package.head == sha and not package.repair and not _healthy(ctx, package):
-            outcomes.append(Outcome(name, "current", "已是该版本，已启用"))
+        elif (package is not None and package.head == sha and not package.repair
+              and (current := _current(ctx, package)).result != "inactive"):
+            outcomes.append(current)
         else:
             outcomes.append(install_one(ctx, state, plugin_id, sha))
     return outcomes
@@ -400,7 +442,7 @@ def install_many(ctx: Context, plugin_ids: list[str], heads: dict[str, str] | No
 def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
     state = read_state(ctx.workspace, ctx.repo)
     installed = {item.name: item for item in state.packages if item.source == "extra"}
-    heads = list_release_heads(ctx.repo)
+    heads = ctx.heads[0]
     targets = names or sorted(installed)
     upgrade_shas = [
         heads[name] for name in targets
@@ -410,9 +452,9 @@ def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
         _ = prefetch_git_commits(ctx.repo, upgrade_shas, plugins_home=plugins_root())
     # 只排序本轮目标，不像 install 那样补装依赖。合同提供方须先让 Core 观察到变更。
     needs: dict[str, set[str]] = {}
-    if ctx.online and len(upgrade_shas) > 1:
+    if ctx.online and upgrade_shas and len(targets) > 1:
         try:
-            index = load_index(ctx.repo, plugins_root())
+            index = ctx.index
         except (OSError, RuntimeError, ValueError) as error:
             print(f"读不到包组信息，按原顺序升级: {error}", file=sys.stderr)
         else:
@@ -438,7 +480,8 @@ def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
         elif heads[name] != package.head or package.repair:
             # restart-required 已固定新输入，消费者照常提交给下次启动。失败或仍在安装的依赖则不能越过。
             if blocked := [item.name for item in outcomes
-                           if item.result in {"failed", "in-progress", "needs-switch"} and item.name in needs.get(name, set())]:
+                           if (item.result in {"failed", "in-progress", "needs-switch", "inactive"} or item.disabled_reason)
+                           and item.name in needs.get(name, set())]:
                 outcomes.append(Outcome(name, "failed", f"依赖 {', '.join(blocked)} 未就绪，未升级"))
                 continue
             # 提交没变但依赖环境需要重建（旧 Core 装的、Python 小版本变了等）：同一提交重装，建出环境。
@@ -446,10 +489,8 @@ def upgrade_many(ctx: Context, names: list[str]) -> list[Outcome]:
         elif package.resource_repair and package.artifact is not None:
             # 代码与依赖环境都好，只缺资源：直接对已装 artifact 的 resources.json 取回，失败如实报错。
             outcomes.append(_repair_resources(ctx, package))
-        elif problem := _healthy(ctx, package):
-            outcomes.append(Outcome(name, "inactive", f"版本已是最新，但{problem}；用 pkg install {name} 重试"))
         else:
-            outcomes.append(Outcome(name, "current", package.head[:12]))
+            outcomes.append(_current(ctx, package))
     return outcomes
 
 
@@ -485,6 +526,8 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
     if ctx.online:
         _ = request(ctx.workspace, "plugin-uninstall", package.plugin_id)
         return _await_removed(ctx, package.plugin_id)
+    journal = ReloadJournal(ctx.workspace)
+    _ = journal.settle_orphaned_installs(plugins_root(), plugin_id=package.plugin_id)
     dist = distribution_sources(ctx.workspace, plugins_root(), replacing_distribution=True)
     distribution_owned = any(
         f"{source.plugin_name}@{source.marketplace}" == package.plugin_id
@@ -510,6 +553,8 @@ def remove_one(ctx: Context, package: InstalledPackage) -> Outcome:
                     distribution_adoption=updated_adoption,
                     replace_adoption=True,
                 )
+        if len(kept) != len(current_components):
+            _ = journal.supersede_inputs(set(current_components).difference(kept))
     if distribution_owned:
         return Outcome(package.name, "removed", "发行版内置插件已停用，数据目录已保留")
     _ = finalize_uninstall_plugin(package.plugin_id, workspace=ctx.workspace, plugins_home=plugins_root())
@@ -573,7 +618,9 @@ def sync_install(ctx: Context) -> list[Outcome]:
 # 取得执行方式并运行一条写命令：能取得 workspace 锁说明没有运行实例，持锁离线直装；
 # 否则视为实例在线，经本地管理口局部换代。source 给出时只针对这一个来源。
 def run_write(command: str, names: list[str], *, workspace: Path, config_path: Path, repo: str,
-              timeout: float = 120.0, source: str | None = None) -> list[Outcome]:
+              timeout: float = 120.0, source: str | None = None, origin: tuple[str, str] = ("", "")) -> list[Outcome]:
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("--timeout 必须是非负有限秒数")
     sources = all_sources(repo)
     if command == "move" and source is None:
         raise ValueError("pkg move 要用 --source 指定换到哪个来源")
@@ -591,7 +638,8 @@ def run_write(command: str, names: list[str], *, workspace: Path, config_path: P
     try:
         if not online:
             publication.acquire()
-        contexts = [_context(item, workspace, config_path, online, timeout) for item in sources]
+        contexts = [Context(workspace, config_path, item.url, online, timeout, item.name, item.official, origin)
+                    for item in sources]
         if command == "install":
             return _install_routed(contexts, names)
         if command == "upgrade":
@@ -606,10 +654,6 @@ def run_write(command: str, names: list[str], *, workspace: Path, config_path: P
         if not online:
             publication.release()
             maintenance.release()
-
-
-def _context(source: Source, workspace: Path, config_path: Path, online: bool, timeout: float) -> Context:
-    return Context(workspace, config_path, source.url, online, timeout, source.name, source.official)
 
 
 def _tagged(ctx: Context, outcomes: list[Outcome]) -> list[Outcome]:
@@ -646,7 +690,7 @@ def _install_routed(contexts: list[Context], names: list[str]) -> list[Outcome]:
 def _heads(ctx: Context, cache: dict[str, dict[str, str]]) -> dict[str, str]:
     if ctx.marketplace not in cache:
         try:
-            cache[ctx.marketplace] = list_release_heads(ctx.repo)
+            cache[ctx.marketplace] = ctx.heads[0]
         except (RuntimeError, OSError, subprocess.TimeoutExpired):
             cache[ctx.marketplace] = {}
     return cache[ctx.marketplace]

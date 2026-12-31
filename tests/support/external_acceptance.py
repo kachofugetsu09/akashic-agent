@@ -262,7 +262,7 @@ async def _exercise_business_composition(
             reports.append(row)
 
         await manager.load_all()
-        from plugins.ledger.contract import MESSAGE_CATALOG, SessionAttributes
+        from plugins.ledger.contract import MESSAGE_CATALOG
 
         initial_root = manager.live_root
         if initial_root is None:
@@ -318,24 +318,21 @@ async def _exercise_business_composition(
             old_consumer_fiber = old_consumer.fiber
             assert old_consumer_fiber is not None
             old_consumer_token = old_consumer_fiber.context.fiber.activation_token
-            before_spec = replacement["before"]
-            if isinstance((raw_input := before_spec.get("input")), dict) and isinstance((sid := raw_input.get("session_id")), str) and sid:
-                log.ensure_session(sid, SessionAttributes(visibility="internal", learning="excluded"))
+            old_closed = old_consumer_fiber._admission_closed
             update_id = "acceptance-" + uuid4().hex
-            async with old_consumer_fiber.context.runtime_scope():
-                old_consumer_call = await _invoke_capability(root=initial_root, plugin_id=consumer_id, spec=before_spec)
-                old_consumer_call["live_root_id"] = initial_root.generation_id
-                old_consumer_call["generation_id"] = old_consumer.generation_id
-                installation = asyncio.create_task(manager.install(
+            async with asyncio.timeout(10), old_consumer_fiber.context.runtime_scope():
+                accepted = await manager.install(
                     source=replacement["source"], marketplace=marketplace, ref_name="", sparse_paths=[], update_id=update_id,
-                ))
-                await asyncio.wait_for(old_consumer_fiber._admission_closed.wait(), 10)
-                waited_for_old = old_consumer_fiber._admission_closed.is_set()
-                operation = manager._operation
-                if operation is None or operation.task.done():
-                    raise RuntimeError("旧 consumer 调用未排空，安装却已结束")
-            accepted = await installation
-            await operation.task
+                )
+                # 持有旧 consumer 时让出管理槽。另一个 Task 必须能新进旧服务并实际落账。
+                await manager.wait_idle()
+                if (accepted.state != "accepted" or accepted.handoff is None or old_closed.is_set()
+                        or manager.generation(provider_id) is not old_provider
+                        or old_consumer_fiber.context.fiber.activation_token is not old_consumer_token):
+                    raise RuntimeError("旧 consumer 调用尚未排空，原服务已提前退出或未受保护")
+                old_consumer_call = await asyncio.create_task(run_call(plugin_id=consumer_id, spec=replacement["before"]))
+            await asyncio.wait_for(manager.wait_idle(), 10)
+            waited_for_old = old_closed.is_set()
             update_status = manager.read_update(update_id)
             if manager.live_root is not initial_root:
                 raise RuntimeError("replacement 改换了 live Root")

@@ -16,6 +16,7 @@ from typing import Literal, cast
 
 from agent.plugins import update_rollback, config_updates
 from agent.plugins.artifacts import ArtifactPointer, ArtifactPointers, read_pointers
+from agent.plugins.prerequisites import PackageCheck
 from agent.plugins.selection import PluginSelection
 
 ReloadPhase = Literal[
@@ -142,14 +143,6 @@ class JournalPreflight:
         """Read one exact row from the checked, read-only journal snapshot."""
         return update_rollback.read(self._copy, update_id)
 
-    # Only the most recent committed installation can explain the current stable pointer.
-    def owns_installed_artifact(self, plugin_id: str, base: Path, code: Path) -> bool:
-        row = self._copy.execute(
-            "SELECT plugin_base,candidate_pointer FROM plugin_updates "
-            "WHERE plugin_id=? AND phase='committed' ORDER BY rowid DESC LIMIT 1", (plugin_id,),
-        ).fetchone()
-        return row is not None and Path(row[0]) == base and base / row[1] == code
-
     def has_pending_config_updates(self, components: tuple[str, ...]) -> bool:
         """A selected config must be recovered before an offline code publication."""
         # 已选中且配置文件已写好（pending_config 为空）的 selected 回执只差运行实例确认，文件就是当前配置；
@@ -208,6 +201,29 @@ class ReloadJournal:
     @classmethod
     @contextmanager
     def inspect_existing(cls, workspace: Path) -> Iterator[JournalPreflight]:
+        with cls._snapshot(workspace) as conn:
+            pending = cls._pending_recovery(conn)
+            armed = tuple(
+                update_rollback.read(conn, str(row[0]))
+                for row in conn.execute(
+                    "SELECT update_id FROM plugin_updates WHERE phase='armed' ORDER BY update_id"
+                )
+            )
+            yield JournalPreflight(pending, armed, conn)
+
+    @classmethod
+    def owns_installed_artifact(cls, workspace: Path, plugin_id: str, base: Path, code: Path) -> bool:
+        """发布先核对指针归属，后运行迁移。只读最后一次已提交安装，不解析待恢复事务。"""
+        with cls._snapshot(workspace, before_decisions=True) as conn:
+            row = conn.execute(
+                "SELECT plugin_base,candidate_pointer FROM plugin_updates "
+                "WHERE plugin_id=? AND phase='committed' ORDER BY rowid DESC LIMIT 1", (plugin_id,),
+            ).fetchone()
+            return row is not None and Path(row[0]) == base and base / row[1] == code
+
+    @classmethod
+    @contextmanager
+    def _snapshot(cls, workspace: Path, *, before_decisions: bool = False) -> Iterator[sqlite3.Connection]:
         """Read one existing DB/WAL/SHM snapshot without SQLite opening the source."""
         if workspace.is_symlink() or not workspace.is_dir():
             raise ValueError(f"journal workspace 目录无效: {workspace}")
@@ -233,17 +249,10 @@ class ReloadJournal:
             conn = sqlite3.connect(copy)
             try:
                 conn.execute("PRAGMA query_only=ON")
-                cls._check_schema(conn)
+                cls._check_schema(conn, before_decisions=before_decisions)
                 if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise RuntimeError("reload journal 内容损坏")
-                pending = cls._pending_recovery(conn)
-                armed = tuple(
-                    update_rollback.read(conn, str(row[0]))
-                    for row in conn.execute(
-                        "SELECT update_id FROM plugin_updates WHERE phase='armed' ORDER BY update_id"
-                    )
-                )
-                yield JournalPreflight(pending, armed, conn)
+                yield conn
             finally:
                 conn.close()
                 _check_journal_source(sources, original)
@@ -251,16 +260,20 @@ class ReloadJournal:
     def arm_update(
         self, *, update_id: str, plugin_id: str, plugin_base: Path,
         previous: ArtifactPointers | None, candidate: ArtifactPointer,
-        previous_enabled: bool | None,
+        previous_enabled: bool | None, package: PackageCheck | None = None,
     ) -> None:
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             update_rollback.arm(conn, update_id=update_id, plugin_id=plugin_id, plugin_base=plugin_base,
-                previous=previous, candidate=candidate, previous_enabled=previous_enabled, now=_now())
+                previous=previous, candidate=candidate, previous_enabled=previous_enabled, now=_now(), package=package)
 
     def update(self, update_id: str) -> update_rollback.UpdateRollback:
         with self._connect() as conn:
             return update_rollback.read(conn, update_id)
+
+    def updates(self, identities: tuple[str, ...]) -> tuple[update_rollback.UpdateRollback, ...]:
+        with self._connect() as conn:
+            return update_rollback.read_many(conn, identities)
 
     def set_input_ref(self, update_id: str, input_ref: str) -> None:
         """选择提交前保存本次安装的输入身份。"""
@@ -289,6 +302,44 @@ class ReloadJournal:
             if changed.rowcount != 1:
                 raise RuntimeError("合同重启要求需要已提交的安装与固定输入")
 
+    def supersede_update(self, update_id: str) -> None:
+        """已选输入的换代被撤回。重选相同输入也不能复活旧回执。"""
+        with self._connect() as conn:
+            changed = conn.execute(
+                "INSERT INTO plugin_update_observations(update_id,fact) SELECT update_id,'superseded' FROM plugin_updates "
+                "WHERE update_id=? AND phase='committed' AND input_ref IS NOT NULL "
+                "ON CONFLICT(update_id,fact) DO NOTHING", (update_id,),
+            )
+            if not changed.rowcount and not update_rollback.read(conn, update_id).superseded:
+                raise RuntimeError("取代记录需要已提交的安装与固定输入")
+
+    def supersede_inputs(self, removed: set[str]) -> tuple[str, ...]:
+        """选择实际移出的输入不再参与后续恢复。结果与已有失败诊断分别保存。"""
+        with self._connect() as conn:
+            _ = conn.execute("BEGIN IMMEDIATE")
+            ids = tuple(
+                str(row[0]) for ref in removed for row in conn.execute(
+                    "SELECT u.update_id FROM plugin_updates u WHERE phase='committed' AND input_ref=? "
+                    "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s "
+                    "WHERE s.update_id=u.update_id AND s.fact='superseded')",
+                    (ref,),
+                )
+            )
+            if ids:
+                _ = conn.executemany("INSERT INTO plugin_update_observations(update_id,fact) VALUES(?,'superseded')",
+                                     ((identity,) for identity in ids))
+            return ids
+
+    def record_recovery(self, input_ref: str) -> None:
+        """只为未被取代的同一输入记录真实恢复，原错误原样保留。"""
+        with self._connect() as conn:
+            _ = conn.execute(
+                "INSERT INTO plugin_update_observations(update_id,fact) SELECT update_id,'recovered' "
+                "FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error<>'' "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s WHERE s.update_id=u.update_id)",
+                (input_ref,),
+            )
+
     def commit_update(self, update_id: str) -> None:
         """离线安装没有 runtime reload；安装 owner 核验完成后提交恢复点。"""
         with self._connect() as conn:
@@ -313,15 +364,19 @@ class ReloadJournal:
             for row in conn.execute(query, values).fetchall():
                 update_rollback.rollback(conn, update_rollback.read(conn, row[0]), plugins_home, workspace=self.path.parent.parent, now=_now(), error=error)
 
-    def settle_orphaned_installs(self, plugins_home: Path) -> tuple[tuple[str, str, str], ...]:
+    def settle_orphaned_installs(
+        self, plugins_home: Path, *, plugin_id: str | None = None,
+    ) -> tuple[tuple[str, str, str], ...]:
         """按磁盘指针结算无 runtime 记录的中断安装；调用方已持有发布锁。"""
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             if not update_rollback.check_schema(conn):
                 return ()
-            rows = conn.execute(
-                "SELECT update_id FROM plugin_updates WHERE phase='armed' AND reload_tx_id IS NULL ORDER BY update_id"
-            ).fetchall()
+            query = "SELECT update_id FROM plugin_updates WHERE phase='armed' AND reload_tx_id IS NULL"
+            if plugin_id is None:
+                rows = conn.execute(query + " ORDER BY update_id").fetchall()
+            else:
+                rows = conn.execute(query + " AND plugin_id=?", (plugin_id,)).fetchall()
             updates = tuple(update_rollback.read(conn, str(row[0])) for row in rows)
             return tuple(
                 (update.update_id, update.plugin_id, update_rollback.settle_orphan(
@@ -329,8 +384,8 @@ class ReloadJournal:
                 for update in updates
             )
 
-    def bind_boot_input(self, plugin_id: str, input_ref: str, code: Path) -> None:
-        """把尚未绑定的已提交安装接到本次启动实际选中的输入；只认代码确为候选制品的输入，可重复调用。"""
+    def bind_boot_input(self, plugin_id: str, input_ref: str, code: Path) -> bool:
+        """按实际制品绑定启动输入，同时返回该输入是否仍有失败待确认恢复。"""
         with self._connect() as conn:
             _ = conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
@@ -339,11 +394,18 @@ class ReloadJournal:
             ).fetchall()
             for row in rows:
                 update = update_rollback.read(conn, str(row[0]))
+                if update.superseded or (update.package and update.package.missing):
+                    continue
                 pointers = read_pointers(update.plugin_base, validate_content=False)
                 if update.candidate.path is None or pointers is None or pointers.stable != update.candidate:
                     continue
                 if (update.plugin_base / update.candidate.path).resolve() == code.resolve():
                     update_rollback.set_input_ref(conn, update_id=update.update_id, input_ref=input_ref)
+            return conn.execute(
+                "SELECT 1 FROM plugin_updates u WHERE phase='committed' AND input_ref=? AND error<>'' "
+                "AND NOT EXISTS (SELECT 1 FROM plugin_update_observations s WHERE s.update_id=u.update_id) LIMIT 1",
+                (input_ref,),
+            ).fetchone() is not None
 
     def create_config_update(self, request_id: str, plugin_id: str, previous_input: str, input_ref: str,
                              config_revision: str, pending_config: str) -> None:
@@ -1016,6 +1078,8 @@ class ReloadJournal:
             for statement in update_rollback.SCHEMA.values():
                 _ = conn.execute(statement)
             conn.execute(update_rollback.CONTRACT_RESTART_SCHEMA)
+            for statement in update_rollback.DECISION_SCHEMA.values():
+                conn.execute(statement)
 
     def _check_existing_schema(self) -> None:
         """Read an existing journal without creating or altering any object."""
@@ -1027,7 +1091,7 @@ class ReloadJournal:
             conn.close()
 
     @staticmethod
-    def _check_schema(conn: sqlite3.Connection) -> None:
+    def _check_schema(conn: sqlite3.Connection, *, before_decisions: bool = False) -> None:
         """Check the current schema on a caller-owned connection."""
         try:
             shape = update_rollback.plugin_update_schema_state(conn)
@@ -1044,6 +1108,11 @@ class ReloadJournal:
                 "不会由普通启动补造历史表"
             )
         update_rollback.check_contract_restart_schema(conn)
+        # 仅归属证明兼容上一代的完整结构。只要已有任一新对象，就必须完整匹配。
+        if not before_decisions or update_rollback.DECISION_SCHEMA.keys() & {
+            str(row[0]).lower() for row in conn.execute("SELECT name FROM sqlite_master")
+        }:
+            update_rollback.check_decision_schema(conn)
         config_updates.check_current_schema(conn)
         required = {
             "reload_transactions": {

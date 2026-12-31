@@ -358,10 +358,18 @@ T-e87866 仅运行上述 23 cases；测试实际写入隔离临时 Message/inten
 5. 去掉 stable/latest 双运行图、候选试用/晋升/撤销和失败自动回旧版本；不复制完整 HMR 的源码 watcher 与缓存恢复。局部生命周期参考 DSH 的 Loader/Fiber/Effect，对照见设计文档第 7 节。
 6. 安装输入只有一个持久选择 owner，沿用 PluginSelection 的原子写入与并发基线检查；选择与运行状态明确分离。先原子选择 B，再局部应用；B 失败只使实际依赖分支不可用，无关分支继续，不自动启动 A。
 7. 不再以整 Turn 全图 lease 阻塞局部替换；保护的是实际调用、实际资源和本次 activation 的实际依赖。旧引用不能静默转成新实现或重放效果。
+   普通替换在选择提交后、旧代撤销接纳前检查实际固定依赖闭包。已接纳写入和待移交许可按批等释放，期间不占 Manager 操作槽。头两批允许新工作进入，从第三批起只限制仍持有阻塞许可的 activation 接纳独立新写入。原许可可继续 retain，已经进入的同分支调用可在本 Task 内继续跨 Fiber 工作。每次唤醒重新检查选择、启停意图和依赖，最后检查与异步关闭之间禁止分支新写入。
+   已进入的可撤销读、该分支的 spawn 任务和正在 wait_admission_closed 的具体许可随正常关门收束。监听只说明该许可可响应关门，不能据此取消同一任务的其他许可。若子任务持有父服务，排空父服务时通知同批退出的后台任务停止，仍须等实际释放才能清理资源。仅组合内核等待调用释放超时时自动续接。其他清理失败保留原 owner 供显式恢复。
 8. 内部 Shell 与外部 CLI 使用同一安装语义；宿主持有应用任务，安装发起调用先返回 accepted，accepted 不等于 active。普通业务测试不再是系统晋升协议。
    caller cancellation 只结束 caller 的等待；宿主仍持有物理 installer、清理和挂载 owner。宿主 deadline 还会撤销迟到的提交许可，但不会把已进入的物理 installer 或 cleanup 写成取消或成功；其 busy 状态必须继续可观察并可恢复。
 9. 接受局部短时停顿与同进程隔离边界；保留清理失败 owner、历史事实、权限边界与真实退出责任，不把合理 owner 压成一个巨型 Manager。
 10. 不修改 RUN-010 动态配置与 RUN-015 Core/Bridge 独立部署恢复策略；不引入新版 Supervisor 发布协议和启动令牌制度。
+
+局部换代的观察口沿用 `plugin-status [UPDATE_ID]`。等待时 `UpdateStatus.state` 为 `accepted`，同一输入和请求的 `handoff` 给出阶段、毫秒耗时、去重的任务数及最多八组阻塞许可。按 Fiber 编号、插件、实际外层与直接调用方、许可类型分组，不采集任务名、参数和会话。单次预算提醒 `overdue` 和已关门后的排空超时 `timed_out` 都可恢复。等待时被停用、移除或重选的原请求可显示 `superseded`。已写好配置的 `selected` 请求若随后被取代，重启后也按实际选择投影为 `superseded`。
+
+总览中的 `handoff` 只表示进行中，`last_handoff` 是本进程最近 64 个插件各自最后一次续接的摘要。重启按 [0121](0121-plugin-install-settles-from-disk.md) 结算。后台失败写回原更新记录，准确输入实际恢复后 `error` 清空，`previous_error` 保留原失败。以上字段均为增量投影，原安装 phase 不增加状态。
+
+总览和换代摘要只展示长 1 至 96 个字符、由 ASCII 字母、数字和 `_.:@-` 组成的更新 ID，其他自定义 ID 显示为 `null`。按原 ID 读取回执仍做完整匹配。后台续接的操作错误只展示异常类型，详细阶段可查原回执。
 
 公开卸载已接入同一 Manager owner：disable → selection CAS remove → accepted → 目标 Fiber/硬消费者及 draining owner 排空 → 现有 cache/manifest finalizer；finalizer 通过 `complete_critical(asyncio.to_thread(...))` 持有真实物理删除线程，deadline/caller cancellation 不提前宣称 removed。状态投影同时读取 manifest、selection、当前 generation 平面字段、draining Fiber、operation task/accepted 和 cache 实际存在性；目标插件只从成功的 `UpdateStatus` 或卸载 dict accepted 结果推导。已选但无 Fiber、FAILED、active+draining、CAS 冲突、cleanup/finalizer 失败都保留真实错误和可重试 owner，不新增第二套 receipt/schema，不以目录消失或 HTTP 200 宣称完成。普通卸载保留 plugin-data、Message、附件、历史 binding、归档、root_ref、metadata、Delivery/journal 历史与凭据；T05-B/T05-C 已有源码静态材料，测试和迁移演练仍未执行。
 

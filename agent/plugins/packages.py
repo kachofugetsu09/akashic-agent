@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, replace
@@ -235,9 +236,10 @@ def list_rows(packages: list[InstalledPackage], repo: str, remote: bool, workspa
             # 提交已是最新但依赖环境需要重建的包也是 upgradable：pkg upgrade 会重建。
             status = ("removed-upstream" if not remote_head
                       else "upgradable" if remote_head != item.head or item.repair or item.resource_repair else "current")
+        reason = disabled.get(item.plugin_id, {})
         rows.append(ListRow(item.plugin_id, item.version, item.source, item.head, item.selected,
                             item.retired, status, remote_head, item.repair, item.resource_repair,
-                            str(disabled.get(item.plugin_id, {}).get("reason", "")), problem or ""))
+                            str(reason["reason"]) if item.head and reason.get("head") == item.head else "", problem or ""))
     return rows
 
 
@@ -343,11 +345,13 @@ def _parser() -> argparse.ArgumentParser:
 
 # 命令入口：参数错误由 argparse 以退出码 2 结束；远端不可达或有包失败以退出码 1 结束。
 def pkg_main(arguments: list[str], *, workspace: Path, config_path: Path) -> int:
+    # 来源只交给本次在线安装；不得被后续 Git、构建或离线命令继承。
+    origin = (os.environ.pop("AKASHIC_CALL_CONTEXT", ""), os.environ.pop("AKASHIC_CALL_PROOF", ""))
     options = _parser().parse_args(arguments)
     repo = resolve_repo(cast(str | None, options.repo))
     try:
         if options.command in {"install", "upgrade", "remove", "move"} or (options.command == "sync" and not options.dry_run):
-            return _run_write(options, workspace, config_path, repo)
+            return _run_write(options, workspace, config_path, repo, origin)
         with read_only_manifest_facts():
             return _dispatch(options, workspace, repo)
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
@@ -355,21 +359,29 @@ def pkg_main(arguments: list[str], *, workspace: Path, config_path: Path) -> int
         return 1
 
 
-def _run_write(options: argparse.Namespace, workspace: Path, config_path: Path, repo: str) -> int:
+def _run_write(options: argparse.Namespace, workspace: Path, config_path: Path, repo: str,
+               origin: tuple[str, str]) -> int:
     from agent.plugins.package_ops import BAD_RESULTS, run_write
 
     outcomes = run_write(cast(str, options.command), cast(list[str], getattr(options, "names", [])),
                          workspace=workspace, config_path=config_path, repo=repo,
-                         timeout=cast(float, options.timeout), source=cast(str | None, options.source))
+                         timeout=cast(float, options.timeout), source=cast(str | None, options.source), origin=origin)
     if options.json:
         print(json.dumps([asdict(item) for item in outcomes], ensure_ascii=False, indent=2))
     else:
         for item in outcomes:
             label = f"{item.source}/{item.name}" if item.source else item.name
-            print(f"{label:<28} {item.result:<17} {item.detail}".rstrip())
+            detail = item.detail
+            if item.result == "in-progress" and item.notification:
+                detail += "。已登记原会话回执" if item.notification == "bound" else "。未绑定会话，请按 ID 查询"
+            if item.update_id and item.result in BAD_RESULTS and item.update_id not in detail:
+                detail += f"。用 plugin-status {item.update_id} 查询"
+            print(f"{label:<28} {item.result:<17} {detail}".rstrip())
         if not outcomes:
             print("无需处理")
-    return 1 if any(item.result in BAD_RESULTS for item in outcomes) else 0
+    # 已获在线安装回执时允许发起方结束调用；显式失败、未完成的卸载仍返回非零。
+    return 1 if any(item.result in BAD_RESULTS or (item.result == "in-progress" and not item.update_id)
+                    for item in outcomes) else 0
 
 
 # 按名称取来源；不给名称时是官方源。

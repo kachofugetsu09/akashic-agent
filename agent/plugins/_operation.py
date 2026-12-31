@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, TypedDict, TypeVar
 
 from agent.plugin_composition.plugin_updates import UpdateStatus
+from agent.plugins.handoff import public_id
 
 T = TypeVar("T")
 AcceptedFuture = asyncio.Future[UpdateStatus] | asyncio.Future[dict[str, object]]
@@ -36,6 +37,7 @@ class ManagerOperation:
     candidate_shared: bool = False
     # 给排队等待的调用方看的操作说明（如“安装插件（release，abc123）”“启用 x@release”）。
     label: str = ""
+    resuming: bool = False
 
     def revoke(self, *, cancel: bool = True) -> None:
         """先永久撤销许可；最多向操作任务发送一次取消。"""
@@ -66,17 +68,18 @@ class ManagerOperation:
         else:
             task_error_value = self.task.exception()
             task_state = "error" if task_error_value is not None else "done"
-            task_error = (
-                None
-                if task_error_value is None
-                else str(task_error_value) or type(task_error_value).__name__
-            )
+            task_error = None
+            if task_error_value is not None:
+                if self.resuming:
+                    task_error = f"后台换代失败（{type(task_error_value).__name__[:80]}）"
+                else:
+                    task_error = str(task_error_value) or type(task_error_value).__name__
 
         # 2. 只从已返回的结果识别插件，pending 请求不猜测目标。
         view: OperationStatus = {
             "kind": "install" if self.update_id is not None else "unknown",
             "plugin_id": None,
-            "update_id": self.update_id,
+            "update_id": public_id(self.update_id),
             "state": task_state,
             "error": task_error,
             "revoked": self.revoked,
@@ -109,7 +112,7 @@ class ManagerOperation:
                 view["accepted"] = {
                     "kind": "install",
                     "state": "accepted",
-                    "result": asdict(result),
+                    "result": {**asdict(result), "update_id": public_id(result.update_id)},
                 }
             else:
                 # 卸载结果也交给调用方，读取时仍需校验这个可变字典。

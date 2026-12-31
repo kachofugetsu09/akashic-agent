@@ -154,7 +154,7 @@ v4 组件记录只新增；旧记录和正式数据不改写、不自动迁移�
 | 有界借用 | `with ctx.borrow(KEY) as service` | 按调用选择可选 provider 并保护其寿命；缺席返回 None，不得越过 scope 使用服务 |
 | 执行入口 | `ctx.entrypoint(handler)` | 同步/异步调用均由框架接纳实际 provider；不包装生成器 |
 | Effect | `await ctx.effect(setup, label="client")` | `setup`（可异步）只返回一个 cleanup 或 `None`；不解释 iterable 或生成器。Fiber 逆序关闭，成功才解除 owner；失败保留句柄与依赖供显式重试 |
-| 后台任务 | `await ctx.spawn(run(), name="poll")` | 任务绑定实际 owner；失败进入 Fiber 状态，卸载先取消并等待任务，再排空外部调用 |
+| 后台任务 | `await ctx.spawn(run(), name="poll")` | 任务绑定实际 owner，失败进入 Fiber 状态。卸载先请求任务停止，等待其许可和外部调用实际释放，再完成任务清理 |
 | Health | `health = await ctx.health("upstream")` | `degrade(reason)` / `recover()`；required 项参与 readiness |
 | Incident | `ctx.report_incident("fetch", "timeout")` | 记录历史失败，不隐式改变 Health |
 | 数据根 | `ctx.data_root` | 插件 owner 的正式数据根；换代不回滚或自动减少数据 |
@@ -413,6 +413,48 @@ Web HTTP/RPC 使用 revision、摘要、slot 和有界结果。
 
 - `PluginSelection` 是持久选择的唯一提交点；accepted 不等于 active。重启使用已提交选择，
   不跟随未提交的安装输入。没有候选 Root 的晋升或 stable/latest 双视图。
+- `PLUGIN_UPDATES` 仍通过 `install/read/status/changes` 提交或观察请求。新增可选的
+  `attest_origin(ctx, context)` 固定实际发起插件及原生调用引用，证明仅在本 Root 有效。
+  `register_origin(ctx, bind)` 由一个接收方随 activation 登记，旧宿主可通过能力检测跳过。
+  本地管理口只为新生成的 ID 校验证明并调用
+  `await bind(update_id, issuer, session_id, call_message_id, call_part_index)`。
+  返回真表示已固定会话。接收方必须核对真实账本和工具归属，不能仅凭环境变量投递。
+  登记结束后释放接收方许可，再执行安装。等待、失败和恢复字段见 [0072](../decisions/0072-single-graph-local-plugin-updates.md)。
+  执行方只给本次命令传入 `AKASHIC_CALL_CONTEXT`（原 JSON 字符串，含 `session_id`、
+  `call_message_id`、`call_part_index`、`boot_id`）及 `AKASHIC_CALL_PROOF`。不得写入登录快照、
+  常驻执行进程或更新记录，也不应传给安装器。证明绑定调用引用，可用于同一命令内的多包安装。
+  本地管理口 `plugin-status` 同时声明 `native_install: true`、`package_install: true` 时，
+  调用 `plugin-install-native SOURCE MARKET REF CONTEXT PROOF NAME INDEX_REF`。
+  REF 与 INDEX_REF 为同一次列出的 release 和 index 提交，没有 index 分支时后者为空。
+  缺少可信来源时 CONTEXT 与 PROOF 传空串。
+  回执的 `notification` 表示来源登记结果，`bound` 只承诺已绑定会话，`unbound` 时按 ID 查询。
+- 宿主在安装操作内核对包名、制品、版本、原选择和启停意图，用固定索引在宿主环境检查
+  needs，直接落下最终选择。缺项时不会导入候选，旧调用仍按原机制排空。无 index 或未收录的包
+  保留无声明安装语义。无法确认已指定的索引时，拒绝用旧缓存替代。传给 `install` 的
+  `package=PackageTarget(name, index_ref)` 可省略，普通 Git 安装和 `plugin_install` 保持原语义。
+  `landed` 表示安装已提交。缺条件时 `disabled_reason` 给出原因，等待旧调用期间回执仍为
+  `accepted`，结束时沿用 `superseded` 表示启用意图已被停用决定取代，清理失败则为 `failed`。
+  用户后来重新启用不改变当时的安装结论。宿主确认原输入被换版、停用或卸载移出时，
+  已成功的旧请求也会显示 `superseded`。这不撤回原激活事实，接收方不应向已收到成功
+  报告的会话再发一次终态。无法确定结果的历史请求保留 `unknown`，不猜测过去的选择。
+  同一已选输入失败后真正就绪，宿主才登记恢复。之后移出选择显示 `superseded` 和
+  `previous_error`。如果直到移出时都未恢复，原 ID 仍为 `failed`。重新选择相同输入
+  不能让已经结束的安装收到成功回执。
+- 离线启停与包写入遵循相同的维护锁、发布锁顺序，先按 journal 补齐原决定。
+  找不到管理口且已有宿主持锁时，离线启停会拒绝修改。离线卸载也按实际移出的输入结算旧请求。
+- 第一版原生请求省略末两项。对固定提交，宿主先确认唯一匹配的 release。旧的条件停用
+  `plugin-set-enabled PLUGIN_ID off UPDATE_ID` 只接受仍在等待的原选择和制品。
+  新客户端不会在在线回包后修改声明、停用原因或开关。老宿主继续使用原生短格式或
+  `plugin-install`，若本次包有需要宿主接管的条件则在提交前报错。老客户端自身仍可能
+  写旧文件，普通三参数启停仍属于用户操作。需要两端一起升级才能排除旧客户端的迟到写入。
+- 更新观察者可以按能力选择 `change_batches(ctx)` 和 `await read_many(ctx, ids)`。
+  先订阅再补查。首项为 `None`，之后合并返回 `UpdateChanges(update_ids, ready_inputs)`。
+  发生显式恢复时，原 ID 可能没有新写入。宿主通过局部就绪检查后提示目标和实际消费者的输入，
+  观察者按这些输入补读原来的失败回执。
+  每个订阅至多积压 256 个不同的 ID 和输入，溢出合并为一次 `None`，提醒按持久来源分页补查。
+  通知只提示重新读取，顺序和次数不代表更新结果。每批读 1 至 64 个 ID，
+  返回已进入 journal 的 ID 到 `UpdateStatus` 的映射。没有记录的来源不推断为已受理或失败。
+  旧的 `changes(ctx)` 仍只发出无载荷提示，`read(ctx, id)` 的返回约定不变。
 - Generation 记录实际代码、配置和环境来源。局部排空由组合内核拥有，安装与应用恢复由 Manager 拥有；
   `agent.plugins.host` 用明确宿主端口装配消息、客户端投影与安装接口，不接收 Manager 实例。
 - `binding` 固定业务选择及来源证据，恢复调用当前兼容 provider；缺失或不兼容明确失败。

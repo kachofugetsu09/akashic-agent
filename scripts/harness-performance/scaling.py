@@ -57,6 +57,14 @@ class _Mock:
     def reply(self, body: dict[str, Any]) -> Iterator[dict[str, object]]:
         messages = cast(list[dict[str, Any]], body.get("messages") or [])
         tools = cast(list[dict[str, Any]], body.get("tools") or [])
+        # 摘要可能引用 LOOP 原文。按检查点协议应答，不消费工具轮次或待确认的调用。
+        if not tools and any(
+            _text(m.get("content")).lstrip().startswith(("[Source messages]", "[Previous summary]"))
+            for m in messages if m.get("role") == "user"
+        ):
+            yield {"role": "assistant", "content": "## Goal\n- Run the shell loop and verify each tick."}
+            yield {"finish": "stop"}
+            return
         names = [str(t["function"]["name"]) for t in tools if "function" in t]
         shell = next((name for name in names if name.endswith("shell")), None)
         loop = next((_text(m.get("content")) for m in reversed(messages)

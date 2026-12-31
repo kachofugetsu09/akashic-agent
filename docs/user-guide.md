@@ -40,6 +40,24 @@ akashic-release pkg upgrade calendar           # 只升级一个
 
 在线批量升级按来源索引里的依赖顺序处理本次选中的包。公共合同变化时，提供方及依赖它的新版本会显示 `restart-required`，当前版本继续运行，下次启动才切换。若提示镜像准备失败，修复后重新运行 `pkg upgrade <包名>`。磁盘热加载可手动重扫同一版本。
 
+在线安装或升级返回 `in-progress` 和 `update_id` 时，宿主已接手。让发起更新的命令和当前回复结束，它们可能还在使用旧版本。等待期间旧版本通常继续服务。持续有请求时，宿主会逐步限制阻塞切换的插件接收新写入，等已接收的调用结束再切换。无需反复升级。
+
+加 `--json` 可取得每个包的回执。带更新 ID 的 `in-progress` 本身不会导致退出码为 1。确认生效要看运行时 CLI 的 `plugin-status <update_id>` 返回 `active`。在 Akashic 的 Shell 里可运行
+
+```sh
+"$AKASHIC_RUNTIME_CLI" plugin-status '<update_id>' --config "$AKASHIC_CONFIG" --workspace "$AKASHIC_WORKSPACE"
+```
+
+`notification=bound` 表示已登记原会话，超出排空预算仍在等待时会有一次提醒，随后报告实际结果。`unbound` 表示没有登记会话，请保留更新 ID 自行查询。单独打开的命令行不会把结果发给最近聊天的人。旧版本缺少这些字段时也请主动查询。
+
+如果回执写着“已安装但未启用”，请先补齐列出的前置条件，再启用插件。旧调用结束后，宿主会按停用选择关闭旧版本。`landed=true` 表示制品已安装，`disabled_reason` 记录当时缺少的条件。这个请求在排空结束后显示 `superseded`，重新启用后仍保留原结果。安装落地后启动或清理出错会显示 `failed`。
+
+之后换到其他版本、停用或卸载插件，原先激活成功的更新也会显示 `superseded`。此时 `landed` 记录的是当时的安装结果。要看现在装了哪些包、哪些正在运行，请用 `pkg list` 和不带 ID 的 `plugin-status`。
+
+在线更新由实例检查前置条件，缩短等待时间或退出命令不会跳过检查。旧实例不能接管有前置条件的包时，新命令会在提交前提示升级实例。请使用与实例配套的包命令。配置页里的等待提示记录命令结束时的情况，当前运行情况请看已装列表。
+
+离线安装时，命令持有维护锁，在本机检查同一份包声明。返回的更新 ID 可在下次启动后查询，不会登记会话通知。发现前置条件记录损坏或无法核对指定索引时，请先解决错误再安装，不能根据过期缓存判断是否可以启用。
+
 ### 私有源
 
 和 [akashic-plugins](https://github.com/kachofugetsu09/akashic-plugins) 同样结构的仓库都可以当插件来源，可以登记多个，类似 pacman 的仓库。
@@ -60,6 +78,8 @@ akashic-release pkg source remove fleet         # 已装的包保留，只是不
 - 私有仓库用 GitHub fine-grained token，只给这一个仓库的 Contents 只读权限。token 单独存放在插件目录的 `source-tokens/` 下，只在拉取时临时交给 git，不写进任何仓库配置。
 - 同名包按来源顺序查找：官方源永远排第一，私有源按登记顺序。
 - 已装的插件想换到另一个来源（比如私有源里的插件进了官方源）：`akashic-release pkg move calendar@fleet --source release`。插件 ID 会变成 `calendar@release`，数据目录和插件自己存的状态一起迁过去；新来源装不上时旧数据不动，可以从原来源重装。来源名与原 ID 后缀相同时（例如 `pkg move calendar@github --source github`）ID 不变，只是改从这个来源重装，适合修正 `pkg list` 里来源显示成 `git:...` 的包。
+
+换来源时也请保留新安装的更新 ID。旧来源卸载后，新来源可能仍在应用、已安装但未启用，或已经落地但激活失败。安装结果未确认时会保留复制到新目录的数据。请先查原 ID 和当前选择，再决定如何处理目录。
 
 ## 换端口
 

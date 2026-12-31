@@ -224,11 +224,11 @@ def _write_cache(path: Path, sha: str, text: str) -> None:
 
 # 读取 index：远端 SHA 与缓存相同直接用缓存；不同则取新的并写缓存；联网失败回落到缓存并带说明；
 # 远端 index 内容不合格是另一类错误：直接报，不回落旧缓存。
-def load_index(repo: str, home: Path) -> PackageIndex:
+def load_index(repo: str, home: Path, *, known_sha: str | None = None) -> PackageIndex:
     path = _cache_path(home, repo)
     cached = _read_cache(path)
     try:
-        _, sha = list_heads(repo)
+        sha = list_heads(repo)[1] if known_sha is None else known_sha
         if not sha:
             raise RuntimeError(f"{repo} 没有 index 分支")
         if cached is not None and cached[0] == sha:

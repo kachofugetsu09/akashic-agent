@@ -15,7 +15,12 @@ from collections.abc import Iterable, Mapping
 from typing import cast
 from uuid import uuid4
 
-from agent.plugins.prerequisites import forget_plugin
+from agent.plugin_composition.plugin_updates import PackageTarget
+from agent.plugins.package_index import load_index
+from agent.plugins.prerequisites import (
+    PackageCheck, artifact_head, check_before_enable, describe, forget_plugin, installed_head,
+    load_declared, load_disabled, unmet,
+)
 from agent.plugins.dependency_constraints import DependencyBatch, build_constraints
 from agent.plugins.resources import ensure_resources
 from agent.plugins.python_environment import (
@@ -57,6 +62,7 @@ class InstallImages:
     images: tuple[str, ...]
     pointers: ArtifactPointers | None
     enabled: bool | None
+    selected: str | None
 
 
 class ImagesRequired(Exception):
@@ -74,6 +80,7 @@ class PluginInstallResult:
     data_path: Path
     source_revision: str
     update_id: str = ""
+    disabled_reason: str = ""
 
 
 @dataclass
@@ -107,6 +114,7 @@ def set_installed_plugin_enabled(
     workspace: Path,
     plugins_home: Path | None = None,
 ) -> Path:
+    """离线调用方持有维护锁与发布锁。先结算中断安装，再检查当前制品。"""
     home = plugins_home or plugins_root()
     _ = _split_installed_plugin_id(plugin_id)
     installed = set(installed_plugin_ids(home))
@@ -116,6 +124,9 @@ def set_installed_plugin_enabled(
                          for source in distribution_plugin_sources(Path(distribution)))
     if plugin_id not in installed:
         raise ValueError(f"插件未安装: {plugin_id}")
+    _ = ReloadJournal(workspace).settle_orphaned_installs(home, plugin_id=plugin_id)
+    if enabled:
+        check_before_enable(workspace, plugin_id, installed_head(home, plugin_id))
     return set_plugin_choice(workspace, plugin_id, enabled=enabled)
 
 
@@ -163,11 +174,13 @@ def install_git_plugin(
     update_id: str | None = None,
     offline_wheels: OfflineWheels | None = None,
     reserved_ids: frozenset[str] = frozenset(),
+    blocked_ids: frozenset[str] = frozenset(),
     takeover: frozenset[str] = frozenset(),
     reject_pending_migrations: bool = False,
     prepare_images: bool = False,
     ready: InstallImages | None = None,
     dependency_batch: DependencyBatch | None = None,
+    package: PackageTarget | None = None,
 ) -> PluginInstallResult:
     home = (plugins_home or plugins_root()).resolve(strict=False)
     journal = ReloadJournal(workspace)
@@ -222,6 +235,8 @@ def install_git_plugin(
         check_plugin_source(clone_root, enforce_drain_safety=True)
         _ = read_initial_config(clone_root)
         plugin_name = _validate_path_segment(static_manifest.name, "插件 name")
+        if f"{plugin_name}@{marketplace}" in blocked_ids:
+            raise RuntimeError(f"{plugin_name}@{marketplace} 正在换代或仍需清理，请查 plugin-status")
         # 已被 Core 吸收的身份不再作为外置插件安装：在写 cache、patch 和安装记录之前拒绝，与 pkg install 的说明一致。
         if (provider := absorbed_plugin_ids().get(f"{plugin_name}@{marketplace}")) is not None:
             raise ValueError(f"{plugin_name}@{marketplace} 已并入 Core 的 {provider} 插件，不再作为扩展包安装")
@@ -234,15 +249,23 @@ def install_git_plugin(
             source=source,
             plugins_home=home,
         )
-        previous_enabled = choices.get(f"{plugin_name}@{marketplace}")
-        if prepare_images and (static_manifest.images or ready is not None):
-            # 首轮只读。锁外拉取后重进同一提交，期间的升级、卸载或停用都不能被迟到结果覆盖。
-            plan = InstallImages(source_revision, static_manifest.images,
-                                 read_pointers(cache_root / plugin_name), previous_enabled)
-            if ready is None:
-                raise ImagesRequired(plan)
-            if plan != ready:
+        plugin_id = f"{plugin_name}@{marketplace}"
+        previous_enabled = choices.get(plugin_id)
+        plan = None
+        if package is not None or (prepare_images and (static_manifest.images or ready is not None)):
+            plan = InstallImages(source_revision, static_manifest.images, read_pointers(cache_root / plugin_name),
+                                 previous_enabled, _selected(workspace, plugin_id))
+            if ready is not None and plan != ready:
                 raise RuntimeError("镜像准备期间插件已变化，请重新安装")
+        check = None
+        if package is not None:
+            if package.name != plugin_name or source_revision != ref_name:
+                raise ValueError("包名或提交与实际安装制品不符")
+            check = _check_package(package, source, home, workspace, source_revision)
+        enabled = not (check and check.missing)
+        if prepare_images and enabled and plan is not None and plan.images and ready is None:
+            # 首轮只读。锁外拉取后重进同一提交，期间的升级、卸载或停用都不能被迟到结果覆盖。
+            raise ImagesRequired(plan)
         # 部署清单的显式接管由发布器统一改写归属；普通安装在写 cache 前撤下同身份的孤立历史条目。
         if f"{plugin_name}@{marketplace}" not in takeover:
             _ = release_orphaned_adoption(workspace, home, f"{plugin_name}@{marketplace}")
@@ -268,16 +291,48 @@ def install_git_plugin(
             previous_enabled=previous_enabled,
             offline_wheels=offline_wheels,
             dependency_batch=dependency_batch,
+            package=check,
+            plan=plan,
         )
-        plugin_id = f"{plugin_name}@{marketplace}"
         try:
-            # 2. 安装在当前 workspace 显式启用，其他 workspace 的选择不变。
-            _ = set_plugin_choice(workspace, plugin_id, enabled=True)
+            # 2. 直接提交本次启停决定，禁止先启用再交给调用者纠正。
+            _ = set_plugin_choice(workspace, plugin_id, enabled=enabled)
         except BaseException:
             activation.rollback()
             raise
+        if check is not None:
+            # 指针及选择已落地。后续写入异常保留 armed，按同一决定结算。
+            check.apply(workspace, plugin_id)
         journal.commit_update(update_id)
     return activation.result
+
+
+def _selected(workspace: Path, plugin_id: str) -> str | None:
+    selection = PluginSelection(workspace)
+    root = selection.read()
+    if root is None:
+        return None
+    return next((ref for ref in selection.components(root)
+                 if selection.read_input(ref)["plugin_id"] == plugin_id), None)
+
+
+def _check_package(
+    target: PackageTarget, source: str, home: Path, workspace: Path, head: str,
+) -> PackageCheck | None:
+    """宿主读取同一批固定索引。不能用回落的旧缓存决定新版本能否运行。"""
+    if not target.index_ref:
+        return None
+    if not re.fullmatch("[0-9a-f]{40}", target.index_ref):
+        raise ValueError("包索引需要固定提交")
+    index = load_index(source, home, known_sha=target.index_ref)
+    if index.note or index.sha != target.index_ref:
+        raise RuntimeError("不能确认本次包索引的前置条件，已停止安装")
+    entry = index.packages.get(target.name)
+    if entry is None:
+        return None
+    if problem := load_declared(workspace)[1] or load_disabled(workspace)[1]:
+        raise ValueError(f"前置条件记录损坏，无法安装：{problem}")
+    return PackageCheck(head, entry.needs, tuple(unmet(entry.needs)))
 
 
 # 官方来源的新制品带有未执行迁移时拒绝换代：在线实例不跑迁移，须走停机部署或启动。
@@ -586,6 +641,8 @@ def _activate_plugin_version(
     journal: ReloadJournal, update_id: str, previous_enabled: bool | None,
     offline_wheels: OfflineWheels | None,
     dependency_batch: DependencyBatch | None = None,
+    package: PackageCheck | None = None,
+    plan: InstallImages | None = None,
 ) -> _CacheActivation:
     """Prepare one immutable artifact and publish its direct install pointer."""
 
@@ -599,6 +656,7 @@ def _activate_plugin_version(
         paths = ", ".join(str(path) for path in visible_versions)
         raise ValueError(f"插件 cache 含不受支持的旧版可见目录: {paths}")
     previous_pointers = read_pointers(plugin_base)
+    plugin_id = f"{plugin_name}@{marketplace}"
     if (
         previous_pointers is not None
         and previous_pointers.stable != previous_pointers.latest
@@ -672,9 +730,15 @@ def _activate_plugin_version(
         _sync_artifact_tree(target_root)
         sync_directory(artifacts_root)
         sync_directory(plugin_base)
+        if plan is not None and (
+            artifact_head(target_root) != plan.revision or read_pointers(plugin_base) != plan.pointers
+            or _selected(workspace, plugin_id) != plan.selected
+            or {row.plugin: not row.disabled for row in patch_rows(workspace)}.get(plugin_id) != plan.enabled
+        ):
+            raise RuntimeError("前置条件检查期间制品、选择或启停意图已改变")
         journal.arm_update(
-            update_id=update_id, plugin_id=f"{plugin_name}@{marketplace}", plugin_base=plugin_base,
-            previous=previous_pointers, candidate=installed, previous_enabled=previous_enabled,
+            update_id=update_id, plugin_id=plugin_id, plugin_base=plugin_base,
+            previous=previous_pointers, candidate=installed, previous_enabled=previous_enabled, package=package,
         )
         armed = True
         _ = write_pointers(
@@ -701,6 +765,7 @@ def _activate_plugin_version(
         data_path=data_path,
         source_revision=source_revision,
         update_id=update_id,
+        disabled_reason=describe(package.missing) if package and package.missing else "",
     )
     return _CacheActivation(
         result=result,

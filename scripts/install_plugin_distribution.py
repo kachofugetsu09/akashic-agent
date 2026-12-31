@@ -321,9 +321,8 @@ def _check_upgrade_artifact(
     # A failed live activation can leave its committed install pointer ahead of
     # selection.  The next explicit deployment is allowed to supersede it only
     # when the durable journal proves that exact artifact was installed by us.
-    with ReloadJournal.inspect_existing(workspace) as journal:
-        if journal.owns_installed_artifact(plugin_id, base, artifact):
-            return
+    if ReloadJournal.owns_installed_artifact(workspace, plugin_id, base, artifact):
+        return
     raise SelectionConflictError(f"selection/cache 既不是原输入也不是本次目标: {plugin_id}")
 
 
@@ -942,9 +941,8 @@ def _distribution_candidate(
             if current_artifact != code:
                 # The installer may have committed the new pointer before live activation failed.
                 base = plugins_home / "cache" / marketplace / name
-                with ReloadJournal.inspect_existing(workspace) as journal:
-                    if not journal.owns_installed_artifact(plugin_id, base, current_artifact):
-                        raise SelectionConflictError(f"external selection/cache drift: {plugin_id}")
+                if not ReloadJournal.owns_installed_artifact(workspace, plugin_id, base, current_artifact):
+                    raise SelectionConflictError(f"external selection/cache drift: {plugin_id}")
                 code = current_artifact
         if (plugin_id not in replacement_ids and
             descriptor["runtime"] != {"python_tag": sys.implementation.cache_tag, "binding_api": PLUGIN_INPUT_API}):

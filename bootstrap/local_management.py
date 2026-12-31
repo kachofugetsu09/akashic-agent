@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import socket
 import stat
 import struct
@@ -16,9 +17,11 @@ from typing import cast
 from uuid import uuid4
 
 from agent.plugin_composition import CompositionRoot, Context, PluginRuntime
-from agent.plugin_composition.plugin_updates import PLUGIN_UPDATES
+from agent.plugin_composition.plugin_updates import PLUGIN_UPDATES, PackageTarget
+from agent.plugins.extra_repo import list_heads
 from agent.plugins.prerequisites import CONTROLLER_TIMEOUT_S
 from agent.restart import RESTART_GATE
+from core.common.file_io import run_file_io
 from core.common.unix_socket import prepare_unix_socket, socket_alias_path
 
 
@@ -47,7 +50,7 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
         raise ValueError("管理请求必须是字符串数组")
     match cast(list[str], args):
         case ["plugin-status"]:
-            return updates.status(ctx)
+            return {**updates.status(ctx), "native_install": True, "package_install": True}
         case ["plugin-status", identity] if 0 < len(identity) <= 256:
             status = updates.read(ctx, identity)
             if status is None:
@@ -58,12 +61,47 @@ async def _dispatch(ctx: Context, args: object) -> dict[str, object]:
         ):
             status = await updates.install(ctx, identity, source=source, marketplace=market,
                                            ref=ref, sparse=tuple(sparse))
+        case ["plugin-install-native", source, market, ref, raw, proof, *target] if (
+            0 < len(source) <= 4096 and 0 < len(market) <= 128 and len(ref) <= 1024
+            and len(raw) <= 4096 and len(proof) <= 512
+        ):
+            package = None
+            if target:
+                if (len(target) != 2 or not 0 < len(target[0]) <= 128
+                        or not re.fullmatch("[0-9a-f]{40}", ref)
+                        or (target[1] and not re.fullmatch("[0-9a-f]{40}", target[1]))):
+                    raise ValueError("包安装需要名称、固定提交与同一批的索引版本")
+                package = PackageTarget(*target)
+            elif re.fullmatch("[0-9a-f]{40}", ref):
+                # 第一版原生包命令只传 release 提交。尚未登记来源，先核对它仍是唯一匹配的版本。
+                heads, index_ref = await run_file_io(lambda: list_heads(source))
+                names = [name for name, head in heads.items() if head == ref]
+                if len(names) != 1:
+                    raise ValueError("无法为旧客户端确认唯一 release 包，请用新版 pkg 重新检查")
+                package = PackageTarget(names[0], index_ref)
+            # 仅给本次新请求登记来源，禁止拿已有 update_id 改投。登记完即释放业务插件作用域。
+            identity = uuid4().hex
+            bound = bool(raw and proof) and await updates.bind_origin(
+                ctx, identity, raw, proof, ctx.require(RESTART_GATE).boot_id,
+            )
+            try:
+                status = await updates.install(ctx, identity, source=source, marketplace=market, ref=ref, package=package)
+            except Exception:
+                # 只有 journal 已记下真实失败时才把异常转换成可查回执。
+                recorded = updates.read(ctx, identity)
+                if recorded is None or recorded.state != "failed":
+                    raise
+                status = recorded
+            return {**asdict(status), "terminal": status.state != "accepted",
+                    "notification": "bound" if bound else "unbound"}
         case ["plugin-uninstall", plugin_id] if 0 < len(plugin_id) <= 256:
             return await updates.uninstall(ctx, plugin_id)
         case ["plugin-prerequisites", *needs] if len(needs) <= 32:
             return {"unmet": await updates.unmet(ctx, needs)}
         case ["plugin-set-enabled", plugin_id, switch] if switch in ("on", "off") and 0 < len(plugin_id) <= 256:
             return await updates.set_enabled(ctx, plugin_id, switch == "on")
+        case ["plugin-set-enabled", plugin_id, "off", identity] if 0 < len(plugin_id) <= 256 and 0 < len(identity) <= 256:
+            return await updates.set_enabled(ctx, plugin_id, False, if_update=identity)
         case _:
             raise ValueError("未知管理命令或参数无效")
     return {**asdict(status), "terminal": status.state != "accepted"}
@@ -140,7 +178,9 @@ async def mount(root: CompositionRoot, workspace: Path) -> None:
 def request(workspace: Path, *args: str) -> dict[str, object]:
     with socket.socket(socket.AF_UNIX) as stream:
         # 启用与在线安装可能先在管理操作之外等待 Controller 准备镜像。
-        preparing = args[:1] == ("plugin-install",) or args[:1] == ("plugin-set-enabled",) and args[-1] == "on"
+        preparing = args[:1] in (("plugin-install",), ("plugin-install-native",)) or (
+            args[:1] == ("plugin-set-enabled",) and args[-1] == "on"
+        )
         stream.settimeout(300 + CONTROLLER_TIMEOUT_S if preparing else 300)
         stream.connect(str(_endpoint(workspace)))
         _check_peer(stream)

@@ -709,7 +709,7 @@ CORE_KEYS = frozenset({
 })
 # 这里只允许宿主 journal、迁移回执、完整 release 备份；不授予业务表写入权。
 SQLITE_OWNERS = {
-    "agent/plugins/reload_journal.py": {"inspect_existing", "_check_existing_schema", "_connect"},
+    "agent/plugins/reload_journal.py": {"_snapshot", "_check_existing_schema", "_connect"},
     "agent/migrations/runner.py": {"_read_baseline", "_save_baseline", "_read_applied_ids"},
     "agent/migrations/release_backup.py": {"_copy_db"},
     "migrations/core/20260921_01_plugin_update_input_ref.py": {"_copy_database", "_upgrade"},
@@ -717,6 +717,7 @@ SQLITE_OWNERS = {
     "migrations/core/20261006_01_config_update_receipts.py": {"upgrade"},
     "migrations/core/20261011_01_plugin_contract_restart.py": {"upgrade"},
     "migrations/core/20261011_02_bundle_choices.py": {"upgrade"},
+    "migrations/core/20270101_01_plugin_update_decisions.py": {"upgrade"},
 }
 DOMAIN_WORDS = re.compile(
     r"(?i)(?<![a-z0-9])(?:passive|wake|drift|eventmail|akasha|scheduler|subagent|"

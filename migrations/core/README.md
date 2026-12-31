@@ -16,5 +16,15 @@ fresh-install no-op，由 `ReloadJournal` 创建当前 schema。判断实际升�
 均 fail-loud。没有 downgrade：恢复必须由维护者选择命名备份并另行核对，普通启动也
 不会偷偷迁移或重写整库。
 
+`20270101_01_plugin_update_decisions.py` 在合同重启表之后增加按原安装 ID
+关联的 `plugin_package_checks` 与 `plugin_update_observations`，以及已提交输入的
+部分索引 `plugin_update_input`。已有 journal
+先作 SQLite 原生备份 `plugin-reloads.sqlite3.before-update-decisions.<uuid>.bak`。
+只接受这三项都不存在或都满足当前定义的库，不回填历史检查结果。
+发布预检在迁移前核对已装指针时，允许从完整前代库的只读副本核对最后一次已提交安装。
+未提交的安装不能证明归属；普通启动、回执与恢复仍要求完整新结构。迁移检查旧表、
+备份与升级后的完整性，已有业务行不变。恢复时在维护锁内同时核对并恢复匹配的
+Yoyo 回执、安装指针、工作区选择与 journal，避免拿旧库覆盖迁移之后的新请求。
+
 正式迁移的写入范围、备份和验收由每个迁移声明负责。历史脚本见
 [Decision-0066](../../docs/decisions/0066-yoyo-current-baseline.md) 的恢复点。

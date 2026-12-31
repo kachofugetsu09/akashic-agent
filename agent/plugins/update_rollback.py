@@ -1,4 +1,4 @@
-"""更新只保存旧指针与启用状态；进程死亡后回退，不续跑候选。"""
+"""持久化安装恢复点及其启停决定。进程中断后按指针结算，不重跑安装。"""
 from __future__ import annotations
 
 import json
@@ -11,6 +11,7 @@ from typing import Literal, cast
 from agent.plugins.files import sync_directory
 from agent.plugins.artifacts import ArtifactPointer, ArtifactPointers, pointer_state_path, write_pointers
 from agent.plugins.bundles import patch_rows, set_plugin_choice
+from agent.plugins.prerequisites import PackageCheck, artifact_head, parse_needs
 from infra.persistence.json_store import load_json
 
 _LEGACY_PLUGIN_UPDATES = """CREATE TABLE plugin_updates (
@@ -65,6 +66,29 @@ CONTRACT_RESTART_SCHEMA = """CREATE TABLE plugin_contract_restarts (
     update_id TEXT PRIMARY KEY REFERENCES plugin_updates(update_id)
 )"""
 
+DECISION_SCHEMA = {
+    "plugin_package_checks": """CREATE TABLE plugin_package_checks (
+        update_id TEXT PRIMARY KEY REFERENCES plugin_updates(update_id),
+        head TEXT NOT NULL,
+        needs_json TEXT NOT NULL,
+        missing_json TEXT NOT NULL
+    )""",
+    "plugin_update_observations": """CREATE TABLE plugin_update_observations (
+        update_id TEXT NOT NULL REFERENCES plugin_updates(update_id),
+        fact TEXT NOT NULL CHECK (fact IN ('recovered', 'superseded')),
+        PRIMARY KEY(update_id, fact)
+    )""",
+    "plugin_update_input": """CREATE INDEX plugin_update_input ON plugin_updates(input_ref)
+        WHERE phase='committed'""",
+}
+
+
+def check_decision_schema(conn: sqlite3.Connection) -> None:
+    for name, statement in DECISION_SCHEMA.items():
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+        if row is None or " ".join(str(row[0]).split()) != " ".join(statement.split()):
+            raise RuntimeError(f"{name} 缺失或未知；请先执行 Core migration")
+
 
 def check_contract_restart_schema(conn: sqlite3.Connection) -> None:
     """合同重启事实只按更新 ID 追加，不保存第二份输入或安装 phase。"""
@@ -86,6 +110,9 @@ class UpdateRollback:
     reload_tx_id: str | None
     error: str
     restart_required: bool
+    package: PackageCheck | None
+    superseded: bool
+    recovered: bool
 
 
 def plugin_update_schema_state(conn: sqlite3.Connection) -> Literal["missing", "old", "new"]:
@@ -125,14 +152,34 @@ def pointer_value(pointers: ArtifactPointers | None) -> dict[str, str | None] | 
 
 
 def read(conn: sqlite3.Connection, update_id: str) -> UpdateRollback:
-    row = conn.execute(
-        "SELECT input_ref,plugin_id,plugin_base,previous_pointers_json,candidate_pointer,previous_enabled,"
-        "phase,reload_tx_id,error,EXISTS(SELECT 1 FROM plugin_contract_restarts AS restart "
-        "WHERE restart.update_id=plugin_updates.update_id) FROM plugin_updates WHERE update_id=?", (update_id,),
-    ).fetchone()
-    if row is None:
+    records = read_many(conn, (update_id,))
+    if not records:
         raise KeyError(f"插件更新不存在: {update_id}")
-    raw = None if row[3] is None else json.loads(row[3])
+    return records[0]
+
+
+def read_many(conn: sqlite3.Connection, identities: tuple[str, ...]) -> tuple[UpdateRollback, ...]:
+    """一批回执共用同一个 SQLite 快照，尚未登记的 ID 没有匹配行。"""
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
+        "SELECT input_ref,plugin_id,plugin_base,previous_pointers_json,candidate_pointer,previous_enabled,"
+        "phase,reload_tx_id,error,r.update_id IS NOT NULL AS restart_required,p.head,p.needs_json,p.missing_json,"
+        "s.update_id IS NOT NULL AS superseded,a.update_id IS NOT NULL AS recovered,"
+        "plugin_updates.update_id "
+        "FROM plugin_updates LEFT JOIN plugin_contract_restarts r USING (update_id) "
+        "LEFT JOIN plugin_package_checks p USING (update_id) "
+        "LEFT JOIN plugin_update_observations s ON s.update_id=plugin_updates.update_id AND s.fact='superseded' "
+        "LEFT JOIN plugin_update_observations a ON a.update_id=plugin_updates.update_id AND a.fact='recovered' "
+        "WHERE plugin_updates.update_id IN ("
+        + ",".join("?" for _ in identities) + ")", identities,
+    )
+    return tuple(_decode(row) for row in rows)
+
+
+def _decode(row: sqlite3.Row) -> UpdateRollback:
+    update_id = str(row["update_id"])
+    raw = None if row["previous_pointers_json"] is None else json.loads(row["previous_pointers_json"])
     previous = None
     if raw is not None:
         if not isinstance(raw, dict):
@@ -143,16 +190,26 @@ def read(conn: sqlite3.Connection, update_id: str) -> UpdateRollback:
         ):
             raise ValueError("旧插件指针记录损坏")
         previous = ArtifactPointers(ArtifactPointer(cast(str | None, raw['stable'])), ArtifactPointer(cast(str | None, raw['latest'])))
+    package = None
+    if row["head"] is not None:
+        needs = tuple(parse_needs(json.loads(row["needs_json"]), update_id))
+        missing = tuple(parse_needs(json.loads(row["missing_json"]), update_id))
+        if not re.fullmatch("[0-9a-f]{40}", row["head"]) or not set(missing).issubset(needs):
+            raise ValueError("插件安装前置条件记录损坏")
+        package = PackageCheck(row["head"], needs, missing)
     return UpdateRollback(
-        update_id, row[0], row[1], Path(row[2]), previous, ArtifactPointer(row[4]),
-        None if row[5] is None else bool(row[5]), row[6], row[7], row[8], bool(row[9]),
+        update_id, row["input_ref"], row["plugin_id"], Path(row["plugin_base"]),
+        previous, ArtifactPointer(row["candidate_pointer"]),
+        None if row["previous_enabled"] is None else bool(row["previous_enabled"]),
+        row["phase"], row["reload_tx_id"], row["error"], bool(row["restart_required"]),
+        package, bool(row["superseded"]), bool(row["recovered"]),
     )
 
 
 def arm(
     conn: sqlite3.Connection, *, update_id: str, plugin_id: str, plugin_base: Path,
     previous: ArtifactPointers | None, candidate: ArtifactPointer,
-    previous_enabled: bool | None, now: str,
+    previous_enabled: bool | None, now: str, package: PackageCheck | None = None,
 ) -> None:
     """可见指针变化前只保存一次恢复点，禁止复用旧请求继续安装。"""
     if not update_id or candidate.path is None:
@@ -167,6 +224,11 @@ def arm(
          None if previous is None else json.dumps(pointer_value(previous), sort_keys=True),
          candidate.path, previous_enabled, now, now),
     )
+    if package is not None:
+        _ = conn.execute(
+            "INSERT INTO plugin_package_checks(update_id,head,needs_json,missing_json) VALUES(?,?,?,?)",
+            (update_id, package.head, json.dumps(package.needs), json.dumps(package.missing)),
+        )
 
 
 def set_input_ref(conn: sqlite3.Connection, *, update_id: str, input_ref: str) -> None:
@@ -281,7 +343,8 @@ def rollback(conn: sqlite3.Connection, update: UpdateRollback, plugins_home: Pat
     if current not in accepted:
         raise RuntimeError("插件指针已被其他操作改变，不能覆盖")
     entries = {row.plugin: not row.disabled for row in patch_rows(workspace)}
-    if entries.get(update.plugin_id) not in (update.previous_enabled, True):
+    intended = not (update.package and update.package.missing)
+    if entries.get(update.plugin_id) not in (update.previous_enabled, intended):
         raise RuntimeError("插件启用状态已被其他操作改变，不能覆盖")
     # 1. 写回旧目标时由原 pointer owner 核验旧 artifact 仍然可用。
     if update.previous is None:
@@ -306,9 +369,12 @@ def settle_orphan(conn: sqlite3.Connection, update: UpdateRollback, plugins_home
     current = load_json(path, default=missing, domain='plugin_update_rollback')
     candidate = {'stable': update.candidate.path, 'latest': update.candidate.path}
     enabled = {row.plugin: not row.disabled for row in patch_rows(workspace)}.get(update.plugin_id)
+    intended = not (update.package and update.package.missing)
+    if enabled not in (update.previous_enabled, intended):
+        raise RuntimeError(f"插件启停选择已被其他操作改变，不能结算: {update.plugin_id}")
     # 1. 同制品重装：指针前后相同，唯一留下的事实是启用写入；已写入即完成。
     if pointer_value(update.previous) == candidate and current == candidate:
-        if enabled is not True:
+        if enabled != intended:
             rollback(conn, update, plugins_home, workspace=workspace, now=now, error="interrupted before enable")
             return 'rolled_back'
     # 2. 指针未变：提交点之前中断，记录放弃，磁盘原样保留。
@@ -317,11 +383,17 @@ def settle_orphan(conn: sqlite3.Connection, update: UpdateRollback, plugins_home
         return 'rolled_back'
     elif current != candidate:
         raise RuntimeError(f"插件指针已被其他操作改变，不能结算: {update.plugin_id}")
-    # 3. 指针已是候选：提交点之后中断，补齐同一安装的启用选择。
-    if enabled is not True:
-        _ = set_plugin_choice(workspace, update.plugin_id, enabled=True)
+    # 3. 指针已是候选：只补齐同一版本的决定，不重新检测外部条件或执行安装。
+    if update.package is not None:
+        if update.candidate.path is None or artifact_head(update.plugin_base / update.candidate.path) != update.package.head:
+            raise RuntimeError(f"安装制品与前置条件版本不符: {update.plugin_id}")
+    if enabled != intended:
+        _ = set_plugin_choice(workspace, update.plugin_id, enabled=intended)
+    if update.package is not None:
+        update.package.apply(workspace, update.plugin_id)
+    # 修复文件并不能证明此前失败的操作已成功应用。保留失败诊断，实际就绪后再投影恢复。
     _ = conn.execute(
-        "UPDATE plugin_updates SET phase='committed',updated_at=?,error='' WHERE update_id=? AND phase='armed'",
+        "UPDATE plugin_updates SET phase='committed',updated_at=? WHERE update_id=? AND phase='armed'",
         (now, update.update_id),
     )
     return 'committed'
